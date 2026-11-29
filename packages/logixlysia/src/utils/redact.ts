@@ -530,6 +530,23 @@ const normalizedHref = (value: string): string => {
   }
 }
 
+const redactRelativeUrl = (value: string, rules?: RedactRules): string => {
+  const hash = value.indexOf('#')
+  const queryEnd = hash === -1 ? value.length : hash
+  const question = value.indexOf('?')
+  if (question === -1 || question >= queryEnd) {
+    return redactUrlAuthoritySegment(value, rules)
+  }
+
+  const query = value.slice(question, queryEnd)
+  const params = new URLSearchParams(query)
+  const masked = redactSearchParams(params, rules).toString()
+  const search = masked === params.toString() ? query : `?${masked}`
+  const path = redactUrlAuthoritySegment(value.slice(0, question), rules)
+  const fragment = redactUrlAuthoritySegment(value.slice(queryEnd), rules)
+  return `${path}${search}${fragment}`
+}
+
 const redactHeaderValue = (
   name: string,
   value: string,
@@ -540,6 +557,9 @@ const redactHeaderValue = (
   }
   if (!URL_VALUED_HEADERS.has(name.toLowerCase())) {
     return redactString(value, rules?.patterns)
+  }
+  if (!URL.canParse(value)) {
+    return redactRelativeUrl(value, rules)
   }
   const redacted = redactRequestUrl(value, rules)
   // Keep the client's spelling when nothing was masked: serialising a URL
