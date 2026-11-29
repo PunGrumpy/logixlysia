@@ -19,13 +19,21 @@ new Elysia().use(evlog({ drain: myDrain }))
 ```ts
 import { Elysia } from 'elysia'
 import logixlysia from 'logixlysia'
+import { createAxiomTransport } from 'logixlysia/axiom'
 
-new Elysia().use(logixlysia({ preset: 'prod' }))
+new Elysia().use(
+  logixlysia({
+    preset: 'prod',
+    config: { transports: [createAxiomTransport()] }
+  })
+)
 ```
+
+`preset: 'prod'` on its own writes JSON lines to the console and sends nothing anywhere else. Add the adapter that matches your drain ([the table below](#drains-vs-transports)) to keep remote delivery. The example uses Axiom, whose adapter reads `AXIOM_API_KEY` and `AXIOM_DATASET` and throws at startup without them.
 
 ## Context accumulation
 
-`log` is always on the handler context; outside a handler, `store.logger` takes the `request` explicitly, and `useLogger()` needs `useAsyncLocalStorage: true` (it is a no-op without it).
+`log` is always on the handler context; outside a handler, `store.logger` takes the `request` explicitly. `useLogger()` needs `useAsyncLocalStorage: true` in a request and works without it inside [`runJob`](/docs/features/background-jobs). Outside both it is a no-op, where evlog's `useLogger()` throws.
 
 | evlog | Logixlysia, in a handler | Logixlysia, with a `request` in hand |
 | --- | --- | --- |
@@ -35,7 +43,7 @@ new Elysia().use(logixlysia({ preset: 'prod' }))
 
 ## Emitting the request log
 
-evlog:
+evlog's Elysia plugin emits the request's event by itself when the request ends. `log.emit()` is for a logger you created yourself, in a script or a worker:
 
 ```ts check=skip
 log.emit({ status: 200 })
@@ -49,9 +57,25 @@ store.logger.info(request, 'handled manually')
 
 ## AI metrics
 
-**evlog** — automatic via `evlog/ai`.
+**evlog** — wrap the model with `createAIMiddleware(log)` from `evlog/ai`.
 
 **Logixlysia**
+
+```ts
+import { gateway, streamText, wrapLanguageModel } from 'ai'
+import { aiMiddleware } from 'logixlysia/ai'
+
+const model = gateway('anthropic/claude-sonnet-4.5')
+
+app.post('/chat', ({ log }) =>
+  streamText({
+    model: wrapLanguageModel({ model, middleware: aiMiddleware(log) }),
+    prompt: 'Hello'
+  }).toTextStreamResponse()
+)
+```
+
+The usage goes on the access line when the model call finishes before the response does. Otherwise, as for the streamed response above, a later `ai call finished` line carries it; see [AI SDK metrics](/docs/integrations/ai). For an SDK the middleware does not cover, merge the numbers yourself:
 
 ```ts
 import { mergeAIMetrics } from 'logixlysia/ai'
@@ -66,7 +90,7 @@ mergeAIMetrics(store.logger, request, {
 
 ## Tracing
 
-Use `injectTraceContext` from `logixlysia/otel` in `onRequest` (see [OpenTelemetry](/docs/integrations/otel)).
+Add `otelEnricher()` from `logixlysia/otel` to `config.enrichers`, or call `injectTraceContext` from `onRequest` to merge the ids by hand (see [OpenTelemetry](/docs/integrations/otel)).
 
 ## Drains vs transports
 
@@ -96,15 +120,15 @@ logixlysia({
 })
 ```
 
-Anything without a matching adapter falls back to a custom transport:
+File logging is built in ([`logFilePath`](/docs/features/file-logging)) and `logixlysia/testing` has an in-memory transport for tests. Anything else without a matching adapter becomes a custom transport. Await your writer inside an `async` `log`, so `flush` and error reporting see its promise:
 
 ```ts
 logixlysia({
   config: {
     transports: [
       {
-        log: (level, message, meta) => {
-          myDrain.write({ level, message, ...meta })
+        log: async (level, message, meta) => {
+          await sendToService({ level, message, ...meta })
         }
       }
     ],
@@ -115,7 +139,7 @@ logixlysia({
 
 ## Sampling
 
-evlog's `sampling.rates` maps to `config.sampling.head`. evlog's tail `keep` maps to `config.sampling.tail`: rules by status, duration, or path, and a `keep` predicate, which [Sampling](/docs/features/sampling) describes. Like every tail rule, `keep` does nothing without head rates, and it runs only if no status, duration, or path rule matches.
+evlog's `sampling.rates` maps to `config.sampling.head` with upper-case level names: `debug`, `info`, `warn` and `error` become `DEBUG`, `INFO`, `WARNING` and `ERROR`. There is no `trace` or `fatal` level, and an unknown key is rejected at startup. evlog's `sampling.keep` rules map to `config.sampling.tail`: `{ status }` to `status`, `{ duration }` to `durationMs`, `{ path }` to `paths`. A keep callback, which evlog awaits and which sets `shouldKeep` on its argument, becomes `tail.keep`: a synchronous predicate that returns `true` to keep the request and receives `durationMs` and `pathname` where evlog passes `duration` and `path`. [Sampling](/docs/features/sampling) describes it. Like every tail rule, `tail.keep` does nothing without head rates, and it runs only if no status, duration, or path rule matches.
 
 ```ts
 logixlysia({
@@ -132,7 +156,7 @@ See [Sampling](/docs/features/sampling).
 
 ## Enrichers
 
-`config.enrichers` runs contributors on every request and merges their output into the request context. `logixlysia/enrichers` ships `traceparentEnricher`, `userAgentEnricher`, `geoEnricher`, and `sizeEnricher`.
+`config.enrichers` runs contributors on every request that is not excluded from logging and merges their output into the request context. `logixlysia/enrichers` ships `traceparentEnricher`, `userAgentEnricher`, `geoEnricher`, and `sizeEnricher`.
 
 ```ts
 import logixlysia from 'logixlysia'
@@ -149,7 +173,7 @@ See [Enrichers](/docs/features/enrichers).
 
 ## Structured errors
 
-evlog's `createError({ why, fix })` maps to Logixlysia's `HttpError`:
+evlog's `createError({ message, why, fix })` maps to Logixlysia's `HttpError`:
 
 ```ts
 import { HttpError } from 'logixlysia'
