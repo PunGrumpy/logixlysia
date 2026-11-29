@@ -165,6 +165,46 @@ describe('runJob', () => {
     expect(events.some(event => event.message === 'about to fail')).toBe(true)
   })
 
+  test('hands the thrown error to a tail keep predicate', async () => {
+    const failure = new Error('db down')
+    const { events, logs } = build({
+      sampling: {
+        head: { ERROR: 0, INFO: 0 },
+        tail: { keep: ({ error }) => error === failure }
+      }
+    })
+
+    const caught = await logs
+      .runJob('nightly-sync', log => {
+        log.info('before the failure')
+        throw failure
+      })
+      .catch((error: unknown) => error)
+
+    expect(caught).toBe(failure)
+    expect(events.map(event => event.level)).toEqual(['INFO', 'ERROR'])
+    expect(events[0]?.message).toBe('before the failure')
+  })
+
+  test("replays a successful job's buffered lines when its success line is off", async () => {
+    const { events, logs } = build({
+      sampling: { head: { INFO: 0 }, tail: { keep: () => true } }
+    })
+
+    let writtenDuringJob = -1
+    await logs.runJob(
+      'nightly-sync',
+      log => {
+        log.info('checkpoint')
+        writtenDuringJob = events.length
+      },
+      { successLine: false }
+    )
+
+    expect(writtenDuringJob).toBe(0)
+    expect(events.map(event => event.message)).toEqual(['checkpoint'])
+  })
+
   test('an accessLine filter does not hide a job line', async () => {
     const { events, logs } = build({
       logFilter: { accessLine: { include: ['/api/**'] } }

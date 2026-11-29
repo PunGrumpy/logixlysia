@@ -829,7 +829,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
   ): void => {
     record.phase = 'closed'
     try {
-      const store = closeRequest(request, {}, status)
+      const store = closeRequest(request, {}, status, undefined, error)
       if (status >= CLIENT_ERROR_STATUS) {
         logger.handleHttpError(request, error, { ...store, status })
       } else if (successLine) {
