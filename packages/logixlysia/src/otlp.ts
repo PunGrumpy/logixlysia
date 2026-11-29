@@ -9,7 +9,7 @@ import type { AdapterTransport, BatchTransportOptions } from './adapters/shared'
 const LOGS_PATH = '/v1/logs'
 
 /** W3C Baggage values are percent-encoded; keep the raw value if decoding fails. */
-const decodeHeaderValue = (value: string): string => {
+const decodeValue = (value: string): string => {
   try {
     return decodeURIComponent(value)
   } catch {
@@ -17,8 +17,8 @@ const decodeHeaderValue = (value: string): string => {
   }
 }
 
-const parseHeadersEnv = (raw: string): Record<string, string> => {
-  const headers: Record<string, string> = {}
+const parseKeyValueList = (raw: string): Record<string, string> => {
+  const entries: Record<string, string> = {}
   for (const pair of raw.split(',')) {
     const separator = pair.indexOf('=')
     if (separator <= 0) {
@@ -26,10 +26,10 @@ const parseHeadersEnv = (raw: string): Record<string, string> => {
     }
     const key = pair.slice(0, separator).trim()
     if (key) {
-      headers[key] = decodeHeaderValue(pair.slice(separator + 1).trim())
+      entries[key] = decodeValue(pair.slice(separator + 1).trim())
     }
   }
-  return headers
+  return entries
 }
 
 export interface OtlpTransportOptions extends BatchTransportOptions {
@@ -47,11 +47,11 @@ export interface OtlpTransportOptions extends BatchTransportOptions {
    * `OTEL_EXPORTER_OTLP_HEADERS` when that is unset (`k=v,k2=v2`).
    */
   headers?: Record<string, string>
-  /** Extra OTLP resource attributes merged next to `service.name`. */
+  /** Extra OTLP resource attributes, merged over `OTEL_RESOURCE_ATTRIBUTES` per key. */
   resourceAttributes?: Record<string, string>
   /**
    * Value of the `service.name` resource attribute.
-   * Falls back to `OTEL_SERVICE_NAME`.
+   * Falls back to `OTEL_SERVICE_NAME`, then `service.name` in `OTEL_RESOURCE_ATTRIBUTES`.
    * @default 'logixlysia'
    */
   serviceName?: string
@@ -90,15 +90,20 @@ export const createOtlpTransport = (
   const headersEnv =
     envString('OTEL_EXPORTER_OTLP_LOGS_HEADERS') ??
     envString('OTEL_EXPORTER_OTLP_HEADERS')
-  const envHeaders = headersEnv ? parseHeadersEnv(headersEnv) : {}
+  const envHeaders = headersEnv ? parseKeyValueList(headersEnv) : {}
+  const { 'service.name': envServiceName, ...envAttributes } =
+    parseKeyValueList(envString('OTEL_RESOURCE_ATTRIBUTES') ?? '')
 
   return createOtlpCore({
     headers: mergeHeaders(envHeaders, options.headers ?? {}),
     name: 'OTLP',
     options,
-    resourceAttributes: options.resourceAttributes ?? {},
+    resourceAttributes: { ...envAttributes, ...options.resourceAttributes },
     serviceName:
-      options.serviceName ?? envString('OTEL_SERVICE_NAME') ?? 'logixlysia',
+      options.serviceName ??
+      envString('OTEL_SERVICE_NAME') ??
+      envServiceName ??
+      'logixlysia',
     url: resolveLogsUrl(options.endpoint)
   })
 }
