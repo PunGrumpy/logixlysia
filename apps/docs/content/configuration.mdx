@@ -322,6 +322,8 @@ transports: [
 ]
 ```
 
+A value that is not an array, or an entry whose `log` is not a function, makes the plugin throw `logixlysia: invalid output config` when you construct it. The message names the offending entry by index, such as `transports[1].log must be a function, got undefined`.
+
 ### `useTransportsOnly`
 
 Use only transports, disable console and file logging.
