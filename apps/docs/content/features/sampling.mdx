@@ -50,7 +50,7 @@ A request that ends in an error the plugin logs at `ERROR` counts as a `500` for
 
 ### Custom rules
 
-`keep` rescues on anything the handler learned. It receives `durationMs`, `pathname`, `status` (the status the client got), a copy of the `context` merged into the request so far, and `error`, the value the plugin recorded for a failed request, such as what a handler or a hook threw, or what a generator or SSE response failed with. `error` is the thrown value itself, not a copy. It is absent when nothing was recorded and for a thrown `status()` result.
+`keep` rescues on anything the handler learned. It receives `durationMs`, `pathname`, `status` (the status the client got), a copy of the `context` merged into the request so far, and `error`, the value the plugin recorded for a failed request, such as what a handler or a hook threw, or what a generator or SSE response failed with. For a [background job](/docs/features/background-jobs) that throws, it is the error `runJob` rethrows. `error` is the thrown value itself, not a copy. It is absent when nothing was recorded and for a thrown `status()` result.
 
 ```ts
 logixlysia({
