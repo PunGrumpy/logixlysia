@@ -525,14 +525,21 @@ export const withRedaction = (
     },
     flush: async (flushOptions?: { signal?: AbortSignal }) => {
       await settlesBefore(queue.drain(), flushOptions?.signal)
-      const flushed =
+      const flushWrapped = () =>
         flushOptions === undefined
           ? wrapped.flush?.()
           : wrapped.flush?.(flushOptions)
-      await Promise.all([
-        flushed,
-        settlesBefore(waitForDeliveries(), flushOptions?.signal)
+      if (pendingDeliveries.size === 0) {
+        await flushWrapped()
+        return
+      }
+      const [delivered] = await Promise.all([
+        settlesBefore(waitForDeliveries(), flushOptions?.signal),
+        flushWrapped()
       ])
+      if (delivered) {
+        await flushWrapped()
+      }
     },
     log,
     minLevel: transport.minLevel

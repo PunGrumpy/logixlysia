@@ -594,7 +594,38 @@ describe('logixlysia/desertant', () => {
 
     transport.log('INFO', 'one')
     expect(await settlesWithin(transport.flush(), 1000)).toBe(true)
-    expect(order).toEqual(['flush', 'delivered'])
+    expect(order).toEqual(['flush', 'delivered', 'flush'])
+  })
+
+  test('flush() sends a record the wrapped transport was still taking in', async () => {
+    const receiving: PromiseWithResolvers<void> = Promise.withResolvers()
+    const accept: PromiseWithResolvers<void> = Promise.withResolvers()
+    const firstFlush: PromiseWithResolvers<void> = Promise.withResolvers()
+    const buffer: string[] = []
+    const sent: string[] = []
+    const transport = withRedaction(
+      {
+        flush: () => {
+          sent.push(...buffer.splice(0))
+          firstFlush.resolve()
+        },
+        log: async (_level, message) => {
+          receiving.resolve()
+          await accept.promise
+          buffer.push(message)
+        }
+      },
+      createStubRedactor()
+    )
+
+    transport.log('INFO', 'one')
+    await receiving.promise
+    const flushed = transport.flush()
+    await firstFlush.promise
+    accept.resolve()
+    await flushed
+
+    expect(sent).toEqual(['one'])
   })
 
   test('flush() waits for deliveries that are still pending', async () => {
