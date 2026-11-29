@@ -469,6 +469,9 @@ export const withRedaction = (
       let redacted: { message: string; meta?: Record<string, unknown> }
       try {
         const redactor = await getRedactor()
+        if (abandoned) {
+          return
+        }
         redacted = await withCallGroup(redactor, group =>
           redactRecord(redactor, message, meta, group)
         )

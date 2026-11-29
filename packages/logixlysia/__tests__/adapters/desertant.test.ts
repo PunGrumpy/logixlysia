@@ -763,6 +763,29 @@ describe('logixlysia/desertant', () => {
     })
   })
 
+  test('a record waiting for the model loader is not redacted after a close gave up on it', async () => {
+    const loading: PromiseWithResolvers<void> = Promise.withResolvers()
+    const model: PromiseWithResolvers<NeuralRedactor> = Promise.withResolvers()
+    const sink = createSink()
+    const redactor = createStubRedactor()
+    const transport = withRedaction(sink, () => {
+      loading.resolve()
+      return model.promise
+    })
+
+    transport.log('INFO', 'one')
+    await loading.promise
+    const deadline = new AbortController()
+    const closed = transport.close({ signal: deadline.signal })
+    deadline.abort()
+    await closed
+    model.resolve(redactor)
+    await sleep(SETTLE_WINDOW_MS)
+
+    expect(redactor.calls).toHaveLength(0)
+    expect(sink.records).toHaveLength(0)
+  })
+
   test('a flush past its deadline resolves, and the records awaiting the model are delivered later', async () => {
     const model: PromiseWithResolvers<void> = Promise.withResolvers()
     const redactor = createStubRedactor({
