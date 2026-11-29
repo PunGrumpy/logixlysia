@@ -1,5 +1,6 @@
 import { describe, expect, mock, test } from 'bun:test'
 import { createOtlpTransport } from '../../src/otlp'
+import type { OtlpTransportOptions } from '../../src/otlp'
 import { stubEnv, stubFetch } from './helpers'
 
 const CLEAR_ENV = {
@@ -7,6 +8,7 @@ const CLEAR_ENV = {
   OTEL_EXPORTER_OTLP_HEADERS: undefined,
   OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: undefined,
   OTEL_EXPORTER_OTLP_LOGS_HEADERS: undefined,
+  OTEL_RESOURCE_ATTRIBUTES: undefined,
   OTEL_SERVICE_NAME: undefined
 }
 
@@ -31,6 +33,32 @@ interface OtlpPayload {
     }[]
   }[]
 }
+
+const sentResource = async (
+  env: Record<string, string> = {},
+  options: OtlpTransportOptions = {}
+) => {
+  const restoreEnv = stubEnv({ ...CLEAR_ENV, ...env })
+  const stub = stubFetch()
+  try {
+    const transport = createOtlpTransport({
+      endpoint: 'http://collector:4318',
+      ...options
+    })
+    transport.log('INFO', 'hi')
+    await transport.flush()
+    const payload = JSON.parse(stub.calls[0]?.body ?? '{}') as OtlpPayload
+    return payload.resourceLogs[0]?.resource.attributes ?? []
+  } finally {
+    stub.restore()
+    restoreEnv()
+  }
+}
+
+const stringAttribute = (key: string, stringValue: string) => ({
+  key,
+  value: { stringValue }
+})
 
 describe('logixlysia/otlp', () => {
   test('throws without an endpoint', () => {
@@ -73,6 +101,69 @@ describe('logixlysia/otlp', () => {
       stub.restore()
       restoreEnv()
     }
+  })
+
+  test('puts OTEL_RESOURCE_ATTRIBUTES on the resource', async () => {
+    const attributes = await sentResource({
+      OTEL_RESOURCE_ATTRIBUTES:
+        'deployment.environment=prod,service.version=1.4.2'
+    })
+    expect(attributes).toContainEqual(
+      stringAttribute('deployment.environment', 'prod')
+    )
+    expect(attributes).toContainEqual(
+      stringAttribute('service.version', '1.4.2')
+    )
+  })
+
+  test('decodes percent-encoded values', async () => {
+    const attributes = await sentResource({
+      OTEL_RESOURCE_ATTRIBUTES: 'team=core%2Cplatform'
+    })
+    expect(attributes).toContainEqual(stringAttribute('team', 'core,platform'))
+  })
+
+  test('decodes percent-encoded keys', async () => {
+    const attributes = await sentResource({
+      OTEL_RESOURCE_ATTRIBUTES: 'service%2Ename=api,deployment%2Cregion=eu'
+    })
+    expect(attributes).toContainEqual(stringAttribute('service.name', 'api'))
+    expect(attributes).toContainEqual(
+      stringAttribute('deployment,region', 'eu')
+    )
+  })
+
+  test('the resourceAttributes option wins over the variable', async () => {
+    const key = 'deployment.environment'
+    const env = { OTEL_RESOURCE_ATTRIBUTES: 'deployment.environment=prod' }
+    const baseline = await sentResource(env)
+    expect(baseline).toContainEqual(stringAttribute(key, 'prod'))
+    const attributes = await sentResource(env, {
+      resourceAttributes: { [key]: 'staging' }
+    })
+    expect(attributes.filter(item => item.key === key)).toEqual([
+      stringAttribute(key, 'staging')
+    ])
+  })
+
+  test('service.name precedence', async () => {
+    const env = { OTEL_RESOURCE_ATTRIBUTES: 'service.name=from-attributes' }
+    const named = { ...env, OTEL_SERVICE_NAME: 'from-service-name' }
+    expect(await sentResource(env)).toEqual([
+      stringAttribute('service.name', 'from-attributes')
+    ])
+    expect(await sentResource(named)).toEqual([
+      stringAttribute('service.name', 'from-service-name')
+    ])
+    expect(await sentResource(named, { serviceName: 'from-option' })).toEqual([
+      stringAttribute('service.name', 'from-option')
+    ])
+  })
+
+  test('the resource is unchanged without the variable', async () => {
+    expect(await sentResource()).toEqual([
+      stringAttribute('service.name', 'logixlysia')
+    ])
   })
 
   test('reports the records a partial success rejected', async () => {

@@ -46,6 +46,7 @@ The adapter honors the standard OpenTelemetry exporter variables:
 | `OTEL_EXPORTER_OTLP_HEADERS` | No | Extra headers in `k=v,k2=v2` format (vendor auth); values may be percent-encoded. Used only when `OTEL_EXPORTER_OTLP_LOGS_HEADERS` is unset |
 | `OTEL_EXPORTER_OTLP_LOGS_HEADERS` | No | Signal-specific headers. When set, they replace `OTEL_EXPORTER_OTLP_HEADERS` entirely. The two are not merged |
 | `OTEL_SERVICE_NAME` | No | Value of the `service.name` resource attribute |
+| `OTEL_RESOURCE_ATTRIBUTES` | No | Resource attributes in `k=v,k2=v2` format; keys and values may be percent-encoded. The `resourceAttributes` option wins for a key set in both. A `service.name` here is used only when `OTEL_SERVICE_NAME` and `serviceName` are unset |
 
 \* One of the two endpoint variables (or the `endpoint` option) is required.
 
@@ -65,7 +66,7 @@ const otlp = createOtlpTransport({
 | `endpoint` | `string` | `OTEL_EXPORTER_OTLP_ENDPOINT` | OTLP HTTP base URL |
 | `headers` | `Record<string, string>` | parsed from env | Extra request headers; overrides env headers per key |
 | `serviceName` | `string` | `logixlysia` | `service.name` resource attribute |
-| `resourceAttributes` | `Record<string, string>` | — | Extra OTLP resource attributes |
+| `resourceAttributes` | `Record<string, string>` | `OTEL_RESOURCE_ATTRIBUTES` | Extra OTLP resource attributes |
 
 Plus the shared options in the [overview table](/docs/adapters/overview#shared-behavior).
 
