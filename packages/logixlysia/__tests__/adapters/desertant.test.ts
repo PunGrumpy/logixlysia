@@ -90,6 +90,22 @@ const createDeferredTransport = (): {
   }
 }
 
+const createFlushOnlyTransport = () => {
+  const order: string[] = []
+  const sent: PromiseWithResolvers<void> = Promise.withResolvers()
+  const sink: Transport = {
+    flush: () => {
+      order.push('flush')
+      sent.resolve()
+    },
+    log: async () => {
+      await sent.promise
+      order.push('delivered')
+    }
+  }
+  return { order, sink }
+}
+
 describe('logixlysia/desertant', () => {
   test('redacts the message before the transport sees it', async () => {
     const sink = createSink()
@@ -570,6 +586,15 @@ describe('logixlysia/desertant', () => {
     expect(await settlesWithin(flushed, SETTLE_WINDOW_MS)).toBe(false)
     inner.releaseAll()
     await flushed
+  })
+
+  test('flush() flushes a wrapped transport whose deliveries finish only on flush', async () => {
+    const { order, sink } = createFlushOnlyTransport()
+    const transport = withRedaction(sink, createStubRedactor())
+
+    transport.log('INFO', 'one')
+    expect(await settlesWithin(transport.flush(), 1000)).toBe(true)
+    expect(order).toEqual(['flush', 'delivered'])
   })
 
   test('flush() waits for deliveries that are still pending', async () => {

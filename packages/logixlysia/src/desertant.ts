@@ -422,9 +422,13 @@ export const withRedaction = (
     pendingDeliveries.add(tracked)
   }
 
+  const waitForDeliveries = async (): Promise<void> => {
+    await Promise.allSettled(pendingDeliveries)
+  }
+
   const settleDeliveries = async (): Promise<void> => {
     await queue.drain()
-    await Promise.allSettled(pendingDeliveries)
+    await waitForDeliveries()
   }
 
   const redactRecord = async (
@@ -513,10 +517,15 @@ export const withRedaction = (
         : wrapped.close?.(closeOptions))
     },
     flush: async (flushOptions?: { signal?: AbortSignal }) => {
-      await settlesBefore(settleDeliveries(), flushOptions?.signal)
-      await (flushOptions === undefined
-        ? wrapped.flush?.()
-        : wrapped.flush?.(flushOptions))
+      await settlesBefore(queue.drain(), flushOptions?.signal)
+      const flushed =
+        flushOptions === undefined
+          ? wrapped.flush?.()
+          : wrapped.flush?.(flushOptions)
+      await Promise.all([
+        flushed,
+        settlesBefore(waitForDeliveries(), flushOptions?.signal)
+      ])
     },
     log,
     minLevel: transport.minLevel
