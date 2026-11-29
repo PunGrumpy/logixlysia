@@ -287,6 +287,68 @@ describe('logixlysia/otlp', () => {
     }
   })
 
+  test('an option header replaces an environment header spelled in another case', async () => {
+    const restoreEnv = stubEnv({
+      ...CLEAR_ENV,
+      OTEL_EXPORTER_OTLP_HEADERS: 'Authorization=env-value'
+    })
+    const stub = stubFetch()
+    try {
+      const transport = createOtlpTransport({
+        endpoint: 'http://collector:4318',
+        headers: { authorization: 'option-value' }
+      })
+      transport.log('INFO', 'hi')
+      await transport.flush()
+      expect(stub.calls[0]?.headers.authorization).toBe('option-value')
+    } finally {
+      stub.restore()
+      restoreEnv()
+    }
+  })
+
+  test('a content-type option replaces the default', async () => {
+    const restoreEnv = stubEnv(CLEAR_ENV)
+    const stub = stubFetch()
+    try {
+      const transport = createOtlpTransport({
+        endpoint: 'http://collector:4318',
+        headers: { 'content-type': 'application/json; charset=utf-8' }
+      })
+      transport.log('INFO', 'hi')
+      await transport.flush()
+      expect(stub.calls[0]?.headers['content-type']).toBe(
+        'application/json; charset=utf-8'
+      )
+    } finally {
+      stub.restore()
+      restoreEnv()
+    }
+  })
+
+  test('headers with different names are all sent', async () => {
+    const restoreEnv = stubEnv({
+      ...CLEAR_ENV,
+      OTEL_EXPORTER_OTLP_HEADERS: 'x-team=core'
+    })
+    const stub = stubFetch()
+    try {
+      const transport = createOtlpTransport({
+        endpoint: 'http://collector:4318',
+        headers: { 'x-api-key': 'k' }
+      })
+      transport.log('INFO', 'hi')
+      await transport.flush()
+      const [call] = stub.calls
+      expect(call?.headers['x-team']).toBe('core')
+      expect(call?.headers['x-api-key']).toBe('k')
+      expect(call?.headers['content-type']).toBe('application/json')
+    } finally {
+      stub.restore()
+      restoreEnv()
+    }
+  })
+
   test('prefers signal-specific endpoint (as-is) and headers', async () => {
     const restoreEnv = stubEnv({
       ...CLEAR_ENV,

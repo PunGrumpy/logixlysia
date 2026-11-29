@@ -1,4 +1,4 @@
-import { createOtlpCore } from './adapters/otlp-core'
+import { createOtlpCore, mergeHeaders } from './adapters/otlp-core'
 import {
   envString,
   stripTrailingSlashes,
@@ -90,12 +90,10 @@ export const createOtlpTransport = (
   const headersEnv =
     envString('OTEL_EXPORTER_OTLP_LOGS_HEADERS') ??
     envString('OTEL_EXPORTER_OTLP_HEADERS')
+  const envHeaders = headersEnv ? parseHeadersEnv(headersEnv) : {}
 
   return createOtlpCore({
-    headers: {
-      ...(headersEnv ? parseHeadersEnv(headersEnv) : {}),
-      ...options.headers
-    },
+    headers: mergeHeaders(envHeaders, options.headers ?? {}),
     name: 'OTLP',
     options,
     resourceAttributes: options.resourceAttributes ?? {},

@@ -122,6 +122,18 @@ export interface OtlpCoreInput {
   url: string
 }
 
+export const mergeHeaders = (
+  ...layers: Record<string, string>[]
+): Record<string, string> => {
+  const headers = new Map<string, [string, string]>()
+  for (const layer of layers) {
+    for (const [name, value] of Object.entries(layer)) {
+      headers.set(name.toLowerCase(), [name, value])
+    }
+  }
+  return Object.fromEntries(headers.values())
+}
+
 export const createOtlpCore = (input: OtlpCoreInput): AdapterTransport => {
   const resourceAttributes = toOtlpAttributes({
     'service.name': input.serviceName,
@@ -152,10 +164,10 @@ export const createOtlpCore = (input: OtlpCoreInput): AdapterTransport => {
 
   return createHttpTransport({
     body,
-    headers: {
-      'Content-Type': 'application/json',
-      ...input.headers
-    },
+    headers: mergeHeaders(
+      { 'Content-Type': 'application/json' },
+      input.headers
+    ),
     name: input.name,
     options: input.options,
     rejected: rejectedLogRecords,
