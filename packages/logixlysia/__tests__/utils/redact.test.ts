@@ -806,6 +806,21 @@ describe('redactRequest', () => {
       redactRequest(req, { keys: ['invite'] }).headers.get('location')
     ).toBe('/join?invite=redacted')
   })
+
+  test('masks a query value matched by its key prefix in a relative Location', () => {
+    const req = new Request('http://h/', {
+      headers: { location: '/cb?ref=abc' }
+    })
+    const out = redactRequest(req, { patterns: [/(?<=ref=)abc/gu] })
+    expect(out.headers.get('location')).toBe('/cb?ref=redacted')
+  })
+
+  test('masks an email used as a query key in a relative Referer', () => {
+    const req = new Request('http://h/', {
+      headers: { referer: '/cb?a@b.co=abc' }
+    })
+    expect(redactRequest(req).headers.get('referer')).toBe('/cb?redacted=abc')
+  })
 })
 
 describe('error.cause redaction', () => {
