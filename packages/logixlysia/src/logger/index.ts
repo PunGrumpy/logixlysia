@@ -264,6 +264,7 @@ const buildLogger = (
         ? contextStore.getContext(request)
         : NO_CONTEXT,
       durationMs: elapsedMs(store.beforeTime),
+      method: request.method,
       pathname: parseRequestUrlOnce(request).pathname,
       status
     }

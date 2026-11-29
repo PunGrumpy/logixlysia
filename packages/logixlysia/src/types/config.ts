@@ -99,8 +99,9 @@ export type HeadSamplingConfig = Partial<Record<LogLevel, number>>
 /** How a request finished, matched against {@link TailSamplingConfig}. */
 export interface RequestOutcome {
   /**
-   * A copy of the fields merged into the request so far. Changing it does not
-   * change what later lines carry.
+   * A copy of the fields merged into the request so far, one level deep.
+   * Replacing a key on it does not change what later lines carry; an object
+   * nested in it is the request's own, so do not mutate it.
    */
   context: Readonly<Record<string, unknown>>
   durationMs: number
@@ -112,6 +113,12 @@ export interface RequestOutcome {
    * response.
    */
   error?: unknown
+  /**
+   * The request's HTTP method as the request carries it; `JOB` for a job run
+   * with `runJob`. The plugin always sets it. It is optional so
+   * an outcome built by hand for `resolveSampling().finalize` stays valid.
+   */
+  method?: string
   pathname: string
   /** The status the client got, also for a response that failed mid-stream. */
   status: number

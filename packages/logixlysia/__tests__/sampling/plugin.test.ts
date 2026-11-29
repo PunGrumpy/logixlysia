@@ -419,6 +419,46 @@ describe('tail keep predicate through the plugin', () => {
     expect(events).toHaveLength(2)
   })
 
+  test('keeps the DELETE access line but not the GET on the same path', async () => {
+    const { events, transport } = createCaptureTransport()
+    const app = buildApp(
+      {
+        sampling: {
+          head: { INFO: 0 },
+          tail: { keep: ({ method }) => method === 'DELETE' }
+        }
+      },
+      transport
+    )
+      .get('/cart/1', () => 'ok')
+      .delete('/cart/1', () => 'ok')
+    const url = 'http://localhost/cart/1'
+
+    await app.handle(new Request(url))
+    await app.handle(new Request(url, { method: 'DELETE' }))
+
+    expect(events).toHaveLength(1)
+    expect(events[0]).toMatchObject({
+      message: '',
+      meta: { request: { method: 'DELETE', url } }
+    })
+  })
+
+  test('hands the predicate the JOB method for a job', async () => {
+    const keep = mock((_outcome: RequestOutcome) => false)
+    const plugin = logixlysia({
+      config: {
+        disableFileLogging: true,
+        disableInternalLogger: true,
+        sampling: { head: { INFO: 0 }, tail: { keep } }
+      }
+    })
+
+    await plugin.runJob('x', () => 1)
+
+    expect(keep.mock.calls.map(([outcome]) => outcome.method)).toEqual(['JOB'])
+  })
+
   test('hands the predicate the outcome of the finished request', async () => {
     const { transport } = createCaptureTransport()
     const keep = mock((_outcome: RequestOutcome) => false)
