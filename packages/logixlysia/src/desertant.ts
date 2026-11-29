@@ -422,9 +422,13 @@ export const withRedaction = (
     pendingDeliveries.add(tracked)
   }
 
+  const waitForDeliveries = async (): Promise<void> => {
+    await Promise.allSettled(pendingDeliveries)
+  }
+
   const settleDeliveries = async (): Promise<void> => {
     await queue.drain()
-    await Promise.allSettled(pendingDeliveries)
+    await waitForDeliveries()
   }
 
   const redactRecord = async (
@@ -458,9 +462,16 @@ export const withRedaction = (
       return
     }
     const accepted = queue.push(async () => {
+      if (abandoned) {
+        return
+      }
+
       let redacted: { message: string; meta?: Record<string, unknown> }
       try {
         const redactor = await getRedactor()
+        if (abandoned) {
+          return
+        }
         redacted = await withCallGroup(redactor, group =>
           redactRecord(redactor, message, meta, group)
         )
@@ -502,7 +513,10 @@ export const withRedaction = (
   return {
     close: async (closeOptions?: { signal?: AbortSignal }) => {
       closed = true
-      if (!(await settlesBefore(settleDeliveries(), closeOptions?.signal))) {
+      if (
+        !(await settlesBefore(settleDeliveries(), closeOptions?.signal)) &&
+        !abandoned
+      ) {
         abandoned = true
         if (queue.size() > 0) {
           notifyDropped('closed', queue.size())
@@ -513,10 +527,22 @@ export const withRedaction = (
         : wrapped.close?.(closeOptions))
     },
     flush: async (flushOptions?: { signal?: AbortSignal }) => {
-      await settlesBefore(settleDeliveries(), flushOptions?.signal)
-      await (flushOptions === undefined
-        ? wrapped.flush?.()
-        : wrapped.flush?.(flushOptions))
+      await settlesBefore(queue.drain(), flushOptions?.signal)
+      const flushWrapped = () =>
+        flushOptions === undefined
+          ? wrapped.flush?.()
+          : wrapped.flush?.(flushOptions)
+      if (pendingDeliveries.size === 0) {
+        await flushWrapped()
+        return
+      }
+      const [delivered] = await Promise.all([
+        settlesBefore(waitForDeliveries(), flushOptions?.signal),
+        flushWrapped()
+      ])
+      if (delivered) {
+        await flushWrapped()
+      }
     },
     log,
     minLevel: transport.minLevel

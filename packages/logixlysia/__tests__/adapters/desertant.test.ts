@@ -90,6 +90,22 @@ const createDeferredTransport = (): {
   }
 }
 
+const createFlushOnlyTransport = () => {
+  const order: string[] = []
+  const sent: PromiseWithResolvers<void> = Promise.withResolvers()
+  const sink: Transport = {
+    flush: () => {
+      order.push('flush')
+      sent.resolve()
+    },
+    log: async () => {
+      await sent.promise
+      order.push('delivered')
+    }
+  }
+  return { order, sink }
+}
+
 describe('logixlysia/desertant', () => {
   test('redacts the message before the transport sees it', async () => {
     const sink = createSink()
@@ -572,6 +588,46 @@ describe('logixlysia/desertant', () => {
     await flushed
   })
 
+  test('flush() flushes a wrapped transport whose deliveries finish only on flush', async () => {
+    const { order, sink } = createFlushOnlyTransport()
+    const transport = withRedaction(sink, createStubRedactor())
+
+    transport.log('INFO', 'one')
+    expect(await settlesWithin(transport.flush(), 1000)).toBe(true)
+    expect(order).toEqual(['flush', 'delivered', 'flush'])
+  })
+
+  test('flush() sends a record the wrapped transport was still taking in', async () => {
+    const receiving: PromiseWithResolvers<void> = Promise.withResolvers()
+    const accept: PromiseWithResolvers<void> = Promise.withResolvers()
+    const firstFlush: PromiseWithResolvers<void> = Promise.withResolvers()
+    const buffer: string[] = []
+    const sent: string[] = []
+    const transport = withRedaction(
+      {
+        flush: () => {
+          sent.push(...buffer.splice(0))
+          firstFlush.resolve()
+        },
+        log: async (_level, message) => {
+          receiving.resolve()
+          await accept.promise
+          buffer.push(message)
+        }
+      },
+      createStubRedactor()
+    )
+
+    transport.log('INFO', 'one')
+    await receiving.promise
+    const flushed = transport.flush()
+    await firstFlush.promise
+    accept.resolve()
+    await flushed
+
+    expect(sent).toEqual(['one'])
+  })
+
   test('flush() waits for deliveries that are still pending', async () => {
     const inner = createDeferredTransport()
     const transport = withRedaction(inner, createStubRedactor())
@@ -670,6 +726,64 @@ describe('logixlysia/desertant', () => {
     await sleep(SETTLE_WINDOW_MS)
     expect(delivered).toEqual([])
     expect(dropped).toEqual([{ count: 2, reason: 'closed' }])
+  })
+
+  test('a second close past its deadline reports nothing more and the model is not called for abandoned records', async () => {
+    const model: PromiseWithResolvers<void> = Promise.withResolvers()
+    let modelCalls = 0
+    const redactor = createStubRedactor({
+      redaction: async (text: string) => {
+        modelCalls += 1
+        await model.promise
+        return { redactedText: text }
+      }
+    })
+    const sink = createSink()
+    const dropped: unknown[] = []
+    const transport = withRedaction(sink, redactor, {
+      onDropped: info => dropped.push(info)
+    })
+
+    transport.log('INFO', 'one')
+    transport.log('INFO', 'two')
+    await waitFor(() => modelCalls === 1)
+    const deadline = new AbortController()
+    const options = { signal: deadline.signal }
+    const closed = transport.close(options)
+    deadline.abort()
+    await closed
+    await transport.close(options)
+    model.resolve()
+    await sleep(SETTLE_WINDOW_MS)
+
+    expect({ delivered: sink.records, dropped, modelCalls }).toEqual({
+      delivered: [],
+      dropped: [{ count: 2, reason: 'closed' }],
+      modelCalls: 1
+    })
+  })
+
+  test('a record waiting for the model loader is not redacted after a close gave up on it', async () => {
+    const loading: PromiseWithResolvers<void> = Promise.withResolvers()
+    const model: PromiseWithResolvers<NeuralRedactor> = Promise.withResolvers()
+    const sink = createSink()
+    const redactor = createStubRedactor()
+    const transport = withRedaction(sink, () => {
+      loading.resolve()
+      return model.promise
+    })
+
+    transport.log('INFO', 'one')
+    await loading.promise
+    const deadline = new AbortController()
+    const closed = transport.close({ signal: deadline.signal })
+    deadline.abort()
+    await closed
+    model.resolve(redactor)
+    await sleep(SETTLE_WINDOW_MS)
+
+    expect(redactor.calls).toHaveLength(0)
+    expect(sink.records).toHaveLength(0)
   })
 
   test('a flush past its deadline resolves, and the records awaiting the model are delivered later', async () => {
