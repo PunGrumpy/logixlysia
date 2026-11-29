@@ -423,11 +423,9 @@ const PRESET_DEFAULTS: Record<LogPreset, NonNullable<Options['config']>> = {
 
 const mergeConfig = (
   base: NonNullable<Options['config']>,
-  override?: Options['config']
+  config?: Options['config']
 ): NonNullable<Options['config']> => {
-  if (!override) {
-    return base
-  }
+  const override = config ?? {}
 
   const defined = Object.fromEntries(
     Object.entries(override).filter(([, value]) => value !== undefined)
