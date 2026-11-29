@@ -784,7 +784,14 @@ describe('redactRequest', () => {
       '//cdn.example/a?token=abc',
       '//cdn.example/a?token=redacted'
     ],
-    ['location', '/cb?token=abc#done', '/cb?token=redacted#done']
+    ['location', '/cb?token=abc#done', '/cb?token=redacted#done'],
+    ['location', '/cb?password-user@example.test=abc', '/cb?redacted=redacted'],
+    [
+      'location',
+      '/cb?token=abc&note=%61%62%63',
+      '/cb?token=redacted&note=%61%62%63'
+    ],
+    ['location', '/cb?to%6Ben=abc', '/cb?to%6Ben=redacted']
   ])('masks sensitive query values in %s: %s', (name, value, expected) => {
     const req = new Request('http://h/', { headers: { [name]: value } })
     expect(redactRequest(req).headers.get(name)).toBe(expected)

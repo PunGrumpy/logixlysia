@@ -531,26 +531,31 @@ const normalizedHref = (value: string): string => {
 }
 
 const redactRelativeUrl = (value: string, rules?: RedactRules): string => {
-  const scanned = redactUrlAuthoritySegment(value, rules)
-  const hash = scanned.indexOf('#')
-  const queryEnd = hash === -1 ? scanned.length : hash
-  const question = scanned.indexOf('?')
+  const hash = value.indexOf('#')
+  const queryEnd = hash === -1 ? value.length : hash
+  const question = value.indexOf('?')
   if (question === -1 || question >= queryEnd) {
-    return scanned
+    return redactUrlAuthoritySegment(value, rules)
   }
 
-  const params = new URLSearchParams(scanned.slice(question, queryEnd))
-  const masked = new URLSearchParams()
-  let hasSensitiveKey = false
-  for (const [key, entry] of params) {
-    const sensitive = isSensitiveKey(key, rules?.keys)
-    hasSensitiveKey ||= sensitive
-    masked.append(key, sensitive ? URL_SAFE_REDACT : entry)
-  }
-  if (!hasSensitiveKey) {
-    return scanned
-  }
-  return `${scanned.slice(0, question)}?${masked}${scanned.slice(queryEnd)}`
+  const query = value
+    .slice(question + 1, queryEnd)
+    .split('&')
+    .map(pair => {
+      const equals = pair.indexOf('=')
+      if (equals === -1) {
+        return pair
+      }
+      const key = pair.slice(0, equals)
+      return isSensitiveKey(decodeOrRaw(key.replaceAll('+', ' ')), rules?.keys)
+        ? `${key}=${URL_SAFE_REDACT}`
+        : pair
+    })
+    .join('&')
+  return redactUrlAuthoritySegment(
+    `${value.slice(0, question + 1)}${query}${value.slice(queryEnd)}`,
+    rules
+  )
 }
 
 const redactHeaderValue = (
