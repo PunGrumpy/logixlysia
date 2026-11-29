@@ -108,8 +108,7 @@ class FileSinkImpl implements FileSink {
       await this.maybeRotate(options, 'interval')
       await this.ensureOpen(options)
       const handle = this.handle as FileHandle
-      await handle.write(text)
-      this.bytesWritten += Buffer.byteLength(text)
+      await this.writeAll(handle, Buffer.from(text))
     } catch (error) {
       for (const resolver of batch.resolvers) {
         resolver.reject(error)
@@ -121,6 +120,29 @@ class FileSinkImpl implements FileSink {
 
     for (const resolver of batch.resolvers) {
       resolver.resolve()
+    }
+  }
+
+  private async writeAll(
+    handle: FileHandle,
+    buffer: Buffer,
+    offset = 0
+  ): Promise<void> {
+    if (buffer.length === 0) {
+      return
+    }
+    const { bytesWritten } = await handle.write(
+      buffer,
+      offset,
+      buffer.length - offset
+    )
+    if (bytesWritten === 0) {
+      throw new Error('logixlysia: the log file accepted no bytes')
+    }
+    this.bytesWritten += bytesWritten
+    const nextOffset = offset + bytesWritten
+    if (nextOffset < buffer.length) {
+      await this.writeAll(handle, buffer, nextOffset)
     }
   }
 
