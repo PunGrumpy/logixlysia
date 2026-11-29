@@ -261,12 +261,24 @@ const validateLogFilter = (config: Options['config']): void => {
   validateLogFilterPaths(filter)
 }
 
-const validateTransportLevels = (config: Options['config']): void => {
+const validateTransports = (config: Options['config']): void => {
   const transports: unknown = config?.transports
-  if (!Array.isArray(transports)) {
+  if (transports === undefined) {
     return
   }
+  if (!Array.isArray(transports)) {
+    return invalidOutput(
+      `transports must be an array of transports, got ${transports === null ? 'null' : typeof transports}`
+    )
+  }
   for (const [index, transport] of transports.entries()) {
+    const log: unknown = (transport as { log?: unknown } | null | undefined)
+      ?.log
+    if (typeof log !== 'function') {
+      invalidOutput(
+        `transports[${index}].log must be a function, got ${typeof log}`
+      )
+    }
     const minLevel: unknown = (
       transport as { minLevel?: unknown } | null | undefined
     )?.minLevel
@@ -288,7 +300,7 @@ export const validateTimeoutMs = (name: string, value: number): void => {
 }
 
 const validateOutput = (config: Options['config']): void => {
-  validateTransportLevels(config)
+  validateTransports(config)
   if (
     config?.useTransportsOnly === true &&
     (config.transports?.length ?? 0) === 0
