@@ -242,7 +242,7 @@ logixlysia({
 
 ## 8. Sampling
 
-`config.sampling.head` keeps a percentage of records per level as they're emitted; levels left out keep everything. `config.sampling.tail` rescues head-dropped records for a request once its outcome is known, by status, duration, path glob, or a `keep` predicate. `keep` receives `durationMs`, `method`, `pathname`, `status` and a copy of the request's `context`, and runs only when no other tail rule matched.
+`config.sampling.head` keeps a percentage of records per level as they're emitted; levels left out keep everything. `config.sampling.tail` rescues head-dropped records for a request once its outcome is known, by status, duration, path glob, or a `keep` predicate. `keep` receives `durationMs`, `method`, `pathname`, `status`, the `error` a failed request recorded, and a copy of the request's `context` one level deep (nested objects are the request's own), and runs only when no other tail rule matched.
 
 ```typescript
 logixlysia({

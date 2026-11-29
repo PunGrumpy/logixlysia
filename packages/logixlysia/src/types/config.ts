@@ -114,8 +114,8 @@ export interface RequestOutcome {
    */
   error?: unknown
   /**
-   * The request's HTTP method, upper-case as the request carries it; `JOB`
-   * for a job run with `runJob`. The plugin always sets it. It is optional so
+   * The request's HTTP method as the request carries it; `JOB` for a job run
+   * with `runJob`. The plugin always sets it. It is optional so
    * an outcome built by hand for `resolveSampling().finalize` stays valid.
    */
   method?: string
