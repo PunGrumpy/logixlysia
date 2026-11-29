@@ -697,6 +697,41 @@ describe('logixlysia/desertant', () => {
     expect(dropped).toEqual([{ count: 2, reason: 'closed' }])
   })
 
+  test('a second close past its deadline reports nothing more and the model is not called for abandoned records', async () => {
+    const model: PromiseWithResolvers<void> = Promise.withResolvers()
+    let modelCalls = 0
+    const redactor = createStubRedactor({
+      redaction: async (text: string) => {
+        modelCalls += 1
+        await model.promise
+        return { redactedText: text }
+      }
+    })
+    const sink = createSink()
+    const dropped: unknown[] = []
+    const transport = withRedaction(sink, redactor, {
+      onDropped: info => dropped.push(info)
+    })
+
+    transport.log('INFO', 'one')
+    transport.log('INFO', 'two')
+    await waitFor(() => modelCalls === 1)
+    const deadline = new AbortController()
+    const options = { signal: deadline.signal }
+    const closed = transport.close(options)
+    deadline.abort()
+    await closed
+    await transport.close(options)
+    model.resolve()
+    await sleep(SETTLE_WINDOW_MS)
+
+    expect({ delivered: sink.records, dropped, modelCalls }).toEqual({
+      delivered: [],
+      dropped: [{ count: 2, reason: 'closed' }],
+      modelCalls: 1
+    })
+  })
+
   test('a flush past its deadline resolves, and the records awaiting the model are delivered later', async () => {
     const model: PromiseWithResolvers<void> = Promise.withResolvers()
     const redactor = createStubRedactor({

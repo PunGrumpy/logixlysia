@@ -462,6 +462,10 @@ export const withRedaction = (
       return
     }
     const accepted = queue.push(async () => {
+      if (abandoned) {
+        return
+      }
+
       let redacted: { message: string; meta?: Record<string, unknown> }
       try {
         const redactor = await getRedactor()
@@ -506,7 +510,10 @@ export const withRedaction = (
   return {
     close: async (closeOptions?: { signal?: AbortSignal }) => {
       closed = true
-      if (!(await settlesBefore(settleDeliveries(), closeOptions?.signal))) {
+      if (
+        !(await settlesBefore(settleDeliveries(), closeOptions?.signal)) &&
+        !abandoned
+      ) {
         abandoned = true
         if (queue.size() > 0) {
           notifyDropped('closed', queue.size())
