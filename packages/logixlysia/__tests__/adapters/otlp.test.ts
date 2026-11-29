@@ -123,6 +123,16 @@ describe('logixlysia/otlp', () => {
     expect(attributes).toContainEqual(stringAttribute('team', 'core,platform'))
   })
 
+  test('decodes percent-encoded keys', async () => {
+    const attributes = await sentResource({
+      OTEL_RESOURCE_ATTRIBUTES: 'service%2Ename=api,deployment%2Cregion=eu'
+    })
+    expect(attributes).toContainEqual(stringAttribute('service.name', 'api'))
+    expect(attributes).toContainEqual(
+      stringAttribute('deployment,region', 'eu')
+    )
+  })
+
   test('the resourceAttributes option wins over the variable', async () => {
     const key = 'deployment.environment'
     const env = { OTEL_RESOURCE_ATTRIBUTES: 'deployment.environment=prod' }

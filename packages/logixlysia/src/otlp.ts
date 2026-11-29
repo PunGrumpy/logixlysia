@@ -92,7 +92,11 @@ export const createOtlpTransport = (
     envString('OTEL_EXPORTER_OTLP_HEADERS')
   const envHeaders = headersEnv ? parseKeyValueList(headersEnv) : {}
   const { 'service.name': envServiceName, ...envAttributes } =
-    parseKeyValueList(envString('OTEL_RESOURCE_ATTRIBUTES') ?? '')
+    Object.fromEntries(
+      Object.entries(
+        parseKeyValueList(envString('OTEL_RESOURCE_ATTRIBUTES') ?? '')
+      ).map(([key, value]) => [decodeValue(key), value])
+    )
 
   return createOtlpCore({
     headers: mergeHeaders(envHeaders, options.headers ?? {}),
