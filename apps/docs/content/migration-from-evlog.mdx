@@ -29,7 +29,7 @@ new Elysia().use(
 )
 ```
 
-`preset: 'prod'` on its own writes JSON lines to the console and sends nothing anywhere else. Add the adapter that matches your drain ([the table below](#drains-vs-transports)) to keep remote delivery.
+`preset: 'prod'` on its own writes JSON lines to the console and sends nothing anywhere else. Add the adapter that matches your drain ([the table below](#drains-vs-transports)) to keep remote delivery. The example uses Axiom, whose adapter reads `AXIOM_API_KEY` and `AXIOM_DATASET` and throws at startup without them.
 
 ## Context accumulation
 
@@ -75,7 +75,7 @@ app.post('/chat', ({ log }) =>
 )
 ```
 
-A streamed response reports its usage on a later `ai call finished` line; see [AI SDK metrics](/docs/integrations/ai). For an SDK the middleware does not cover, merge the numbers yourself:
+The usage goes on the access line when the model call finishes before the response does. Otherwise, as for the streamed response above, a later `ai call finished` line carries it; see [AI SDK metrics](/docs/integrations/ai). For an SDK the middleware does not cover, merge the numbers yourself:
 
 ```ts
 import { mergeAIMetrics } from 'logixlysia/ai'
@@ -120,15 +120,16 @@ logixlysia({
 })
 ```
 
-File logging is built in ([`logFilePath`](/docs/features/file-logging)) and `logixlysia/testing` has an in-memory transport for tests. Anything else without a matching adapter becomes a custom transport. Return the promise your writer returns, so `flush` and error reporting see it:
+File logging is built in ([`logFilePath`](/docs/features/file-logging)) and `logixlysia/testing` has an in-memory transport for tests. Anything else without a matching adapter becomes a custom transport. Await your writer inside an `async` `log`, so `flush` and error reporting see its promise:
 
 ```ts
 logixlysia({
   config: {
     transports: [
       {
-        log: (level, message, meta) =>
-          sendToService({ level, message, ...meta })
+        log: async (level, message, meta) => {
+          await sendToService({ level, message, ...meta })
+        }
       }
     ],
     useTransportsOnly: true
@@ -138,7 +139,7 @@ logixlysia({
 
 ## Sampling
 
-evlog's `sampling.rates` maps to `config.sampling.head` with upper-case level names: `debug`, `info`, `warn` and `error` become `DEBUG`, `INFO`, `WARNING` and `ERROR`. There is no `trace` or `fatal` level, and an unknown key is rejected at startup. evlog's `sampling.keep` rules map to `config.sampling.tail`: `{ status }` to `status`, `{ duration }` to `durationMs`, `{ path }` to `paths`. A keep callback becomes `tail.keep`, a synchronous predicate that must return `true`, which [Sampling](/docs/features/sampling) describes. Like every tail rule, `tail.keep` does nothing without head rates, and it runs only if no status, duration, or path rule matches.
+evlog's `sampling.rates` maps to `config.sampling.head` with upper-case level names: `debug`, `info`, `warn` and `error` become `DEBUG`, `INFO`, `WARNING` and `ERROR`. There is no `trace` or `fatal` level, and an unknown key is rejected at startup. evlog's `sampling.keep` rules map to `config.sampling.tail`: `{ status }` to `status`, `{ duration }` to `durationMs`, `{ path }` to `paths`. A keep callback, which evlog awaits and which sets `shouldKeep` on its argument, becomes `tail.keep`: a synchronous predicate that returns `true` to keep the request and receives `durationMs` and `pathname` where evlog passes `duration` and `path`. [Sampling](/docs/features/sampling) describes it. Like every tail rule, `tail.keep` does nothing without head rates, and it runs only if no status, duration, or path rule matches.
 
 ```ts
 logixlysia({
