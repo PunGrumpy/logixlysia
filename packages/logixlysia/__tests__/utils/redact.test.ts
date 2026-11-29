@@ -771,6 +771,63 @@ describe('redactRequest', () => {
       'https://app.example/cb?token=redacted&x=1'
     )
   })
+
+  test.each([
+    [
+      'location',
+      '/callback?token=abc&next=home',
+      '/callback?token=redacted&next=home'
+    ],
+    ['referer', '?api_key=abc', '?api_key=redacted'],
+    [
+      'content-location',
+      '//cdn.example/a?token=abc',
+      '//cdn.example/a?token=redacted'
+    ],
+    ['location', '/cb?token=abc#done', '/cb?token=redacted#done'],
+    ['location', '/cb?password-user@example.test=abc', '/cb?redacted=redacted'],
+    [
+      'location',
+      '/cb?token=abc&note=%61%62%63',
+      '/cb?token=redacted&note=%61%62%63'
+    ],
+    ['location', '/cb?to%6Ben=abc', '/cb?to%6Ben=redacted']
+  ])('masks sensitive query values in %s: %s', (name, value, expected) => {
+    const req = new Request('http://h/', { headers: { [name]: value } })
+    expect(redactRequest(req).headers.get(name)).toBe(expected)
+  })
+
+  test.each(['/next?page=2&sort=a%20b', '/plain/path'])(
+    'keeps an unchanged relative Location as written: %s',
+    location => {
+      const req = new Request('http://h/', { headers: { location } })
+      expect(redactRequest(req).headers.get('location')).toBe(location)
+    }
+  )
+
+  test('masks a custom query key in a relative Location', () => {
+    const req = new Request('http://h/', {
+      headers: { location: '/join?invite=abc' }
+    })
+    expect(
+      redactRequest(req, { keys: ['invite'] }).headers.get('location')
+    ).toBe('/join?invite=redacted')
+  })
+
+  test('masks a query value matched by its key prefix in a relative Location', () => {
+    const req = new Request('http://h/', {
+      headers: { location: '/cb?ref=abc' }
+    })
+    const out = redactRequest(req, { patterns: [/(?<=ref=)abc/gu] })
+    expect(out.headers.get('location')).toBe('/cb?ref=redacted')
+  })
+
+  test('masks an email used as a query key in a relative Referer', () => {
+    const req = new Request('http://h/', {
+      headers: { referer: '/cb?a@b.co=abc' }
+    })
+    expect(redactRequest(req).headers.get('referer')).toBe('/cb?redacted=abc')
+  })
 })
 
 describe('error.cause redaction', () => {
