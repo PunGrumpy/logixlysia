@@ -72,8 +72,10 @@ Every ` ```ts ` block in `apps/docs/content` is compiled against `packages/logix
 ## Running Tests
 
 ```bash
-cd packages/logixlysia && bun test
+cd packages/logixlysia && bun run build && bun test
 ```
+
+The build comes first because the tests of the published artifact (the export snapshot and the `logixlysia/errors` bundle) are skipped when `dist/` is missing.
 
 Watch mode:
 
