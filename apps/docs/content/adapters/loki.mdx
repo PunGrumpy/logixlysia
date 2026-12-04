@@ -61,7 +61,7 @@ const loki = createLokiTransport({
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
 | `url` | `string` | `LOKI_URL` | Loki base URL, or the full push URL |
-| `serviceName` | `string` | `logixlysia` | `service_name` stream label. Falls back to `labels.service_name`, then `LOKI_SERVICE_NAME`, then `OTEL_SERVICE_NAME` |
+| `serviceName` | `string` | `logixlysia` | `service_name` stream label. Falls back to `labels.service_name`, then `LOKI_SERVICE_NAME`, then `OTEL_SERVICE_NAME`, then the plugin's `service` |
 | `labels` | `Record<string, string>` | — | Extra **static** stream labels. `level` is always the record's level |
 | `username` | `string` | `LOKI_USERNAME` | Basic-auth username |
 | `password` | `string` | `LOKI_PASSWORD` | With `username`, the basic-auth password; alone, a token sent as `Authorization: Bearer` |
