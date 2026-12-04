@@ -6,6 +6,8 @@ import type {
   SinkErrorContext,
   Transport
 } from '../../src/interfaces'
+import { spyConsole } from '../_helpers/console'
+import { neverSettles } from '../_helpers/never-settles'
 
 interface Delivered {
   level: LogLevel
@@ -144,6 +146,60 @@ describe('waitUntil', () => {
     expect(response.status).toBe(200)
     expect(await response.text()).toBe('ok')
     expect(onError).toHaveBeenCalledWith({ error: failure, sink: 'shutdown' })
+  })
+
+  test('does not report a request flush deadline to onError', async () => {
+    const onError = mock((_context: SinkErrorContext) => {})
+    const promises: Promise<void>[] = []
+    const { restore, spies } = spyConsole(['error'])
+    try {
+      const app = new Elysia()
+        .use(
+          logixlysia({
+            config: {
+              ...baseConfig,
+              flushTimeoutMs: 20,
+              onError,
+              transports: [{ flush: neverSettles, log: () => {} }],
+              waitUntil: promise => promises.push(promise)
+            }
+          })
+        )
+        .get('/x', () => 'ok')
+      const response = await app.handle(new Request('http://localhost/x'))
+      expect(response.status).toBe(200)
+      expect(promises).toHaveLength(1)
+      await promises[0]
+      expect(onError).not.toHaveBeenCalled()
+      expect(spies.error).not.toHaveBeenCalled()
+    } finally {
+      restore()
+    }
+  })
+
+  test('does not write a request flush deadline to stderr', async () => {
+    const promises: Promise<void>[] = []
+    const { restore, spies } = spyConsole(['error'])
+    try {
+      const app = new Elysia()
+        .use(
+          logixlysia({
+            config: {
+              ...baseConfig,
+              flushTimeoutMs: 20,
+              transports: [{ flush: neverSettles, log: () => {} }],
+              waitUntil: promise => promises.push(promise)
+            }
+          })
+        )
+        .get('/x', () => 'ok')
+      await app.handle(new Request('http://localhost/x'))
+      expect(promises).toHaveLength(1)
+      await promises[0]
+      expect(spies.error).not.toHaveBeenCalled()
+    } finally {
+      restore()
+    }
   })
 
   test('without waitUntil nothing is flushed per request', async () => {

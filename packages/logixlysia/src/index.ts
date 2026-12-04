@@ -42,7 +42,7 @@ import {
 import type { ResolvedRequestIdConfig } from './middleware/request-id'
 import { closeTransports } from './output'
 import { closeAllFileSinks } from './output/file-sink'
-import { flushAll, shutdownWithin } from './output/shutdown'
+import { flushAll, shutdownWithin, startDeadline } from './output/shutdown'
 import { resolveAccessLineFilter } from './sampling/access-line'
 import { elapsedMs } from './utils/duration'
 import { normalizeLoggedError } from './utils/error'
@@ -477,6 +477,14 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
   )
   const enrichers = resolveEnrichers(options.config?.enrichers)
   const onSinkError = options.config?.onError
+  const flushWithinDeadline = async (timeoutMs: number): Promise<void> => {
+    const deadline = startDeadline(timeoutMs)
+    try {
+      await flushAll(options, deadline.signal)
+    } finally {
+      deadline.dispose()
+    }
+  }
   const handOffFlush = (): void => {
     const waitUntil = options.config?.waitUntil
     if (!waitUntil) {
@@ -484,10 +492,8 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     }
     try {
       waitUntil(
-        shutdownWithin(
-          options,
-          options.config?.flushTimeoutMs ?? DEFAULT_FLUSH_TIMEOUT_MS,
-          { close: false }
+        flushWithinDeadline(
+          options.config?.flushTimeoutMs ?? DEFAULT_FLUSH_TIMEOUT_MS
         )
       )
     } catch (error) {
