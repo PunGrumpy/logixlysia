@@ -41,7 +41,7 @@ const app = new Elysia()
 | --- | --- | --- |
 | `HYPERDX_API_KEY` | Yes | Ingestion key, sent as the `authorization` header |
 | `HYPERDX_OTLP_ENDPOINT` | No | OTLP HTTP base URL (default `https://in-otel.hyperdx.io`) |
-| `HYPERDX_SERVICE_NAME` | No | Value of the `service.name` resource attribute |
+| `HYPERDX_SERVICE_NAME` | No | Value of the `service.name` resource attribute when `serviceName` and `resourceAttributes['service.name']` are unset; wins over `OTEL_SERVICE_NAME` |
 | `OTEL_SERVICE_NAME` | No | Fallback for the service name |
 
 ## Options
@@ -57,8 +57,8 @@ const hyperdx = createHyperDXTransport({
 | --- | --- | --- | --- |
 | `apiKey` | `string` | `HYPERDX_API_KEY` | Ingestion API key |
 | `endpoint` | `string` | `https://in-otel.hyperdx.io` | OTLP HTTP base URL — `/v1/logs` is appended |
-| `serviceName` | `string` | `logixlysia` | `service.name` resource attribute |
-| `resourceAttributes` | `Record<string, string>` | — | Extra OTLP resource attributes |
+| `serviceName` | `string` | `logixlysia` | `service.name` resource attribute; falls back to `resourceAttributes['service.name']`, then `HYPERDX_SERVICE_NAME`, then `OTEL_SERVICE_NAME` |
+| `resourceAttributes` | `Record<string, string>` | — | Extra OTLP resource attributes; `service.name` is used when `serviceName` is unset and wins over the environment variables |
 
 Plus the shared options in the [overview table](/docs/adapters/overview#shared-behavior).
 
