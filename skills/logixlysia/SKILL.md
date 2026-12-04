@@ -271,6 +271,7 @@ Sampling is off unless at least one head rate is below `100`.
 
 ```typescript
 import {
+  deploymentEnricher,
   geoEnricher,
   traceparentEnricher,
   userAgentEnricher,
@@ -284,6 +285,7 @@ logixlysia({
       geoEnricher(),
       userAgentEnricher(),
       sizeEnricher(),
+      deploymentEnricher(),
       request => ({ tenant: request.headers.get('x-tenant') })
     ]
   }
