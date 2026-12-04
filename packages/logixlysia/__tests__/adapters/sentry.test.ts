@@ -118,6 +118,90 @@ describe('logixlysia/sentry', () => {
     }
   })
 
+  test('the environment and release options win over tags', async () => {
+    const restoreEnv = stubEnv(CLEAR_ENV)
+    const stub = stubFetch()
+    try {
+      const transport = createSentryTransport({
+        dsn: DSN,
+        environment: 'production',
+        release: '1.2.3',
+        tags: {
+          'sentry.environment': 'from-tags',
+          'sentry.release': 'from-tags',
+          team: 'core'
+        }
+      })
+      transport.log('INFO', 'hello')
+      await transport.flush()
+
+      const [item] = parseEnvelope(stub.calls[0]?.body ?? '').items
+      expect(item?.attributes['sentry.environment']).toEqual({
+        type: 'string',
+        value: 'production'
+      })
+      expect(item?.attributes['sentry.release']).toEqual({
+        type: 'string',
+        value: '1.2.3'
+      })
+      expect(item?.attributes.team).toEqual({ type: 'string', value: 'core' })
+    } finally {
+      stub.restore()
+      restoreEnv()
+    }
+  })
+
+  test('a record field cannot replace the environment or release', async () => {
+    const restoreEnv = stubEnv(CLEAR_ENV)
+    const stub = stubFetch()
+    try {
+      const transport = createSentryTransport({
+        dsn: DSN,
+        environment: 'production',
+        release: '1.2.3'
+      })
+      transport.log('INFO', 'hello', {
+        sentry: { environment: 'from-record', release: 'from-record' }
+      })
+      await transport.flush()
+
+      const [item] = parseEnvelope(stub.calls[0]?.body ?? '').items
+      expect(item?.attributes['sentry.environment']).toEqual({
+        type: 'string',
+        value: 'production'
+      })
+      expect(item?.attributes['sentry.release']).toEqual({
+        type: 'string',
+        value: '1.2.3'
+      })
+    } finally {
+      stub.restore()
+      restoreEnv()
+    }
+  })
+
+  test('a tag names the environment when the option is unset', async () => {
+    const restoreEnv = stubEnv(CLEAR_ENV)
+    const stub = stubFetch()
+    try {
+      const transport = createSentryTransport({
+        dsn: DSN,
+        tags: { 'sentry.environment': 'from-tags' }
+      })
+      transport.log('INFO', 'hello')
+      await transport.flush()
+
+      const [item] = parseEnvelope(stub.calls[0]?.body ?? '').items
+      expect(item?.attributes['sentry.environment']).toEqual({
+        type: 'string',
+        value: 'from-tags'
+      })
+    } finally {
+      stub.restore()
+      restoreEnv()
+    }
+  })
+
   test('keeps a logged __proto__ field in the attributes', async () => {
     const restoreEnv = stubEnv(CLEAR_ENV)
     const stub = stubFetch()
