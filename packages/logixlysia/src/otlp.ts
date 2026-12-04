@@ -47,11 +47,15 @@ export interface OtlpTransportOptions extends BatchTransportOptions {
    * `OTEL_EXPORTER_OTLP_HEADERS` when that is unset (`k=v,k2=v2`).
    */
   headers?: Record<string, string>
-  /** Extra OTLP resource attributes, merged over `OTEL_RESOURCE_ATTRIBUTES` per key. */
+  /**
+   * Extra OTLP resource attributes, merged over `OTEL_RESOURCE_ATTRIBUTES` per key.
+   * A `service.name` key is used only when `serviceName` is unset.
+   */
   resourceAttributes?: Record<string, string>
   /**
    * Value of the `service.name` resource attribute.
-   * Falls back to `OTEL_SERVICE_NAME`, then `service.name` in `OTEL_RESOURCE_ATTRIBUTES`.
+   * Falls back to `service.name` in `resourceAttributes`, then
+   * `OTEL_SERVICE_NAME`, then `service.name` in `OTEL_RESOURCE_ATTRIBUTES`.
    * @default 'logixlysia'
    */
   serviceName?: string
@@ -105,6 +109,7 @@ export const createOtlpTransport = (
     resourceAttributes: { ...envAttributes, ...options.resourceAttributes },
     serviceName:
       options.serviceName ??
+      options.resourceAttributes?.['service.name'] ??
       envString('OTEL_SERVICE_NAME') ??
       envServiceName ??
       'logixlysia',

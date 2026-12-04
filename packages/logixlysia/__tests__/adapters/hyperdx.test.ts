@@ -107,6 +107,58 @@ describe('logixlysia/hyperdx', () => {
     }
   })
 
+  test('serviceName wins over service.name in resourceAttributes', async () => {
+    const restoreEnv = stubEnv(CLEAR_ENV)
+    const stub = stubFetch()
+    try {
+      const transport = createHyperDXTransport({
+        apiKey: 'hdx-key',
+        resourceAttributes: { 'service.name': 'x', team: 'core' },
+        serviceName: 'api'
+      })
+      transport.log('INFO', 'hi')
+      await transport.flush()
+      const payload = JSON.parse(stub.calls[0]?.body ?? '{}') as OtlpPayload
+      const attributes = payload.resourceLogs[0]?.resource.attributes ?? []
+      expect(
+        attributes.filter(attribute => attribute.key === 'service.name')
+      ).toEqual([{ key: 'service.name', value: { stringValue: 'api' } }])
+      expect(attributes).toContainEqual({
+        key: 'team',
+        value: { stringValue: 'core' }
+      })
+    } finally {
+      stub.restore()
+      restoreEnv()
+    }
+  })
+
+  test('service.name in resourceAttributes wins over the environment', async () => {
+    const restoreEnv = stubEnv({
+      ...CLEAR_ENV,
+      HYPERDX_SERVICE_NAME: 'from-env'
+    })
+    const stub = stubFetch()
+    try {
+      const transport = createHyperDXTransport({
+        apiKey: 'hdx-key',
+        resourceAttributes: { 'service.name': 'from-option' }
+      })
+      transport.log('INFO', 'hi')
+      await transport.flush()
+      const payload = JSON.parse(stub.calls[0]?.body ?? '{}') as OtlpPayload
+      const attributes = payload.resourceLogs[0]?.resource.attributes ?? []
+      expect(
+        attributes.filter(attribute => attribute.key === 'service.name')
+      ).toEqual([
+        { key: 'service.name', value: { stringValue: 'from-option' } }
+      ])
+    } finally {
+      stub.restore()
+      restoreEnv()
+    }
+  })
+
   test('throws for an invalid endpoint', () => {
     const restoreEnv = stubEnv(CLEAR_ENV)
     try {

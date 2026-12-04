@@ -160,6 +160,27 @@ describe('logixlysia/otlp', () => {
     ])
   })
 
+  test('serviceName wins over service.name in resourceAttributes', async () => {
+    expect(
+      await sentResource(
+        {},
+        { resourceAttributes: { 'service.name': 'x' }, serviceName: 'api' }
+      )
+    ).toEqual([stringAttribute('service.name', 'api')])
+  })
+
+  test('service.name in resourceAttributes wins over the environment', async () => {
+    expect(
+      await sentResource(
+        {
+          OTEL_RESOURCE_ATTRIBUTES: 'service.name=from-attributes',
+          OTEL_SERVICE_NAME: 'from-env'
+        },
+        { resourceAttributes: { 'service.name': 'from-option' } }
+      )
+    ).toEqual([stringAttribute('service.name', 'from-option')])
+  })
+
   test('the resource is unchanged without the variable', async () => {
     expect(await sentResource()).toEqual([
       stringAttribute('service.name', 'logixlysia')
