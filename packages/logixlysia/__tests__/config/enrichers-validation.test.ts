@@ -34,6 +34,18 @@ describe('enricher validation at startup', () => {
     ).toThrow('enrichers[0].response must be a function')
   })
 
+  test('names a null request phase', () => {
+    expect(() =>
+      resolveOptions({ config: { enrichers: [{ request: null }] as never } })
+    ).toThrow('enrichers[0].request must be a function, got null')
+  })
+
+  test('names a null response phase', () => {
+    expect(() =>
+      resolveOptions({ config: { enrichers: [{ response: null }] as never } })
+    ).toThrow('enrichers[0].response must be a function, got null')
+  })
+
   test('accepts valid enrichers', () => {
     const cases = [
       undefined,

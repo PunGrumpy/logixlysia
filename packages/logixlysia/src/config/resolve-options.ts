@@ -81,6 +81,9 @@ const invalidEnrichers = (detail: string): never => {
   throw new Error(`logixlysia: invalid enrichers config — ${detail}`)
 }
 
+const describeType = (value: unknown): string =>
+  value === null ? 'null' : typeof value
+
 const checkGlobs = (
   globs: readonly string[],
   label: string,
@@ -315,7 +318,7 @@ const validateEnrichers = (config: Options['config']): void => {
   }
   if (!Array.isArray(enrichers)) {
     return invalidEnrichers(
-      `enrichers must be an array, got ${enrichers === null ? 'null' : typeof enrichers}`
+      `enrichers must be an array, got ${describeType(enrichers)}`
     )
   }
   for (const [index, enricher] of enrichers.entries()) {
@@ -324,14 +327,14 @@ const validateEnrichers = (config: Options['config']): void => {
     }
     if (typeof enricher !== 'object' || enricher === null) {
       invalidEnrichers(
-        `enrichers[${index}] must be a function or an object with request or response functions, got ${enricher === null ? 'null' : typeof enricher}`
+        `enrichers[${index}] must be a function or an object with request or response functions, got ${describeType(enricher)}`
       )
     }
     for (const phase of ['request', 'response'] as const) {
       const value: unknown = enricher[phase]
       if (value !== undefined && typeof value !== 'function') {
         invalidEnrichers(
-          `enrichers[${index}].${phase} must be a function, got ${typeof value}`
+          `enrichers[${index}].${phase} must be a function, got ${describeType(value)}`
         )
       }
     }
@@ -374,7 +377,7 @@ const validateRequestId = (config: Options['config']): void => {
   const generator: unknown = requestId.generator
   if (generator !== undefined && typeof generator !== 'function') {
     throw new Error(
-      `logixlysia: invalid requestId config — generator must be a function, got ${typeof generator}`
+      `logixlysia: invalid requestId config — generator must be a function, got ${describeType(generator)}`
     )
   }
   if (requestId.header === undefined) {

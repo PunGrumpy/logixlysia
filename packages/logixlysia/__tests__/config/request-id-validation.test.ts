@@ -16,6 +16,12 @@ describe('request id generator validation at startup', () => {
     ).toThrow('requestId config — generator must be a function, got string')
   })
 
+  test('names a null generator', () => {
+    expect(() =>
+      resolveOptions({ config: { requestId: { generator: null as never } } })
+    ).toThrow('requestId config — generator must be a function, got null')
+  })
+
   test('accepts valid request id options', () => {
     const cases = [
       true,
