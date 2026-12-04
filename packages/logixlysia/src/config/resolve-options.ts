@@ -74,6 +74,9 @@ const invalidOutput = (detail: string): never => {
   throw new Error(`logixlysia: invalid output config — ${detail}`)
 }
 
+const describeType = (value: unknown): string =>
+  value === null ? 'null' : typeof value
+
 const checkGlobs = (
   globs: readonly string[],
   label: string,
@@ -148,6 +151,15 @@ const validateSampling = (config: Options['config']): void => {
   }
 }
 
+const validateCustomLogFormat = (config: Options['config']): void => {
+  const customLogFormat: unknown = config?.customLogFormat
+  if (customLogFormat !== undefined && typeof customLogFormat !== 'string') {
+    invalidFormatting(
+      `customLogFormat must be a string, got ${describeType(customLogFormat)}`
+    )
+  }
+}
+
 const validateFormatting = (config: Options['config']): void => {
   const consoleFormat: unknown = config?.consoleFormat
   if (
@@ -170,6 +182,8 @@ const validateFormatting = (config: Options['config']): void => {
       `fileFormat must be 'json' or 'text', got ${JSON.stringify(fileFormat)}`
     )
   }
+
+  validateCustomLogFormat(config)
 
   const slowThreshold = config?.slowThreshold
   const verySlowThreshold = config?.verySlowThreshold
@@ -338,6 +352,27 @@ const validateRequestId = (config: Options['config']): void => {
   }
 }
 
+const REDACT_KEYS_ERROR = 'logixlysia: invalid redactKeys config —'
+
+const validateRedactKeys = (config: Options['config']): void => {
+  const redactKeys: unknown = config?.redactKeys
+  if (redactKeys === undefined) {
+    return
+  }
+  if (!Array.isArray(redactKeys)) {
+    throw new TypeError(
+      `${REDACT_KEYS_ERROR} must be an array of strings, got ${describeType(redactKeys)}`
+    )
+  }
+  for (const [index, key] of redactKeys.entries()) {
+    if (typeof key !== 'string') {
+      throw new TypeError(
+        `${REDACT_KEYS_ERROR} redactKeys[${index}] must be a string, got ${describeType(key)}`
+      )
+    }
+  }
+}
+
 const REDACT_PATTERNS_ERROR = 'logixlysia: invalid redactPatterns —'
 
 /** Short texts a pattern is tried on, for an empty match that may need context (`\b`, a lookahead). */
@@ -468,5 +503,6 @@ export const resolveOptions = (options: Options = {}): Options => {
   validateLogFilter(resolved.config)
   validateOutput(resolved.config)
   validateRequestId(resolved.config)
+  validateRedactKeys(resolved.config)
   return normalizeRedactPatterns(resolved)
 }
