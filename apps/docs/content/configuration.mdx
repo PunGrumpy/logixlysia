@@ -232,7 +232,7 @@ Available placeholders:
 - `{method}` - HTTP method
 - `{pathname}` - Request path
 - `{path}` - Alias of `{pathname}`
-- `{query}` - Raw query string (e.g. `?id=123`)
+- `{query}` - Raw query string (e.g. `?id=123`), printed whatever `logQueryParams` says. With `logQueryParams: true`, `{pathname}` already includes it, so use one or the other
 - `{status}` - Response status code
 - `{statusText}` - HTTP status text from Node’s `http.STATUS_CODES` (e.g. `Not Found` for 404)
 - `{message}` - Custom message

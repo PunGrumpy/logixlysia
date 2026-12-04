@@ -106,8 +106,7 @@ Customize log messages using placeholders:
 ```ts
 logixlysia({
   config: {
-    customLogFormat:
-      '{now} {level} {duration} {method} {pathname}{query} {status}'
+    customLogFormat: '{now} {level} {duration} {method} {pathname} {status}'
   }
 })
 ```
@@ -121,7 +120,7 @@ Available placeholders:
 | `{duration}` | Request duration (formatted) | `12ms`, `1.5s` |
 | `{method}` | HTTP method | `GET` |
 | `{pathname}` | Request path (alias: `{path}`); includes query if `logQueryParams: true` | `/users` |
-| `{query}` | Raw query string | `?id=123` |
+| `{query}` | Raw query string, printed whatever `logQueryParams` says. With `logQueryParams: true`, `{pathname}` already includes it, so use one or the other | `?id=123` |
 | `{status}` | Response status code | `200` |
 | `{statusText}` | HTTP status text | `Not Found` |
 | `{message}` | Custom message | `User profile accessed` |
