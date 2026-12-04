@@ -57,7 +57,7 @@ import { logging } from './logging'
 export const users = new Elysia().use(logging).get('/users', () => [])
 ```
 
-The request boundary is app-wide: once the plugin is mounted anywhere, every request of the application gets an access line, routes on parent apps included. The `log` context is app-wide too, so an app that mounts the plugin through a shared setup plugin gets `log` in its handlers. A route on a module that mounts its own instance gets that instance's `log`; any other route gets the `log` of the first instance mounted.
+On a compiled app (Elysia's default, `aot: true`) with the plugin mounted through `.use()`, the request boundary is app-wide: every request of the application gets an access line, routes on parent apps included. With `aot: false`, or with the plugin mounted inside `group()` or `guard()`, only the routes its hooks reach get an access line, so mount it on the root app. The `log` context is app-wide too, so an app that mounts the plugin through a shared setup plugin gets `log` in its handlers. A route on a module that mounts its own instance gets that instance's `log`; any other route gets the `log` of the first instance mounted.
 
 ## Request context
 
@@ -91,7 +91,6 @@ logixlysia({
   config: {
     showStartupMessage: true,
     startupMessageFormat: 'simple', // or 'banner'
-    ip: true,
     autoRedact: false, // Set to true to auto-redact sensitive PII (emails, IPs, credit cards, JWTs)
     logQueryParams: true,
     logFilePath: './logs/app.log'
@@ -106,8 +105,7 @@ Customize log messages using placeholders:
 ```ts
 logixlysia({
   config: {
-    customLogFormat:
-      '{now} {level} {duration} {method} {pathname}{query} {status}'
+    customLogFormat: '{now} {level} {duration} {method} {pathname} {status}'
   }
 })
 ```
@@ -121,7 +119,7 @@ Available placeholders:
 | `{duration}` | Request duration (formatted) | `12ms`, `1.5s` |
 | `{method}` | HTTP method | `GET` |
 | `{pathname}` | Request path (alias: `{path}`); includes query if `logQueryParams: true` | `/users` |
-| `{query}` | Raw query string | `?id=123` |
+| `{query}` | Raw query string, printed whatever `logQueryParams` says. With `logQueryParams: true`, `{pathname}` already includes it, so use one or the other | `?id=123` |
 | `{status}` | Response status code | `200` |
 | `{statusText}` | HTTP status text | `Not Found` |
 | `{message}` | Custom message | `User profile accessed` |

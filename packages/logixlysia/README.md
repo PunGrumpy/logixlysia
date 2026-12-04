@@ -59,8 +59,7 @@ const app = new Elysia({
         verySlowThreshold: 1000,
         timestamp: {
           translateTime: 'yyyy-mm-dd HH:MM:ss.SSS'
-        },
-        ip: true
+        }
       }
     })
   )
