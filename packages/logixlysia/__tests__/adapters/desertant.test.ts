@@ -906,4 +906,62 @@ describe('logixlysia/desertant', () => {
     expect(redactor.calls).toHaveLength(0)
     expect(sink.records).toHaveLength(1)
   })
+
+  test('one record has at most 8 model calls in flight', async () => {
+    const sink = createSink()
+    let inFlight = 0
+    let maxInFlight = 0
+    const redactor: NeuralRedactor = {
+      redaction: async (text: string) => {
+        inFlight += 1
+        maxInFlight = Math.max(maxInFlight, inFlight)
+        await sleep(1)
+        inFlight -= 1
+        return { redactedText: text.toUpperCase() }
+      }
+    }
+    const transport = withRedaction(sink, redactor)
+
+    transport.log('INFO', 'ok', {
+      items: Array.from({ length: 200 }, (_, index) => `item ${index}`)
+    })
+    await transport.flush()
+
+    expect(maxInFlight).toBeLessThanOrEqual(8)
+    expect(maxInFlight).toBeGreaterThanOrEqual(2)
+    const { items } = metaOf(sink.records) as { items: string[] }
+    expect(items).toHaveLength(200)
+    expect(items[0]).toBe('ITEM 0')
+    expect(items[99]).toBe('ITEM 99')
+    expect(items[199]).toBe('ITEM 199')
+  })
+
+  test('a failed model call still fails the record', async () => {
+    const sink = createSink()
+    const errors: unknown[] = []
+    const dropped: unknown[] = []
+    const redactor: NeuralRedactor = {
+      redaction: async (text: string) => {
+        await sleep(1)
+        if (text === 'item 57') {
+          throw new Error('model unavailable')
+        }
+        return { redactedText: text.toUpperCase() }
+      }
+    }
+    const transport = withRedaction(sink, redactor, {
+      onDropped: info => dropped.push(info),
+      onError: error => errors.push(error)
+    })
+
+    transport.log('INFO', 'ok', {
+      items: Array.from({ length: 200 }, (_, index) => `item ${index}`)
+    })
+    await transport.flush()
+
+    expect(sink.records).toHaveLength(0)
+    expect(errors).toHaveLength(1)
+    expect((errors[0] as Error).message).toBe('model unavailable')
+    expect(dropped).toEqual([{ count: 1, reason: 'redaction-failed' }])
+  })
 })

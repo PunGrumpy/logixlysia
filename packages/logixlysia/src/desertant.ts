@@ -3,6 +3,7 @@ import type { LogLevel, Transport } from './interfaces'
 
 const DEFAULT_MAX_DEPTH = 8
 const DEFAULT_MAX_QUEUE = 1000
+const MAX_CONCURRENT_CALLS = 8
 
 const CIRCULAR_REF = '[Circular]'
 
@@ -107,8 +108,11 @@ export interface RedactingTransport extends Transport {
     ((options?: { signal?: AbortSignal }) => Promise<void>)
 }
 
+type Limiter = <T>(task: () => Promise<T>) => Promise<T>
+
 interface WalkContext {
   callOptions: NeuralCallOptions
+  limit: Limiter
   maxDepth: number
   redactor: NeuralRedactor
   seen: ReadonlySet<object>
@@ -134,6 +138,32 @@ const loadRedactorOnce = (
   }
 }
 
+const createLimiter = (max: number): Limiter => {
+  const waiting: (() => void)[] = []
+  let running = 0
+
+  return async task => {
+    if (running >= max) {
+      const { promise, resolve }: PromiseWithResolvers<void> =
+        Promise.withResolvers()
+      waiting.push(resolve)
+      await promise
+    } else {
+      running += 1
+    }
+    try {
+      return await task()
+    } finally {
+      const wake = waiting.shift()
+      if (wake === undefined) {
+        running -= 1
+      } else {
+        wake()
+      }
+    }
+  }
+}
+
 const withCallGroup = <T>(
   redactor: NeuralRedactor,
   body: (group?: string) => Promise<T>
@@ -146,12 +176,14 @@ const withCallGroup = <T>(
 
 const redactText = async (
   text: string,
-  { callOptions, redactor }: WalkContext
+  { callOptions, limit, redactor }: WalkContext
 ): Promise<string> => {
   if (text.length === 0) {
     return text
   }
-  const { redactedText } = await redactor.redaction(text, callOptions)
+  const { redactedText } = await limit(() =>
+    redactor.redaction(text, callOptions)
+  )
   return redactedText
 }
 
@@ -439,6 +471,7 @@ export const withRedaction = (
   ): Promise<{ message: string; meta?: Record<string, unknown> }> => {
     const context: WalkContext = {
       callOptions: { group, labels, minimumConfidence },
+      limit: createLimiter(MAX_CONCURRENT_CALLS),
       maxDepth,
       redactor,
       seen: new Set(meta === undefined ? [] : [meta])
