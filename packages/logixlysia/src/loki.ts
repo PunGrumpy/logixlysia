@@ -17,6 +17,8 @@ import { stringifyForLog } from './utils/json'
 /** Loki's default answer when an operator has blocked ingestion: nothing in the push was stored. */
 const HTTP_INGESTION_BLOCKED = 260
 
+const PUSH_PATH = '/loki/api/v1/push'
+
 export interface LokiTransportOptions extends BatchTransportOptions {
   /**
    * Extra static stream labels. Keep these low-cardinality — per-request
@@ -25,7 +27,8 @@ export interface LokiTransportOptions extends BatchTransportOptions {
    */
   labels?: Record<string, string>
   /**
-   * Basic-auth password or API token (Grafana Cloud).
+   * With `username`, the basic-auth password; alone, a token sent as
+   * `Authorization: Bearer`.
    * Falls back to `LOKI_PASSWORD`.
    */
   password?: string
@@ -42,8 +45,8 @@ export interface LokiTransportOptions extends BatchTransportOptions {
    */
   tenantId?: string
   /**
-   * Loki base URL, e.g. `http://localhost:3100` or a Grafana Cloud push URL
-   * base. The adapter appends `/loki/api/v1/push`.
+   * Loki base URL, e.g. `http://localhost:3100`, or the full push URL. The
+   * adapter appends `/loki/api/v1/push` unless the URL already ends with it.
    * Falls back to the `LOKI_URL` environment variable.
    */
   url?: string
@@ -88,6 +91,8 @@ export const createLokiTransport = (
     headers.Authorization = `Basic ${Buffer.from(
       `${username}:${password}`
     ).toString('base64')}`
+  } else if (password) {
+    headers.Authorization = `Bearer ${password}`
   }
   if (tenantId) {
     headers['X-Scope-OrgID'] = tenantId
@@ -119,13 +124,16 @@ export const createLokiTransport = (
     return stringifyForLog({ streams })
   }
 
+  const baseUrl = stripTrailingSlashes(rawUrl)
+  const url = baseUrl.endsWith(PUSH_PATH) ? baseUrl : `${baseUrl}${PUSH_PATH}`
+
   return createAdapterTransport(
     {
       body,
       headers,
       name: 'Loki',
       options,
-      url: `${stripTrailingSlashes(rawUrl)}/loki/api/v1/push`
+      url
     },
     HTTP_INGESTION_BLOCKED
   )

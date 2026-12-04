@@ -165,6 +165,118 @@ describe('logixlysia/loki', () => {
     }
   })
 
+  test('a password without a username is sent as a bearer token', async () => {
+    const restoreEnv = stubEnv(CLEAR_ENV)
+    const stub = stubFetch()
+    try {
+      const transport = createLokiTransport({
+        password: 'tok',
+        url: 'http://loki:3100'
+      })
+      transport.log('INFO', 'hi')
+      await transport.flush()
+
+      expect(stub.calls[0]?.headers.authorization).toBe('Bearer tok')
+    } finally {
+      stub.restore()
+      restoreEnv()
+    }
+  })
+
+  test('LOKI_PASSWORD alone is sent as a bearer token', async () => {
+    const restoreEnv = stubEnv({ ...CLEAR_ENV, LOKI_PASSWORD: 'tok' })
+    const stub = stubFetch()
+    try {
+      const transport = createLokiTransport({ url: 'http://loki:3100' })
+      transport.log('INFO', 'hi')
+      await transport.flush()
+
+      expect(stub.calls[0]?.headers.authorization).toBe('Bearer tok')
+    } finally {
+      stub.restore()
+      restoreEnv()
+    }
+  })
+
+  test('a username and a password are sent as basic credentials', async () => {
+    const restoreEnv = stubEnv(CLEAR_ENV)
+    const stub = stubFetch()
+    try {
+      const transport = createLokiTransport({
+        password: 'pass',
+        url: 'http://loki:3100',
+        username: 'user'
+      })
+      transport.log('INFO', 'hi')
+      await transport.flush()
+
+      expect(stub.calls[0]?.headers.authorization).toBe(
+        `Basic ${Buffer.from('user:pass').toString('base64')}`
+      )
+    } finally {
+      stub.restore()
+      restoreEnv()
+    }
+  })
+
+  test('a username without a password sends no credentials', async () => {
+    const restoreEnv = stubEnv(CLEAR_ENV)
+    const stub = stubFetch()
+    try {
+      const transport = createLokiTransport({
+        url: 'http://loki:3100',
+        username: 'user'
+      })
+      transport.log('INFO', 'hi')
+      await transport.flush()
+
+      expect(stub.calls[0]?.headers.authorization).toBeUndefined()
+    } finally {
+      stub.restore()
+      restoreEnv()
+    }
+  })
+
+  test('a URL that already ends in the push path is used as it is', async () => {
+    const restoreEnv = stubEnv(CLEAR_ENV)
+    const stub = stubFetch()
+    try {
+      const transports = []
+      for (const url of [
+        'https://logs.example.com/loki/api/v1/push',
+        'https://logs.example.com/loki/api/v1/push/'
+      ]) {
+        const transport = createLokiTransport({ url })
+        transport.log('INFO', 'hi')
+        transports.push(transport)
+      }
+      await Promise.all(transports.map(transport => transport.flush()))
+
+      expect(stub.calls.map(call => call.url)).toEqual([
+        'https://logs.example.com/loki/api/v1/push',
+        'https://logs.example.com/loki/api/v1/push'
+      ])
+    } finally {
+      stub.restore()
+      restoreEnv()
+    }
+  })
+
+  test('a base URL gets the push path appended', async () => {
+    const restoreEnv = stubEnv(CLEAR_ENV)
+    const stub = stubFetch()
+    try {
+      const transport = createLokiTransport({ url: 'http://loki:3100/' })
+      transport.log('INFO', 'hi')
+      await transport.flush()
+
+      expect(stub.calls[0]?.url).toBe('http://loki:3100/loki/api/v1/push')
+    } finally {
+      stub.restore()
+      restoreEnv()
+    }
+  })
+
   test('meta cannot overwrite the log line message', async () => {
     const restoreEnv = stubEnv(CLEAR_ENV)
     const stub = stubFetch()
