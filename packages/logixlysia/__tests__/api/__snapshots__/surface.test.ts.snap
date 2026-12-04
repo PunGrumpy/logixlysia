@@ -37,6 +37,7 @@ exports[`published API surface every exports subpath resolves and its named expo
     "withRedaction",
   ],
   "./enrichers": [
+    "deploymentEnricher",
     "geoEnricher",
     "sizeEnricher",
     "traceparentEnricher",

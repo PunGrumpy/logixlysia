@@ -391,3 +391,75 @@ export const sizeEnricher = (): Enricher => ({
     return bytes === undefined ? undefined : { responseBytes: bytes }
   }
 })
+
+export interface DeploymentEnricherOptions {
+  /**
+   * Commit the running build was made from. Falls back to `COMMIT_SHA`,
+   * `GITHUB_SHA`, `VERCEL_GIT_COMMIT_SHA`, then `CF_PAGES_COMMIT_SHA`.
+   */
+  commit?: string
+  /** Deployment environment. Falls back to `NODE_ENV`. */
+  environment?: string
+  /**
+   * Region the process runs in. Falls back to `VERCEL_REGION`, `AWS_REGION`,
+   * then `FLY_REGION`.
+   */
+  region?: string
+  /** Version of the application. Falls back to `APP_VERSION`. */
+  version?: string
+}
+
+type DeploymentField = keyof DeploymentEnricherOptions
+
+const DEPLOYMENT_VARIABLES: readonly [
+  field: DeploymentField,
+  variables: readonly string[]
+][] = [
+  [
+    'commit',
+    ['COMMIT_SHA', 'GITHUB_SHA', 'VERCEL_GIT_COMMIT_SHA', 'CF_PAGES_COMMIT_SHA']
+  ],
+  ['environment', ['NODE_ENV']],
+  ['region', ['VERCEL_REGION', 'AWS_REGION', 'FLY_REGION']],
+  ['version', ['APP_VERSION']]
+]
+
+const firstEnv = (variables: readonly string[]): string | undefined => {
+  for (const variable of variables) {
+    const value = process.env[variable]
+    if (value) {
+      return value
+    }
+  }
+}
+
+/**
+ * Says which deploy served a request: adds a `deployment` object with
+ * `environment`, `version`, `commit`, and `region`, leaving out whatever is
+ * unknown.
+ *
+ * Each value comes from its option, or else from the environment variables
+ * the common platforms set. They are read once, when the enricher is created,
+ * so a variable changed later is not picked up.
+ *
+ * It has a request phase only, so a line logged outside a request does not
+ * carry these fields.
+ */
+export const deploymentEnricher = (
+  options: DeploymentEnricherOptions = {}
+): Enricher => {
+  const deployment: Partial<Record<DeploymentField, string>> = {}
+  for (const [field, variables] of DEPLOYMENT_VARIABLES) {
+    const value = options[field] || firstEnv(variables)
+    if (value) {
+      deployment[field] = value
+    }
+  }
+  const isEmpty = Object.keys(deployment).length === 0
+
+  return {
+    request(): EnricherFields {
+      return isEmpty ? undefined : { deployment: { ...deployment } }
+    }
+  }
+}

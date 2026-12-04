@@ -74,6 +74,28 @@ sizeEnricher()
 
 Both come from `content-length`, the only size available without buffering a body. Each is recorded only when the enricher can read the header and it holds a non-negative number. A `content-length` that the server adds only as it sends the response is not visible to the enricher.
 
+### `deploymentEnricher()`
+
+Says which deploy served the request.
+
+```ts
+import { deploymentEnricher } from 'logixlysia/enrichers'
+
+deploymentEnricher()
+// → deployment.environment, deployment.version, deployment.commit, deployment.region
+```
+
+Each field comes from its option, or else from the first environment variable in its list that is set. An empty option or variable counts as unset, and a field with no value is left out.
+
+| Field | Option | Environment variables |
+| --- | --- | --- |
+| `deployment.environment` | `environment` | `NODE_ENV` |
+| `deployment.version` | `version` | `APP_VERSION` |
+| `deployment.commit` | `commit` | `COMMIT_SHA`, `GITHUB_SHA`, `VERCEL_GIT_COMMIT_SHA`, `CF_PAGES_COMMIT_SHA` |
+| `deployment.region` | `region` | `VERCEL_REGION`, `AWS_REGION`, `FLY_REGION` |
+
+The values are read once at startup, when you call `deploymentEnricher()`. A variable that changes later is not picked up.
+
 ## Writing Your Own
 
 An enricher is either a bare function — treated as the request phase — or an object with `request` and `response` phases.
