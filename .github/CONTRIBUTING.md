@@ -27,7 +27,7 @@ Logixlysia is a monorepo managed with bun workspaces and Turbo:
 4. Create a new branch for your feature or bug fix: `git checkout -b feature/your-feature-name`
 5. Make your changes
 6. Run the checks in [Verify your work](#verify-your-work)
-7. Add a changeset if you changed `packages/logixlysia/` (see [Changesets](#changesets))
+7. Add a changeset if you changed `packages/logixlysia/src/` (see [Changesets](#changesets))
 8. Commit your changes with a Conventional Commit message, for example `fix(output): handle empty log paths`
 9. Push to your fork
 10. Submit a Pull Request
@@ -56,17 +56,9 @@ This will start the Blume app on [http://localhost:3000](http://localhost:3000).
 
 ## Verify your work
 
-Run these from the repository root before you open a pull request:
+Run `bun run check` from the repository root before you open a pull request. It runs the lint and format check, the changeset check, the typecheck, the build and the tests, and CI runs the same commands. `bun run format` fixes formatting. Tests live in `packages/logixlysia/__tests__/<area>/*.test.ts`.
 
-| What | Command | Expect |
-| --- | --- | --- |
-| Lint + format check | `bun run lint` | exit 0 |
-| Auto-format | `bun run format` | exit 0 |
-| Typecheck | `bun run typecheck` | exit 0 |
-| Tests | `cd packages/logixlysia && bun test` | all pass (coverage is on by default) |
-| Build | `bun run build` | `dist/` for every entry |
-
-`bun run test` runs the tests through Turborepo and builds first. Use `cd packages/logixlysia && bun test` for the package on its own, because it enforces the coverage gate. Tests live in `packages/logixlysia/__tests__/<area>/*.test.ts`.
+To run the package's tests on their own, build first, because the API tests read `dist/`: `cd packages/logixlysia && bun run build && bun test`.
 
 Public API changes must update the API snapshot: `cd packages/logixlysia && bun test --update-snapshots __tests__/api`.
 
@@ -74,7 +66,7 @@ Also check that your change works with different log levels and configurations, 
 
 ## Changesets
 
-We use [Changesets](https://github.com/changesets/changesets) to manage versions and changelogs. Any change under `packages/logixlysia/` needs a changeset: a file named `.changeset/<slug>.md` with `'logixlysia': patch` or `'logixlysia': minor` in its front matter.
+We use [Changesets](https://github.com/changesets/changesets) to manage versions and changelogs. A change under `packages/logixlysia/src/` needs a changeset: a file named `.changeset/<slug>.md` with `'logixlysia': patch` or `'logixlysia': minor` in its front matter. `bun run lint` fails without one.
 
 1. Run `bun changeset` in the root directory, or write the file by hand
 2. Select `logixlysia` and choose the version bump
@@ -92,7 +84,7 @@ Commit messages follow [Conventional Commits](https://www.conventionalcommits.or
 - Keep changes focused and atomic
 - Follow existing code style and conventions
 - Include tests if applicable
-- **Add a changeset if you changed anything under `packages/logixlysia/`**
+- **Add a changeset if you changed anything under `packages/logixlysia/src/`**
 - Update documentation as needed
 - Ensure the checks in [Verify your work](#verify-your-work) pass
 - Use Conventional Commit messages
@@ -106,14 +98,15 @@ From the root directory:
 
 - `bun run test` - Run all tests through Turborepo (builds first)
 - `bun run build` - Build all packages
-- `bun run lint` - Run linter on the codebase
+- `bun run check` - Run every check CI runs
+- `bun run lint` - Run the linter, the format check and the changeset check
 - `bun run format` - Auto-fix linting and formatting issues
 - `bun dev` - Start all development servers
 - `bun run typecheck` - Run TypeScript type checking
 
 From a specific package (e.g., `packages/logixlysia`):
 
-- `bun test` - Run tests for that package only (coverage gate on)
+- `bun test` - Run tests for that package only (build first)
 - `bun run build` - Build that package only
 - `bun dev` - Start development server for that package
 
