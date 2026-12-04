@@ -43,6 +43,7 @@ The final status also covers a status set with `set.status` before a throw, a st
 
 - A thrown error that reached the client as a 2xx or 3xx is still an `ERROR` line. This happens when an `onError` hook turns a failure into a redirect, or when a streamed body fails after the headers went out. A thrown 2xx or 3xx `status()` result is the exception. It logs at `INFO` as an access line, without its message.
 - When an app-wide `onError` registered before Logixlysia answers an error, Logixlysia never sees the thrown value. The line is an access line at the level of the status sent, with an empty message and no error payload.
+- With the plugin mounted inside `group()` or `guard()`, an `onError` hook registered after Logixlysia that awaits before answering with another status can finish after the line is written. The line then carries the status known when it was written.
 
 The same status drives the `{status}` format token, the `status` field sent to transports, and [tail sampling](/docs/features/sampling).
 
