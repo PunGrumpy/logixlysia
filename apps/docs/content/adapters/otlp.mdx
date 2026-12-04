@@ -66,7 +66,7 @@ const otlp = createOtlpTransport({
 | `endpoint` | `string` | `OTEL_EXPORTER_OTLP_ENDPOINT` | OTLP HTTP base URL |
 | `headers` | `Record<string, string>` | parsed from env | Extra request headers; overrides env headers per key |
 | `serviceName` | `string` | `logixlysia` | `service.name` resource attribute; falls back to `resourceAttributes['service.name']`, then `OTEL_SERVICE_NAME`, then `service.name` in `OTEL_RESOURCE_ATTRIBUTES` |
-| `resourceAttributes` | `Record<string, string>` | `OTEL_RESOURCE_ATTRIBUTES` | Extra OTLP resource attributes |
+| `resourceAttributes` | `Record<string, string>` | `OTEL_RESOURCE_ATTRIBUTES` | Extra OTLP resource attributes; `service.name` is used when `serviceName` is unset and wins over the environment variables |
 
 Plus the shared options in the [overview table](/docs/adapters/overview#shared-behavior).
 
