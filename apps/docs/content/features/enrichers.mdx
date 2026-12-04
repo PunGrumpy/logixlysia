@@ -98,7 +98,7 @@ const cacheEnricher = {
 logixlysia({ config: { enrichers: [tenantEnricher, cacheEnricher] } })
 ```
 
-Return `undefined` to add nothing.
+Return `undefined` to add nothing. An enricher must return its fields synchronously: one that returns a promise merges nothing and is reported through [`onError`](/docs/configuration#onerror).
 
 ### Phases
 
