@@ -820,6 +820,26 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     exitRequestScope()
   }
 
+  const closeUnwrappedLater = (
+    request: Request,
+    record: RequestRecord,
+    set: { status?: number | string }
+  ): void => {
+    const closeIfStillOpen = (): void => {
+      if (record.phase === 'closed') {
+        return
+      }
+      const status =
+        set.status === undefined || set.status === null
+          ? DEFAULT_STATUS
+          : getStatusCode(set.status)
+      finishUnwrapped(request, record, status)
+    }
+    setImmediate(() => {
+      setImmediate(closeIfStillOpen)
+    })
+  }
+
   const finishJob = (
     request: Request,
     record: RequestRecord,
@@ -987,7 +1007,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
         return wrapped
       }
     })
-    .onError(({ request, error }) => {
+    .onError(({ request, error, set }) => {
       const record = openRecord(request)
       record.error = error
       if (record.seenByWrap) {
@@ -998,9 +1018,11 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
         // schema): a second, error line.
         logger.handleHttpError(request, error, { beforeTime: record.startedAt })
         exitRequestScope()
+      } else {
+        // Compiled Elysia 1.x skips a scoped afterResponse after an error, so
+        // the close onAfterResponse would do is also scheduled here.
+        closeUnwrappedLater(request, record, set)
       }
-      // An open record is finished by onAfterResponse, which sees the status a
-      // later onError mapped the error to.
     })
     .onAfterResponse(context => {
       const { request, response, responseValue, set } = context
