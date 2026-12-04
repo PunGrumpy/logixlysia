@@ -115,6 +115,8 @@ Keys containing the whole word `password`, `passwd`, or `secret`, or ending in `
 - **Type:** `string[]`
 - **Default:** `undefined`
 
+A value that is not an array, or an entry that is not a string, makes the plugin throw `logixlysia: invalid redactKeys config` when you construct it. The message names the offending entry by index, such as `redactKeys[1] must be a string, got number`.
+
 ```ts
 autoRedact: true,
 redactKeys: ['x-internal-token', 'customerSsn']
@@ -218,6 +220,8 @@ Custom log message format using placeholders.
 
 - **Type:** `string`
 - **Default:** `undefined`
+
+Any value other than a string throws `logixlysia: invalid formatting config` at startup.
 
 ```ts
 customLogFormat: '{now} {level} {duration} {method} {pathname} {status}'
