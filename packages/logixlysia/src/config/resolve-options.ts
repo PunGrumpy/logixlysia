@@ -77,6 +77,10 @@ const invalidOutput = (detail: string): never => {
 const describeType = (value: unknown): string =>
   value === null ? 'null' : typeof value
 
+const invalidEnrichers = (detail: string): never => {
+  throw new Error(`logixlysia: invalid enrichers config — ${detail}`)
+}
+
 const checkGlobs = (
   globs: readonly string[],
   label: string,
@@ -304,6 +308,36 @@ const validateTransports = (config: Options['config']): void => {
   }
 }
 
+const validateEnrichers = (config: Options['config']): void => {
+  const enrichers: unknown = config?.enrichers
+  if (enrichers === undefined) {
+    return
+  }
+  if (!Array.isArray(enrichers)) {
+    return invalidEnrichers(
+      `enrichers must be an array, got ${describeType(enrichers)}`
+    )
+  }
+  for (const [index, enricher] of enrichers.entries()) {
+    if (typeof enricher === 'function') {
+      continue
+    }
+    if (typeof enricher !== 'object' || enricher === null) {
+      invalidEnrichers(
+        `enrichers[${index}] must be a function or an object with request or response functions, got ${describeType(enricher)}`
+      )
+    }
+    for (const phase of ['request', 'response'] as const) {
+      const value: unknown = enricher[phase]
+      if (value !== undefined && typeof value !== 'function') {
+        invalidEnrichers(
+          `enrichers[${index}].${phase} must be a function, got ${describeType(value)}`
+        )
+      }
+    }
+  }
+}
+
 /** Throws unless `value` is a delay `setTimeout` honours, from 0 to 2^31 - 1 ms. */
 export const validateTimeoutMs = (name: string, value: number): void => {
   if (!(isNonNegativeNumber(value) && value <= MAX_TIMER_DELAY_MS)) {
@@ -334,11 +368,16 @@ const HEADER_NAME_REGEX = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/u
 
 const validateRequestId = (config: Options['config']): void => {
   const requestId = config?.requestId
-  if (
-    typeof requestId !== 'object' ||
-    requestId === null ||
-    requestId.header === undefined
-  ) {
+  if (typeof requestId !== 'object' || requestId === null) {
+    return
+  }
+  const generator: unknown = requestId.generator
+  if (generator !== undefined && typeof generator !== 'function') {
+    throw new Error(
+      `logixlysia: invalid requestId config — generator must be a function, got ${describeType(generator)}`
+    )
+  }
+  if (requestId.header === undefined) {
     return
   }
   const raw: unknown = requestId.header
@@ -502,6 +541,7 @@ export const resolveOptions = (options: Options = {}): Options => {
   validateFormatting(resolved.config)
   validateLogFilter(resolved.config)
   validateOutput(resolved.config)
+  validateEnrichers(resolved.config)
   validateRequestId(resolved.config)
   validateRedactKeys(resolved.config)
   return normalizeRedactPatterns(resolved)

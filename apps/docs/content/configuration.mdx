@@ -407,7 +407,7 @@ flushTimeoutMs: 2000
 
 ### `enrichers`
 
-Context contributors run on every request. Whatever they return is merged into the request context, so the fields reach the console tree, file logs, and every transport at once. See [Enrichers](/docs/features/enrichers).
+Context contributors run on every request. Whatever they return is merged into the request context, so the fields reach the console tree, file logs, and every transport at once. See [Enrichers](/docs/features/enrichers). A value that is not an array, or an entry that is neither a function nor an object whose `request` and `response`, if provided, are functions, throws at startup.
 
 - **Type:** `EnricherLike[]`
 - **Default:** `undefined`
@@ -435,7 +435,7 @@ requestId: true
 
 `requestId.header` must be a valid HTTP header name: letters, digits, and ``!#$%&'*+.^_`|~-``, with no spaces. A value such as `'X Request Id'` makes the plugin throw `logixlysia: invalid requestId config` when you construct it. An empty or blank header falls back to `X-Request-Id`.
 
-If a custom `requestId.generator` throws or returns an id that does not match `^[A-Za-z0-9._-]{1,128}$`, the plugin uses a random UUID for that request instead. It reports the failure through `onError` with `sink: 'enricher'`. Without `onError`, it writes the failure to stderr at most once every 5 seconds.
+A `requestId.generator` that is not a function throws at startup. If a custom `requestId.generator` throws or returns an id that does not match `^[A-Za-z0-9._-]{1,128}$`, the plugin uses a random UUID for that request instead. It reports the failure through `onError` with `sink: 'enricher'`. Without `onError`, it writes the failure to stderr at most once every 5 seconds.
 
 ### `useAsyncLocalStorage`
 
