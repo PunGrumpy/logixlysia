@@ -1,7 +1,7 @@
 import type { AdapterTransport } from './adapters/shared'
 import type { LogLevel, Transport } from './interfaces'
 
-const DEFAULT_MAX_DEPTH = 4
+const DEFAULT_MAX_DEPTH = 8
 const DEFAULT_MAX_QUEUE = 1000
 
 const CIRCULAR_REF = '[Circular]'
@@ -52,7 +52,7 @@ export interface NeuralRedactionOptions {
   labels?: Iterable<string>
   /**
    * Nested levels of `meta` walked. Deeper values pass through unredacted.
-   * @default 4
+   * @default 8
    */
   maxDepth?: number
   /**
