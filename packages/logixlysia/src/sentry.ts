@@ -35,7 +35,11 @@ export interface SentryTransportOptions extends BatchTransportOptions {
    * Falls back to `SENTRY_RELEASE`.
    */
   release?: string
-  /** Extra searchable attributes added to every log. */
+  /**
+   * Extra searchable attributes added to every log. The `environment` and
+   * `release` options win over a `sentry.environment` or `sentry.release`
+   * tag.
+   */
   tags?: Record<string, string>
 }
 
@@ -144,14 +148,15 @@ export const createSentryTransport = (
   const release = options.release ?? envString('SENTRY_RELEASE')
 
   const staticAttributes: Record<string, SentryAttribute> = {}
-  if (environment) {
-    staticAttributes['sentry.environment'] = toSentryAttribute(environment)
-  }
-  if (release) {
-    staticAttributes['sentry.release'] = toSentryAttribute(release)
-  }
   for (const [key, value] of Object.entries(options.tags ?? {})) {
     staticAttributes[key] = toSentryAttribute(value)
+  }
+  const namedAttributes: Record<string, SentryAttribute> = {}
+  if (environment) {
+    namedAttributes['sentry.environment'] = toSentryAttribute(environment)
+  }
+  if (release) {
+    namedAttributes['sentry.release'] = toSentryAttribute(release)
   }
 
   const envelope = (entries: LogEntry[]): string => {
@@ -165,7 +170,8 @@ export const createSentryTransport = (
             key,
             toSentryAttribute(value)
           ])
-        )
+        ),
+        ...namedAttributes
       }
       return {
         attributes,
