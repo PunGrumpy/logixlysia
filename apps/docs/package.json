@@ -12,7 +12,7 @@
     "validate": "blume validate"
   },
   "dependencies": {
-    "blume": "^2.2.6"
+    "blume": "^2.2.7"
   },
   "devDependencies": {
     "@repo/typescript-config": "workspace:*",
