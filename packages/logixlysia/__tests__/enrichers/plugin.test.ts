@@ -13,6 +13,7 @@ import type {
   Options
 } from '../../src/interfaces'
 import { isElysia2 } from '../_helpers/elysia'
+import { sleep } from '../_helpers/sleep'
 
 const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736'
 const SPAN_ID = '00f067aa0ba902b7'
@@ -214,6 +215,78 @@ describe('enrichers through the plugin', () => {
       })
       expect(events).toHaveLength(1)
       expect(contextOf(events[0])).toMatchObject({ survivor: true })
+    }
+  )
+
+  test.each(['request', 'response'] as const)(
+    'a %s-phase enricher that returns a promise is reported and merges nothing',
+    async phase => {
+      const { events, transport } = createCaptureTransport()
+      const onError = mock((_context: { error: unknown; sink: string }) => {})
+      const asyncHook = (async () => {
+        await Promise.resolve()
+        return { fromAsync: 1 }
+      }) as unknown as () => EnricherFields
+      const inPhase = (hook: () => EnricherFields): EnricherLike =>
+        phase === 'request' ? { request: hook } : { response: hook }
+      const app = buildApp(
+        {
+          enrichers: [inPhase(asyncHook), inPhase(() => ({ fromSync: 2 }))],
+          onError
+        },
+        transport
+      )
+
+      const response = await app.handle(new Request('http://localhost/ok'))
+
+      expect(response.status).toBe(200)
+      expect(onError).toHaveBeenCalledTimes(1)
+      const reported = onError.mock.calls[0]?.[0] as {
+        error: unknown
+        sink: string
+      }
+      expect(reported.sink).toBe('enricher')
+      expect(reported.error).toBeInstanceOf(TypeError)
+      expect((reported.error as Error).message).toContain('synchronous')
+      expect(events).toHaveLength(1)
+      expect(contextOf(events[0])).toMatchObject({ fromSync: 2 })
+      expect(contextOf(events[0])).not.toHaveProperty('fromAsync')
+    }
+  )
+
+  test.each(['request', 'response'] as const)(
+    'a rejected promise from a %s-phase enricher is not an unhandled rejection',
+    async phase => {
+      const { transport } = createCaptureTransport()
+      const onError = mock((_context: { error: unknown; sink: string }) => {})
+      const onUnhandledRejection = mock((_reason: unknown) => {})
+      const rejectingHook = (async () => {
+        await Promise.resolve()
+        throw new Error('lookup failed')
+      }) as unknown as () => EnricherFields
+      const app = buildApp(
+        {
+          enrichers: [
+            phase === 'request'
+              ? { request: rejectingHook }
+              : { response: rejectingHook }
+          ],
+          onError
+        },
+        transport
+      )
+
+      process.on('unhandledRejection', onUnhandledRejection)
+      try {
+        const response = await app.handle(new Request('http://localhost/ok'))
+        await sleep(20)
+
+        expect(response.status).toBe(200)
+        expect(onUnhandledRejection).not.toHaveBeenCalled()
+        expect(onError).toHaveBeenCalledTimes(1)
+      } finally {
+        process.off('unhandledRejection', onUnhandledRejection)
+      }
     }
   )
 
