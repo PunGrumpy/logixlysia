@@ -81,9 +81,6 @@ const invalidEnrichers = (detail: string): never => {
   throw new Error(`logixlysia: invalid enrichers config — ${detail}`)
 }
 
-const describeType = (value: unknown): string =>
-  value === null ? 'null' : typeof value
-
 const checkGlobs = (
   globs: readonly string[],
   label: string,
