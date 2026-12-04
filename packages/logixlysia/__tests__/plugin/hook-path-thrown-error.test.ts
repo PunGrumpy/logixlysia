@@ -212,4 +212,50 @@ describe('logixlysia plugin - a thrown error on the hook path', () => {
       expect(recordAt(transport, 0).meta.status).toBe(response.status)
     })
   }
+
+  test('an error hook after the plugin that answers synchronously sets the status on the line', async () => {
+    const { options, transport } = createCaptureTransport()
+    const app = new Elysia().group('/api', group =>
+      group
+        .use(logixlysia(options))
+        .onError(({ set }) => {
+          set.status = 503
+          return 'down'
+        })
+        .get('/boom', () => {
+          throw new Error('boom')
+        })
+    )
+
+    const response = await run(app, '/api/boom')
+
+    expect(response.status).toBe(503)
+    expect(transport).toHaveBeenCalledTimes(1)
+    expect(recordAt(transport, 0).meta.status).toBe(503)
+  })
+
+  // The line is written before this hook answers, so it carries the status known then.
+  test('an error hook after the plugin that awaits before answering still gets exactly one line', async () => {
+    const { options, transport } = createCaptureTransport()
+    const app = new Elysia().group('/api', group =>
+      group
+        .use(logixlysia(options))
+        .onError(async ({ set }) => {
+          await sleep(5)
+          set.status = 503
+          return 'down'
+        })
+        .get('/boom', () => {
+          throw new Error('boom')
+        })
+    )
+
+    const response = await run(app, '/api/boom')
+
+    expect(response.status).toBe(503)
+    expect(transport).toHaveBeenCalledTimes(1)
+    const { level, message } = recordAt(transport, 0)
+    expect(level).toBe('ERROR')
+    expect(message).toBe('boom')
+  })
 })
