@@ -27,7 +27,7 @@
     "@changesets/cli": "^3.0.3",
     "oxfmt": "^0.75.0",
     "oxlint": "^1.90.0",
-    "turbo": "^2.11.5",
+    "turbo": "^2.11.13",
     "typescript": "6.0.3",
     "ultracite": "7.12.1"
   },
