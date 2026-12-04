@@ -8,9 +8,8 @@ export default defineConfig({
     ...(ultracite.ignorePatterns ?? []),
     '**/.blume',
     '**/.snippets',
-    // Vendored skills are pinned by hash in skills-lock.json, and changesets
-    // writes CHANGELOG.md on every release; neither is ours to reformat.
-    '.agents/**',
+    // changesets writes CHANGELOG.md on every release; it is not ours to
+    // reformat.
     '**/CHANGELOG.md'
   ],
   semi: false,
