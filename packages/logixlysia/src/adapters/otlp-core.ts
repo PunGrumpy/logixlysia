@@ -136,8 +136,8 @@ export const mergeHeaders = (
 
 export const createOtlpCore = (input: OtlpCoreInput): AdapterTransport => {
   const resourceAttributes = toOtlpAttributes({
-    'service.name': input.serviceName,
-    ...input.resourceAttributes
+    ...input.resourceAttributes,
+    'service.name': input.serviceName
   })
 
   const body = (entries: LogEntry[]): string =>

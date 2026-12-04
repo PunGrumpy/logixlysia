@@ -21,11 +21,15 @@ export interface HyperDXTransportOptions extends BatchTransportOptions {
    * @default 'https://in-otel.hyperdx.io'
    */
   endpoint?: string
-  /** Extra OTLP resource attributes merged next to `service.name`. */
+  /**
+   * Extra OTLP resource attributes merged next to `service.name`.
+   * A `service.name` key is used only when `serviceName` is unset.
+   */
   resourceAttributes?: Record<string, string>
   /**
    * Value of the `service.name` resource attribute.
-   * Falls back to `HYPERDX_SERVICE_NAME`, then `OTEL_SERVICE_NAME`.
+   * Falls back to `service.name` in `resourceAttributes`, then
+   * `HYPERDX_SERVICE_NAME`, then `OTEL_SERVICE_NAME`.
    * @default 'logixlysia'
    */
   serviceName?: string
@@ -61,6 +65,7 @@ export const createHyperDXTransport = (
     resourceAttributes: options.resourceAttributes ?? {},
     serviceName:
       options.serviceName ??
+      options.resourceAttributes?.['service.name'] ??
       envString('HYPERDX_SERVICE_NAME') ??
       envString('OTEL_SERVICE_NAME') ??
       'logixlysia',
