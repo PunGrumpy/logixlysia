@@ -73,7 +73,7 @@ Keep `labels` low-cardinality (environment, region) — per-request values like 
 
 ## Payload
 
-Each batch groups entries by level into streams:
+Each batch groups entries into one stream per level and `service_name`. When `serviceName`, `labels.service_name` and the environment variables are unset, each record's `service` names its stream, so records with different services land in separate streams:
 
 ```json
 {
