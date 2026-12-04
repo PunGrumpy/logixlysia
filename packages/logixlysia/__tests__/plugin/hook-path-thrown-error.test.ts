@@ -72,7 +72,9 @@ const routes = (options: Options) =>
       log.info('pre')
       throw new Error('boom')
     })
-    .post('/body', () => 'ok', { body: t.Object({ a: t.Number() }) })
+    .guard({ body: t.Object({ a: t.Number() }) }, guarded =>
+      guarded.post('/body', () => 'ok')
+    )
 
 const insideGroup = (options: Options, aot = true): Handles =>
   new Elysia({ aot }).group('/api', group => group.use(routes(options)))
