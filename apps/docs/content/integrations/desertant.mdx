@@ -100,7 +100,7 @@ logger.info(request, 'Signup', { profile: Object.fromEntries(profile) })
 | --- | --- | --- | --- |
 | `includeMeta` | `boolean` | `true` | Also walk `meta` and redact the strings inside it |
 | `labels` | `Iterable<string>` | model default | Restrict redaction to these PII categories |
-| `maxDepth` | `number` | `4` | Nested levels of `meta` walked; deeper values pass through |
+| `maxDepth` | `number` | `8` | Nested levels of `meta` walked; deeper values pass through |
 | `maxQueue` | `number` | `1000` | Records allowed to await the model before new ones are dropped |
 | `minimumConfidence` | `number` | model default | Neural confidence threshold; deterministic recognizers always apply |
 | `onDropped` | `(info: { count, reason }) => void` | — | Called with how many records were lost and why: `reason` is `'closed'` for a record logged after `close()` or still waiting for the model when a close reached its deadline, `'queue-full'`, or `'redaction-failed'` |

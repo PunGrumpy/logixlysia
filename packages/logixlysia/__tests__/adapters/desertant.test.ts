@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import type { NeuralCallOptions, NeuralRedactor } from '../../src/desertant'
 import { withRedaction } from '../../src/desertant'
 import type { LogLevel, Transport } from '../../src/interfaces'
+import { normalizeLoggedError } from '../../src/utils/error'
 import { sleep } from '../_helpers/sleep'
 import { waitFor } from '../_helpers/wait-for'
 
@@ -47,6 +48,24 @@ const createStubRedactor = (
       })
     },
     ...overrides
+  }
+}
+
+const createReplaceAllRedactor = (): NeuralRedactor => ({
+  redaction: () => Promise.resolve({ redactedText: '<redacted>' })
+})
+
+const createDeepErrorMeta = (): Record<string, unknown> => {
+  const error = new Error('top', {
+    cause: new Error('c1', {
+      cause: new Error('c2', {
+        cause: new Error('c3 holds jane@example.com')
+      })
+    })
+  })
+  return {
+    context: { a: { b: { c: { note: 'call 555-0100' } } } },
+    error: normalizeLoggedError(error, true)
   }
 }
 
@@ -291,6 +310,30 @@ describe('logixlysia/desertant', () => {
 
     const meta = sink.records[0]?.meta as { a: { b: string } }
     expect(meta.a.b).toBe('Anna Müller')
+  })
+
+  test('the default depth covers an error with three causes', async () => {
+    const sink = createSink()
+    const transport = withRedaction(sink, createReplaceAllRedactor())
+
+    transport.log('ERROR', 'failed', createDeepErrorMeta())
+    await transport.flush()
+
+    const delivered = JSON.stringify(metaOf(sink.records))
+    expect(delivered).not.toContain('jane@example.com')
+    expect(delivered).not.toContain('555-0100')
+  })
+
+  test('an explicit maxDepth still limits the walk', async () => {
+    const sink = createSink()
+    const transport = withRedaction(sink, createReplaceAllRedactor(), {
+      maxDepth: 4
+    })
+
+    transport.log('ERROR', 'failed', createDeepErrorMeta())
+    await transport.flush()
+
+    expect(JSON.stringify(metaOf(sink.records))).toContain('jane@example.com')
   })
 
   test('survives a circular meta graph', async () => {
