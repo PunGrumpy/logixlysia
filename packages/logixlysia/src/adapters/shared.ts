@@ -219,6 +219,37 @@ export const resolveEndpoint = (name: string, url: string): string => {
   return parsed.toString()
 }
 
+interface Endpoint {
+  authorization?: string
+  url: string
+}
+
+const decodeUserinfo = (value: string): string => {
+  try {
+    return decodeURIComponent(value)
+  } catch {
+    return value
+  }
+}
+
+/** Node's `fetch` rejects a URL that carries credentials, so they travel as Basic auth. */
+const splitCredentials = (url: string): Endpoint => {
+  const parsed = new URL(url)
+  if (!(parsed.username || parsed.password)) {
+    return { url }
+  }
+  const credentials = `${decodeUserinfo(parsed.username)}:${decodeUserinfo(parsed.password)}`
+  parsed.username = ''
+  parsed.password = ''
+  return {
+    authorization: `Basic ${Buffer.from(credentials).toString('base64')}`,
+    url: parsed.toString()
+  }
+}
+
+const hasAuthorizationHeader = (headers: Record<string, string>): boolean =>
+  Object.keys(headers).some(key => key.toLowerCase() === 'authorization')
+
 const NANOS_PER_MILLI = 1_000_000n
 
 /** Unix-epoch nanoseconds as a string, the timestamp shape OTLP and Loki expect. */
@@ -932,7 +963,13 @@ export const createAdapterTransport = (
   input: HttpTransportInput,
   failureStatus?: number
 ): AdapterTransport => {
-  const url = resolveEndpoint(input.name, input.url)
+  const { authorization, url } = splitCredentials(
+    resolveEndpoint(input.name, input.url)
+  )
+  const headers =
+    authorization === undefined || hasAuthorizationHeader(input.headers)
+      ? input.headers
+      : { ...input.headers, authorization }
 
   const positiveInteger = (name: string, value: number): number => {
     if (!Number.isInteger(value) || value < 1) {
@@ -1024,7 +1061,7 @@ export const createAdapterTransport = (
       postWithRetry({
         body: input.body(entries),
         failureStatus,
-        headers: input.headers,
+        headers,
         name: input.name,
         rejected: input.rejected,
         retries,

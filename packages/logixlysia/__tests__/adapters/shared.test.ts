@@ -327,6 +327,90 @@ describe('resolveEndpoint', () => {
   })
 })
 
+const sendToEndpoint = async (
+  url: string,
+  headers: Record<string, string> = {}
+) => {
+  const stub = stubFetch()
+  try {
+    const transport = createHttpTransport({
+      body: entries => JSON.stringify(entries),
+      headers,
+      name: 'test',
+      options: { flushIntervalMs: 60_000, retries: 0 },
+      url
+    })
+    transport.log('INFO', 'hi')
+    await transport.flush()
+    return stub.calls[0]
+  } finally {
+    stub.restore()
+  }
+}
+
+describe('endpoint credentials', () => {
+  test('sends URL credentials as Basic auth and not in the URL', async () => {
+    const call = await sendToEndpoint(
+      'https://alice:pa55word@ingest.example/v1'
+    )
+    expect(call?.url).toBe('https://ingest.example/v1')
+    expect(call?.headers.authorization).toBe(
+      `Basic ${Buffer.from('alice:pa55word').toString('base64')}`
+    )
+  })
+
+  test('decodes percent-encoded credentials', async () => {
+    const call = await sendToEndpoint('https://al%40ice:p%3Ass@ingest.example/')
+    expect(call?.headers.authorization).toBe(
+      `Basic ${Buffer.from('al@ice:p:ss').toString('base64')}`
+    )
+  })
+
+  test('a user name without a password', async () => {
+    const call = await sendToEndpoint('https://token@ingest.example/')
+    expect(call?.headers.authorization).toBe(
+      `Basic ${Buffer.from('token:').toString('base64')}`
+    )
+    expect(call?.url).not.toContain('@')
+  })
+
+  test('an Authorization header the adapter set wins', async () => {
+    const call = await sendToEndpoint(
+      'https://alice:pa55word@ingest.example/v1',
+      {
+        Authorization: 'Bearer abc'
+      }
+    )
+    expect(call?.headers.authorization).toBe('Bearer abc')
+    expect(call?.url).toBe('https://ingest.example/v1')
+  })
+
+  test('a URL without credentials sends no Authorization header', async () => {
+    const call = await sendToEndpoint('https://ingest.example/v1')
+    expect(call?.headers.authorization).toBeUndefined()
+    expect(call?.url).toBe('https://ingest.example/v1')
+  })
+
+  test('a URL without credentials works without a headers property', async () => {
+    const stub = stubFetch()
+    try {
+      const input = {
+        body: (entries: LogEntry[]) => JSON.stringify(entries),
+        name: 'test',
+        options: { flushIntervalMs: 60_000, retries: 0 },
+        url: 'https://ingest.example/v1'
+      } as never
+      expect(() => createHttpTransport(input)).not.toThrow()
+      const transport = createHttpTransport(input)
+      transport.log('INFO', 'hi')
+      await transport.flush()
+      expect(stub.calls[0]?.url).toBe('https://ingest.example/v1')
+    } finally {
+      stub.restore()
+    }
+  })
+})
+
 describe('postWithRetry', () => {
   test('sends ingest requests with redirect: error', async () => {
     const stub = stubFetch([{ status: 200 }])
