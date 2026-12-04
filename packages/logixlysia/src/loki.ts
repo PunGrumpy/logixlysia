@@ -20,7 +20,8 @@ const HTTP_INGESTION_BLOCKED = 260
 export interface LokiTransportOptions extends BatchTransportOptions {
   /**
    * Extra static stream labels. Keep these low-cardinality — per-request
-   * values belong in the log line, not in labels.
+   * values belong in the log line, not in labels. `level` is always the
+   * record's level.
    */
   labels?: Record<string, string>
   /**
@@ -30,7 +31,8 @@ export interface LokiTransportOptions extends BatchTransportOptions {
   password?: string
   /**
    * Value of the `service_name` stream label.
-   * Falls back to `LOKI_SERVICE_NAME`, then `OTEL_SERVICE_NAME`.
+   * Falls back to `labels.service_name`, then `LOKI_SERVICE_NAME`, then
+   * `OTEL_SERVICE_NAME`.
    * @default 'logixlysia'
    */
   serviceName?: string

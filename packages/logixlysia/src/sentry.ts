@@ -35,7 +35,11 @@ export interface SentryTransportOptions extends BatchTransportOptions {
    * Falls back to `SENTRY_RELEASE`.
    */
   release?: string
-  /** Extra searchable attributes added to every log. */
+  /**
+   * Extra searchable attributes added to every log. The `environment` and
+   * `release` options win over a `sentry.environment` or `sentry.release`
+   * tag.
+   */
   tags?: Record<string, string>
 }
 
