@@ -140,6 +140,7 @@ type Options = {
     disableFileLogging?: boolean
     onError?: (context: SinkErrorContext) => void
     flushTimeoutMs?: number
+    waitUntil?: (promise: Promise<void>) => void
     enrichers?: EnricherLike[]
     requestId?: boolean | RequestIdConfig
     useAsyncLocalStorage?: boolean
