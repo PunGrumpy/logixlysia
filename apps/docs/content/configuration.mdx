@@ -407,7 +407,7 @@ flushTimeoutMs: 2000
 
 ### `waitUntil`
 
-After each request or `runJob` job finishes, the plugin flushes every transport and the file sink, bounded by `flushTimeoutMs`, and passes the promise to `waitUntil`. Pass the platform's function to keep a serverless invocation alive while the flush completes. Leave it unset on a long-running server, where batches are sent on their interval and at shutdown.
+After each request or `runJob` job finishes, the plugin flushes every transport and the file sink, bounded by `flushTimeoutMs`, and passes the promise to `waitUntil`. Pass the platform's function to keep a serverless invocation alive while the flush completes. With `flushTimeoutMs: 0`, the promise settles at once, so the platform does not wait for delivery. Leave it unset on a long-running server, where batches are sent on their interval and at shutdown.
 
 - **Type:** `(promise: Promise<void>) => void`
 - **Default:** unset

@@ -363,7 +363,9 @@ const validateOutput = (config: Options['config']): void => {
   }
   const waitUntil: unknown = config?.waitUntil
   if (waitUntil !== undefined && typeof waitUntil !== 'function') {
-    invalidOutput(`waitUntil must be a function, got ${typeof waitUntil}`)
+    invalidOutput(
+      `waitUntil must be a function, got ${waitUntil === null ? 'null' : typeof waitUntil}`
+    )
   }
 }
 
