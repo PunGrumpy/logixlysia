@@ -29,7 +29,7 @@
     "oxlint": "^1.90.0",
     "turbo": "^2.11.13",
     "typescript": "6.0.3",
-    "ultracite": "7.12.1"
+    "ultracite": "8.3.2"
   },
   "devEngines": {
     "packageManager": [
