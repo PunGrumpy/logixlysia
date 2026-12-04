@@ -1,10 +1,12 @@
 import { describe, expect, test } from 'bun:test'
 import {
+  deploymentEnricher,
   geoEnricher,
   sizeEnricher,
   traceparentEnricher,
   userAgentEnricher
 } from '../../src/enrichers'
+import { stubEnv } from '../adapters/helpers'
 
 const requestWith = (headers: Record<string, string>): Request =>
   new Request('http://localhost/', { headers })
@@ -393,5 +395,153 @@ describe('sizeEnricher', () => {
     expect(
       enricher.request?.(requestWith({ 'content-length': 'many' }))
     ).toBeUndefined()
+  })
+})
+
+describe('deploymentEnricher', () => {
+  const CLEARED = {
+    APP_VERSION: undefined,
+    AWS_REGION: undefined,
+    CF_PAGES_COMMIT_SHA: undefined,
+    COMMIT_SHA: undefined,
+    FLY_REGION: undefined,
+    GITHUB_SHA: undefined,
+    NODE_ENV: undefined,
+    VERCEL_GIT_COMMIT_SHA: undefined,
+    VERCEL_REGION: undefined
+  }
+
+  const PLATFORM = {
+    APP_VERSION: '1.4.2',
+    AWS_REGION: 'eu-west-1',
+    GITHUB_SHA: 'abc123',
+    NODE_ENV: 'production'
+  }
+
+  const withEnv = (
+    vars: Record<string, string | undefined>,
+    run: () => void
+  ): void => {
+    const restore = stubEnv({ ...CLEARED, ...vars })
+    try {
+      run()
+    } finally {
+      restore()
+    }
+  }
+
+  const request = new Request('http://localhost/')
+
+  test('reads the environment once at creation', () => {
+    withEnv(PLATFORM, () => {
+      const enricher = deploymentEnricher()
+      const expected = {
+        deployment: {
+          commit: 'abc123',
+          environment: 'production',
+          region: 'eu-west-1',
+          version: '1.4.2'
+        }
+      }
+
+      expect(enricher.request?.(request)).toEqual(expected)
+
+      process.env.APP_VERSION = '9.9.9'
+
+      expect(enricher.request?.(request)).toEqual(expected)
+    })
+  })
+
+  test('options win over the environment', () => {
+    withEnv(PLATFORM, () => {
+      const enricher = deploymentEnricher({
+        commit: 'def456',
+        environment: 'staging',
+        region: 'iad1',
+        version: '2.0.0'
+      })
+
+      expect(enricher.request?.(request)).toEqual({
+        deployment: {
+          commit: 'def456',
+          environment: 'staging',
+          region: 'iad1',
+          version: '2.0.0'
+        }
+      })
+    })
+  })
+
+  test('the first commit variable that is set wins', () => {
+    const commits = [
+      ['COMMIT_SHA', 'sha-generic'],
+      ['GITHUB_SHA', 'sha-github'],
+      ['VERCEL_GIT_COMMIT_SHA', 'sha-vercel'],
+      ['CF_PAGES_COMMIT_SHA', 'sha-pages']
+    ]
+    for (const [index, [, expected]] of commits.entries()) {
+      withEnv(Object.fromEntries(commits.slice(index)), () => {
+        expect(deploymentEnricher().request?.(request)).toEqual({
+          deployment: { commit: expected }
+        })
+      })
+    }
+  })
+
+  test('the first region variable that is set wins', () => {
+    const regions = [
+      ['VERCEL_REGION', 'iad1'],
+      ['AWS_REGION', 'eu-west-1'],
+      ['FLY_REGION', 'ams']
+    ]
+    for (const [index, [, expected]] of regions.entries()) {
+      withEnv(Object.fromEntries(regions.slice(index)), () => {
+        expect(deploymentEnricher().request?.(request)).toEqual({
+          deployment: { region: expected }
+        })
+      })
+    }
+  })
+
+  test('omits what is unknown', () => {
+    withEnv({ APP_VERSION: '1.4.2' }, () => {
+      expect(deploymentEnricher().request?.(request)).toEqual({
+        deployment: { version: '1.4.2' }
+      })
+    })
+  })
+
+  test('adds nothing when nothing is known', () => {
+    withEnv({}, () => {
+      expect(deploymentEnricher().request?.(request)).toBeUndefined()
+    })
+  })
+
+  test('an empty option or variable counts as unset', () => {
+    withEnv({ APP_VERSION: '', NODE_ENV: 'production' }, () => {
+      expect(deploymentEnricher({ version: '' }).request?.(request)).toEqual({
+        deployment: { environment: 'production' }
+      })
+    })
+    withEnv({ APP_VERSION: '1.4.2' }, () => {
+      expect(deploymentEnricher({ version: '' }).request?.(request)).toEqual({
+        deployment: { version: '1.4.2' }
+      })
+    })
+  })
+
+  test('one request cannot change the fields of the next', () => {
+    withEnv(PLATFORM, () => {
+      const enricher = deploymentEnricher()
+      const first = enricher.request?.(request)?.deployment as Record<
+        string,
+        unknown
+      >
+      first.version = 'changed'
+
+      expect(enricher.request?.(request)?.deployment).toMatchObject({
+        version: '1.4.2'
+      })
+    })
   })
 })
