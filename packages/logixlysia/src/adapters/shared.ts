@@ -247,6 +247,9 @@ const splitCredentials = (url: string): Endpoint => {
   }
 }
 
+const hasAuthorizationHeader = (headers: Record<string, string>): boolean =>
+  Object.keys(headers).some(key => key.toLowerCase() === 'authorization')
+
 const NANOS_PER_MILLI = 1_000_000n
 
 /** Unix-epoch nanoseconds as a string, the timestamp shape OTLP and Loki expect. */
@@ -963,13 +966,10 @@ export const createAdapterTransport = (
   const { authorization, url } = splitCredentials(
     resolveEndpoint(input.name, input.url)
   )
-  const hasAuthorization = Object.keys(input.headers).some(
-    key => key.toLowerCase() === 'authorization'
-  )
   const headers =
-    authorization && !hasAuthorization
-      ? { ...input.headers, authorization }
-      : input.headers
+    authorization === undefined || hasAuthorizationHeader(input.headers)
+      ? input.headers
+      : { ...input.headers, authorization }
 
   const positiveInteger = (name: string, value: number): number => {
     if (!Number.isInteger(value) || value < 1) {

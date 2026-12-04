@@ -390,6 +390,25 @@ describe('endpoint credentials', () => {
     expect(call?.headers.authorization).toBeUndefined()
     expect(call?.url).toBe('https://ingest.example/v1')
   })
+
+  test('a URL without credentials works without a headers property', async () => {
+    const stub = stubFetch()
+    try {
+      const input = {
+        body: (entries: LogEntry[]) => JSON.stringify(entries),
+        name: 'test',
+        options: { flushIntervalMs: 60_000, retries: 0 },
+        url: 'https://ingest.example/v1'
+      } as never
+      expect(() => createHttpTransport(input)).not.toThrow()
+      const transport = createHttpTransport(input)
+      transport.log('INFO', 'hi')
+      await transport.flush()
+      expect(stub.calls[0]?.url).toBe('https://ingest.example/v1')
+    } finally {
+      stub.restore()
+    }
+  })
 })
 
 describe('postWithRetry', () => {
