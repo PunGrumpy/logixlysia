@@ -18,6 +18,18 @@ import { stringifyForLog } from './utils/json'
 const HTTP_INGESTION_BLOCKED = 260
 
 const PUSH_PATH = '/loki/api/v1/push'
+const DEFAULT_SERVICE_NAME = 'logixlysia'
+
+const recordService = (entry: LogEntry): string | undefined => {
+  const { service } = entry.meta
+  return typeof service === 'string' && service !== '' ? service : undefined
+}
+
+interface StreamBucket {
+  entries: LogEntry[]
+  level: LogLevel
+  serviceName: string
+}
 
 export interface LokiTransportOptions extends BatchTransportOptions {
   /**
@@ -35,8 +47,8 @@ export interface LokiTransportOptions extends BatchTransportOptions {
   /**
    * Value of the `service_name` stream label.
    * Falls back to `labels.service_name`, then `LOKI_SERVICE_NAME`, then
-   * `OTEL_SERVICE_NAME`.
-   * @default 'logixlysia'
+   * `OTEL_SERVICE_NAME`, then the record's `service` (the plugin's `service`
+   * option), then `'logixlysia'`.
    */
   serviceName?: string
   /**
@@ -74,12 +86,11 @@ export const createLokiTransport = (
       'missing URL. Set LOKI_URL or pass url to createLokiTransport()'
     )
   }
-  const serviceName =
+  const configuredServiceName =
     options.serviceName ??
     options.labels?.service_name ??
     envString('LOKI_SERVICE_NAME') ??
-    envString('OTEL_SERVICE_NAME') ??
-    'logixlysia'
+    envString('OTEL_SERVICE_NAME')
   const username = options.username ?? envString('LOKI_USERNAME')
   const password = options.password ?? envString('LOKI_PASSWORD')
   const tenantId = options.tenantId ?? envString('LOKI_TENANT_ID')
@@ -99,23 +110,25 @@ export const createLokiTransport = (
   }
 
   const body = (entries: LogEntry[]): string => {
-    const byLevel = new Map<LogLevel, LogEntry[]>()
+    const buckets = new Map<string, StreamBucket>()
     for (const entry of entries) {
-      const bucket = byLevel.get(entry.level)
+      const serviceName =
+        configuredServiceName ?? recordService(entry) ?? DEFAULT_SERVICE_NAME
+      const key = `${entry.level}:${serviceName}`
+      const bucket = buckets.get(key)
       if (bucket) {
-        bucket.push(entry)
+        bucket.entries.push(entry)
       } else {
-        byLevel.set(entry.level, [entry])
+        buckets.set(key, { entries: [entry], level: entry.level, serviceName })
       }
     }
-
-    const streams = [...byLevel.entries()].map(([level, levelEntries]) => ({
+    const streams = [...buckets.values()].map(bucket => ({
       stream: {
         ...options.labels,
-        level,
-        service_name: serviceName
+        level: bucket.level,
+        service_name: bucket.serviceName
       },
-      values: levelEntries.map(entry => [
+      values: bucket.entries.map(entry => [
         toUnixNanos(entry.timestamp),
         stringifyForLog({ ...entry.meta, message: defaultBody(entry) })
       ])

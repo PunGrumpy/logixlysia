@@ -14,6 +14,11 @@ import { stringifyForLog } from './utils/json'
 const DEFAULT_SITE = 'datadoghq.com'
 const DEFAULT_SOURCE = 'logixlysia'
 
+const recordService = (entry: LogEntry): string | undefined => {
+  const { service } = entry.meta
+  return typeof service === 'string' && service !== '' ? service : undefined
+}
+
 export interface DatadogTransportOptions extends BatchTransportOptions {
   /**
    * Datadog API key, sent as the `DD-API-KEY` header.
@@ -27,8 +32,8 @@ export interface DatadogTransportOptions extends BatchTransportOptions {
   hostname?: string
   /**
    * `service` facet on each log.
-   * Falls back to `DD_SERVICE`.
-   * @default 'logixlysia'
+   * Falls back to `DD_SERVICE`, then the record's `service` (the plugin's
+   * `service` option), then `'logixlysia'`.
    */
   service?: string
   /**
@@ -66,7 +71,7 @@ export const createDatadogTransport = (
     )
   }
   const site = options.site ?? envString('DD_SITE') ?? DEFAULT_SITE
-  const service = options.service ?? envString('DD_SERVICE') ?? DEFAULT_SOURCE
+  const configuredService = options.service ?? envString('DD_SERVICE')
   const hostname = options.hostname ?? envString('DD_HOSTNAME')
   const source = options.source ?? DEFAULT_SOURCE
   const ddtags = Object.entries(options.tags ?? {})
@@ -78,7 +83,7 @@ export const createDatadogTransport = (
       ...entry.meta,
       ddsource: source,
       message: defaultBody(entry),
-      service,
+      service: configuredService ?? recordService(entry) ?? DEFAULT_SOURCE,
       status: entry.level.toLowerCase(),
       timestamp: entry.timestamp.toISOString()
     }

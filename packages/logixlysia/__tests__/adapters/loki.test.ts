@@ -21,6 +21,32 @@ interface LokiPayload {
   }[]
 }
 
+const expectServiceName = async (
+  environment: Record<string, string>,
+  options: {
+    labels?: Record<string, string>
+    serviceName?: string
+  },
+  expected: string
+): Promise<void> => {
+  const restoreEnv = stubEnv({ ...CLEAR_ENV, ...environment })
+  const stub = stubFetch()
+  try {
+    const transport = createLokiTransport({
+      ...options,
+      url: 'http://loki:3100'
+    })
+    transport.log('INFO', 'hi', { service: 'checkout' })
+    await transport.flush()
+
+    const payload = JSON.parse(stub.calls[0]?.body ?? '{}') as LokiPayload
+    expect(payload.streams[0]?.stream.service_name).toBe(expected)
+  } finally {
+    stub.restore()
+    restoreEnv()
+  }
+}
+
 describe('logixlysia/loki', () => {
   test('throws without a URL', () => {
     const restoreEnv = stubEnv(CLEAR_ENV)
@@ -64,6 +90,96 @@ describe('logixlysia/loki', () => {
       const [timestamp, line] = infoStream?.values[0] ?? ['', '']
       expect(timestamp).toMatch(NANO_TIMESTAMP)
       expect(JSON.parse(line)).toMatchObject({ message: 'first', status: 200 })
+    } finally {
+      stub.restore()
+      restoreEnv()
+    }
+  })
+
+  test("the record's service names the stream when the adapter has none", async () => {
+    const restoreEnv = stubEnv(CLEAR_ENV)
+    const stub = stubFetch()
+    try {
+      const transport = createLokiTransport({ url: 'http://loki:3100' })
+      transport.log('INFO', 'hi', { service: 'checkout' })
+      await transport.flush()
+
+      const payload = JSON.parse(stub.calls[0]?.body ?? '{}') as LokiPayload
+      expect(payload.streams[0]?.stream).toEqual({
+        level: 'INFO',
+        service_name: 'checkout'
+      })
+    } finally {
+      stub.restore()
+      restoreEnv()
+    }
+  })
+
+  test('records of two services in one batch go to two streams', async () => {
+    const restoreEnv = stubEnv(CLEAR_ENV)
+    const stub = stubFetch()
+    try {
+      const transport = createLokiTransport({
+        maxBatchSize: 10,
+        url: 'http://loki:3100'
+      })
+      transport.log('INFO', 'first', { service: 'a' })
+      transport.log('INFO', 'second', { service: 'b' })
+      await transport.flush()
+
+      expect(stub.calls).toHaveLength(1)
+      const payload = JSON.parse(stub.calls[0]?.body ?? '{}') as LokiPayload
+      expect(payload.streams).toHaveLength(2)
+      expect(payload.streams.map(stream => stream.stream.service_name)).toEqual(
+        ['a', 'b']
+      )
+      for (const stream of payload.streams) {
+        expect(stream.values).toHaveLength(1)
+      }
+    } finally {
+      stub.restore()
+      restoreEnv()
+    }
+  })
+
+  test('serviceName, labels.service_name and the environment still win over the record', async () => {
+    await expectServiceName({}, { serviceName: 'api' }, 'api')
+    await expectServiceName(
+      {},
+      { labels: { service_name: 'from-label' } },
+      'from-label'
+    )
+    await expectServiceName(
+      { LOKI_SERVICE_NAME: 'from-loki-env' },
+      {},
+      'from-loki-env'
+    )
+    await expectServiceName(
+      { OTEL_SERVICE_NAME: 'from-otel-env' },
+      {},
+      'from-otel-env'
+    )
+  })
+
+  test('records without a service share the default stream', async () => {
+    const restoreEnv = stubEnv(CLEAR_ENV)
+    const stub = stubFetch()
+    try {
+      const transport = createLokiTransport({
+        maxBatchSize: 10,
+        url: 'http://loki:3100'
+      })
+      transport.log('INFO', 'first')
+      transport.log('INFO', 'second')
+      await transport.flush()
+
+      const payload = JSON.parse(stub.calls[0]?.body ?? '{}') as LokiPayload
+      expect(payload.streams).toHaveLength(1)
+      expect(payload.streams[0]?.stream).toEqual({
+        level: 'INFO',
+        service_name: 'logixlysia'
+      })
+      expect(payload.streams[0]?.values).toHaveLength(2)
     } finally {
       stub.restore()
       restoreEnv()

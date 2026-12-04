@@ -57,6 +57,80 @@ describe('logixlysia/datadog', () => {
     }
   })
 
+  test("the record's service names the service when the adapter has none", async () => {
+    const restoreEnv = stubEnv(CLEAR_ENV)
+    const stub = stubFetch()
+    try {
+      const transport = createDatadogTransport({ apiKey: 'dd-key' })
+      transport.log('INFO', 'hi', { service: 'checkout' })
+      await transport.flush()
+
+      const events = JSON.parse(stub.calls[0]?.body ?? '[]') as Record<
+        string,
+        unknown
+      >[]
+      expect(events[0]?.service).toBe('checkout')
+    } finally {
+      stub.restore()
+      restoreEnv()
+    }
+  })
+
+  test('the service option wins over the record', async () => {
+    let restoreEnv = stubEnv(CLEAR_ENV)
+    const stub = stubFetch()
+    try {
+      const withOption = createDatadogTransport({
+        apiKey: 'dd-key',
+        service: 'api'
+      })
+      withOption.log('INFO', 'hi', { service: 'checkout' })
+      await withOption.flush()
+
+      let events = JSON.parse(stub.calls[0]?.body ?? '[]') as Record<
+        string,
+        unknown
+      >[]
+      expect(events[0]?.service).toBe('api')
+
+      restoreEnv()
+      restoreEnv = stubEnv({ ...CLEAR_ENV, DD_SERVICE: 'from-env' })
+      const withEnvironment = createDatadogTransport({ apiKey: 'dd-key' })
+      withEnvironment.log('INFO', 'hi', { service: 'checkout' })
+      await withEnvironment.flush()
+
+      events = JSON.parse(stub.calls[1]?.body ?? '[]') as Record<
+        string,
+        unknown
+      >[]
+      expect(events[0]?.service).toBe('from-env')
+    } finally {
+      stub.restore()
+      restoreEnv()
+    }
+  })
+
+  test('a record service that is not a non-empty string is ignored', async () => {
+    const restoreEnv = stubEnv(CLEAR_ENV)
+    const stub = stubFetch()
+    try {
+      const transport = createDatadogTransport({ apiKey: 'dd-key' })
+      transport.log('INFO', 'empty', { service: '' })
+      transport.log('INFO', 'number', { service: 42 })
+      await transport.flush()
+
+      const events = JSON.parse(stub.calls[0]?.body ?? '[]') as Record<
+        string,
+        unknown
+      >[]
+      expect(events[0]?.service).toBe('logixlysia')
+      expect(events[1]?.service).toBe('logixlysia')
+    } finally {
+      stub.restore()
+      restoreEnv()
+    }
+  })
+
   test('throws for a site that produces an invalid URL', () => {
     const restoreEnv = stubEnv(CLEAR_ENV)
     try {
