@@ -134,7 +134,7 @@ export const fetchFromDatabase = async (userId: string) => {
 
 ## 5. WebSocket Integration
 
-`wrapWs` lives on the plugin instance and takes the route path first, then the hooks: `plugin.wrapWs(path, hooks)`. It logs open, message, and close itself, so hooks are optional: add them only to layer in your own behavior. Spread the result into `.ws()`'s second argument. Inside a hook, `ws.data.store.logger` is the plugin's `Logger`, and `mergeContext` takes the WebSocket instance (or a key) as its first argument, matching the HTTP `store.logger` API.
+`wrapWs` lives on the plugin instance and takes the route path first, then the hooks: `plugin.wrapWs(path, hooks)`. It logs open, message, and close itself, so hooks are optional: add them only to layer in your own behavior. Spread the result into `.ws()`'s second argument. The plugin's `store.logger` is its `Logger`, and `mergeContext` takes the WebSocket instance (or a key) as its first argument, matching the HTTP `store.logger` API. The hooks type the socket as the plugin's `WebSocketLike`, which does not declare `send`, so the example casts it to a local `ChatWs`.
 
 ```typescript
 import { Elysia } from 'elysia'
@@ -142,13 +142,17 @@ import { logixlysia } from 'logixlysia'
 
 const logger = logixlysia()
 
+interface ChatWs {
+  send(data: unknown): void
+}
+
 const app = new Elysia().use(logger).ws('/chat', {
   ...logger.wrapWs('/chat', {
     open(ws) {
-      ws.data.store.logger.mergeContext(ws, { room: 'lobby' })
+      logger.store.logger.mergeContext(ws, { room: 'lobby' })
     },
     message(ws, message) {
-      ws.send(message)
+      ;(ws as unknown as ChatWs).send(message)
     }
     // close is optional: wrapWs logs it automatically
   })
