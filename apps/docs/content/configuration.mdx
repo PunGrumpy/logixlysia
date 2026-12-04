@@ -61,13 +61,14 @@ Colors require an interactive terminal: when `stdout` is not a TTY (Docker, CI, 
 
 ### `ip`
 
-Include client IP address in logs.
+Makes the `{ip}` placeholder of [`customLogFormat`](#customlogformat) print the client IP. The default format has no `{ip}`, so `ip: true` alone changes nothing. The IP is not added to JSON output or to the record transports receive.
 
 - **Type:** `boolean`
 - **Default:** `false`
 
 ```ts
-ip: true
+ip: true,
+customLogFormat: '{now} {level} {ip} {method} {pathname} {status}'
 ```
 
 **How IP is resolved:** The client IP is read from HTTP headers in this order:
@@ -756,7 +757,8 @@ logixlysia({
     timestamp: {
       translateTime: 'yyyy-mm-dd HH:MM:ss'
     },
-    customLogFormat: '{now} {level} {duration} {method} {pathname} {status}',
+    customLogFormat:
+      '{now} {level} {duration} {ip} {method} {pathname} {status}',
 
     // File Logging
     logFilePath: './logs/app.log',

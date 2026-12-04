@@ -86,7 +86,6 @@ app.use(
     config: {
       showStartupMessage: true,
       startupMessageFormat: 'banner', // 'simple' | 'banner'
-      ip: true, // Log client IP address
       logQueryParams: true, // Log URL query parameters
 
       // Request tracing and propagation
