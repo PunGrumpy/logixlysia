@@ -13,6 +13,12 @@ class CountingTransport {
 const callableTransport = Object.assign(() => {}, { log: () => {} })
 
 describe('transport validation at startup', () => {
+  test('rejects a non-function waitUntil', () => {
+    expect(() =>
+      resolveOptions({ config: { waitUntil: 'yes' as never } })
+    ).toThrow('waitUntil must be a function, got string')
+  })
+
   test('rejects a string in place of a transport array', () => {
     expect(() =>
       resolveOptions({

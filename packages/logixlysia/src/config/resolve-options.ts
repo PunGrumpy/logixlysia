@@ -361,6 +361,10 @@ const validateOutput = (config: Options['config']): void => {
   if (config?.flushTimeoutMs !== undefined) {
     validateTimeoutMs('flushTimeoutMs', config.flushTimeoutMs)
   }
+  const waitUntil: unknown = config?.waitUntil
+  if (waitUntil !== undefined && typeof waitUntil !== 'function') {
+    invalidOutput(`waitUntil must be a function, got ${typeof waitUntil}`)
+  }
 }
 
 /** RFC 9110 `token`: the characters a header field name may contain. */

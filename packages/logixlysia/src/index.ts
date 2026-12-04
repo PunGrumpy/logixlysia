@@ -46,6 +46,7 @@ import { flushAll, shutdownWithin } from './output/shutdown'
 import { resolveAccessLineFilter } from './sampling/access-line'
 import { elapsedMs } from './utils/duration'
 import { normalizeLoggedError } from './utils/error'
+import { createErrorReporter } from './utils/report'
 import { parseRequestUrlOnce } from './utils/request-url'
 import { syntheticRequest } from './utils/synthetic-request'
 import { createWsHandlerWrapper } from './websocket/wrap-ws'
@@ -61,6 +62,7 @@ export interface EmptyElysiaSlot {
 const DEFAULT_STATUS = 200
 const CLIENT_ERROR_STATUS = 400
 const SERVER_ERROR_STATUS = 500
+const reportWaitUntilError = createErrorReporter('shutdown', 'waitUntil failed')
 
 /**
  * The status the client actually sees. A `status()` result carries its own
@@ -475,6 +477,23 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
   )
   const enrichers = resolveEnrichers(options.config?.enrichers)
   const onSinkError = options.config?.onError
+  const handOffFlush = (): void => {
+    const waitUntil = options.config?.waitUntil
+    if (!waitUntil) {
+      return
+    }
+    try {
+      waitUntil(
+        shutdownWithin(
+          options,
+          options.config?.flushTimeoutMs ?? DEFAULT_FLUSH_TIMEOUT_MS,
+          { close: false }
+        )
+      )
+    } catch (error) {
+      reportWaitUntilError(error, onSinkError)
+    }
+  }
   const logFilter = options.config?.logFilter
   const hidesAccessLinePath = resolveAccessLineFilter(logFilter?.accessLine)
   const hidesAccessLine = (request: Request, status: number): boolean =>
@@ -732,17 +751,17 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
         responseHeaders,
         error
       )
-      if (isExcluded(request)) {
-        return
-      }
-      if (record.error !== undefined && (status >= 400 || !answered)) {
-        logger.handleHttpError(request, record.error, { ...store, status })
-      } else if (!hidesAccessLine(request, status)) {
-        emitAccessLine(request, status, store)
+      if (!isExcluded(request)) {
+        if (record.error !== undefined && (status >= 400 || !answered)) {
+          logger.handleHttpError(request, record.error, { ...store, status })
+        } else if (!hidesAccessLine(request, status)) {
+          emitAccessLine(request, status, store)
+        }
       }
     } catch (failure) {
       reportFormatError(failure, onSinkError)
     }
+    handOffFlush()
   }
 
   /**
@@ -858,6 +877,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     } catch (failure) {
       reportFormatError(failure, onSinkError)
     }
+    handOffFlush()
   }
 
   const runJob = async <T>(
