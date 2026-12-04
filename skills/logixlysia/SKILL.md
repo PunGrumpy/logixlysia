@@ -25,7 +25,7 @@ const app = new Elysia()
   .listen(3000)
 ```
 
-Create the plugin once and `.use()` that same instance in every module. Calling `logixlysia()` again per module breaks durations, request IDs, and shutdown flushing for the later instances.
+Create the plugin once and `.use()` that same instance in every module. If each module calls `logixlysia()` again, its routes are still logged with the request's ID, enrichers and sampling, but only the first instance's `onRequest` runs: a later instance writes its line when the handler returns rather than when a streamed body ends, `useLogger()` resolves to the first instance's logger, and `app.stop()` flushes only the first instance's transports.
 
 ---
 
@@ -179,7 +179,7 @@ When writing or modifying code relating to Logixlysia:
 
 ## 7. Destinations
 
-Each built-in destination is a factory imported from its own subpath, e.g. `logixlysia/axiom`. Pass the result to `config.transports`. Set `useTransportsOnly: true` to skip console and file output and ship only to transports. `config.onError` receives sink failures (`transport`, `file`, `rotation`, `enricher`, `shutdown`, `format`) instead of the rate-limited stderr fallback.
+Each built-in destination is a factory imported from its own subpath, e.g. `logixlysia/axiom`. Pass the result to `config.transports`. Set `useTransportsOnly: true` to skip console and file output and ship only to transports. `config.onError` receives sink failures (`transport`, `file`, `rotation`, `enricher`, `sampling`, `shutdown`, `format`) instead of the rate-limited stderr fallback.
 
 ```typescript
 import { logixlysia } from 'logixlysia'
