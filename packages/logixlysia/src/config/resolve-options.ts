@@ -368,11 +368,16 @@ const HEADER_NAME_REGEX = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/u
 
 const validateRequestId = (config: Options['config']): void => {
   const requestId = config?.requestId
-  if (
-    typeof requestId !== 'object' ||
-    requestId === null ||
-    requestId.header === undefined
-  ) {
+  if (typeof requestId !== 'object' || requestId === null) {
+    return
+  }
+  const generator: unknown = requestId.generator
+  if (generator !== undefined && typeof generator !== 'function') {
+    throw new Error(
+      `logixlysia: invalid requestId config — generator must be a function, got ${typeof generator}`
+    )
+  }
+  if (requestId.header === undefined) {
     return
   }
   const raw: unknown = requestId.header
