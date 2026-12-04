@@ -394,7 +394,7 @@ onError: ({ sink, error }) => {
 
 ### `flushTimeoutMs`
 
-How long the plugin waits for transports and the file sink to flush when the app stops. `0` starts the flush but does not wait. A flush that exceeds the budget is reported through `onError` with `sink: 'shutdown'`. Transports receive the deadline as `{ signal }`, so once it passes, the retries the built-in adapters started no longer hold the process open.
+How long the plugin waits for transports and the file sink to flush when the app stops. `0` starts the flush but does not wait. An app-stop flush that exceeds the budget is reported through `onError` with `sink: 'shutdown'`. Transports receive the deadline as `{ signal }`, so once it passes, the retries the built-in adapters started no longer hold the process open.
 
 - **Type:** `number`
 - **Default:** `5000`
@@ -403,6 +403,23 @@ The value must be a finite number between `0` and `2147483647` (the largest dela
 
 ```ts
 flushTimeoutMs: 2000
+```
+
+### `waitUntil`
+
+After each request or `runJob` job finishes, the plugin flushes every transport and the file sink, bounded by `flushTimeoutMs`, and passes the promise to `waitUntil`. Pass the platform's function to keep a serverless invocation alive while the flush completes. With `flushTimeoutMs: 0`, the promise settles at once, so the platform does not wait for delivery. Leave it unset on a long-running server, where batches are sent on their interval and at shutdown.
+
+- **Type:** `(promise: Promise<void>) => void`
+- **Default:** unset
+
+A value that is not a function throws at startup.
+
+```ts
+import { waitUntil } from '@vercel/functions'
+import logixlysia from 'logixlysia'
+import { createAxiomTransport } from 'logixlysia/axiom'
+
+logixlysia({ config: { transports: [createAxiomTransport()], waitUntil } })
 ```
 
 ### `enrichers`
