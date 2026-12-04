@@ -70,6 +70,68 @@ describe('logixlysia/loki', () => {
     }
   })
 
+  test('labels.service_name names the service when serviceName is unset', async () => {
+    const restoreEnv = stubEnv(CLEAR_ENV)
+    const stub = stubFetch()
+    try {
+      const transport = createLokiTransport({
+        labels: { service_name: 'checkout', team: 'core' },
+        url: 'http://loki:3100'
+      })
+      transport.log('INFO', 'hi')
+      await transport.flush()
+
+      const payload = JSON.parse(stub.calls[0]?.body ?? '{}') as LokiPayload
+      expect(payload.streams[0]?.stream).toEqual({
+        level: 'INFO',
+        service_name: 'checkout',
+        team: 'core'
+      })
+    } finally {
+      stub.restore()
+      restoreEnv()
+    }
+  })
+
+  test('labels.service_name wins over the environment', async () => {
+    const restoreEnv = stubEnv({ ...CLEAR_ENV, LOKI_SERVICE_NAME: 'from-env' })
+    const stub = stubFetch()
+    try {
+      const transport = createLokiTransport({
+        labels: { service_name: 'checkout', team: 'core' },
+        url: 'http://loki:3100'
+      })
+      transport.log('INFO', 'hi')
+      await transport.flush()
+
+      const payload = JSON.parse(stub.calls[0]?.body ?? '{}') as LokiPayload
+      expect(payload.streams[0]?.stream.service_name).toBe('checkout')
+    } finally {
+      stub.restore()
+      restoreEnv()
+    }
+  })
+
+  test('the serviceName option wins over labels.service_name', async () => {
+    const restoreEnv = stubEnv(CLEAR_ENV)
+    const stub = stubFetch()
+    try {
+      const transport = createLokiTransport({
+        labels: { service_name: 'checkout', team: 'core' },
+        serviceName: 'api',
+        url: 'http://loki:3100'
+      })
+      transport.log('INFO', 'hi')
+      await transport.flush()
+
+      const payload = JSON.parse(stub.calls[0]?.body ?? '{}') as LokiPayload
+      expect(payload.streams[0]?.stream.service_name).toBe('api')
+    } finally {
+      stub.restore()
+      restoreEnv()
+    }
+  })
+
   test('throws for an invalid URL', () => {
     const restoreEnv = stubEnv(CLEAR_ENV)
     try {

@@ -71,6 +71,7 @@ export const createLokiTransport = (
   }
   const serviceName =
     options.serviceName ??
+    options.labels?.service_name ??
     envString('LOKI_SERVICE_NAME') ??
     envString('OTEL_SERVICE_NAME') ??
     'logixlysia'
