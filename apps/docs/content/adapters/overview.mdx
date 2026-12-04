@@ -151,7 +151,7 @@ What that does not cover:
 
 - `SIGKILL`, or a crash — nothing runs.
 - A process that exits without calling `app.stop()`, including a bare `SIGINT` with no handler.
-- A serverless function frozen between invocations.
+- A serverless function frozen between invocations, unless you pass the platform's `waitUntil` as [`waitUntil`](/docs/configuration#waituntil).
 
 Signals are yours to handle, because a library that installs its own handlers fights the rest of your process. This handler stops the app, flushes and closes within 8 seconds, then exits:
 

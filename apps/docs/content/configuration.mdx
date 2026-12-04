@@ -405,6 +405,23 @@ The value must be a finite number between `0` and `2147483647` (the largest dela
 flushTimeoutMs: 2000
 ```
 
+### `waitUntil`
+
+After each request or `runJob` job finishes, the plugin flushes every transport and the file sink, bounded by `flushTimeoutMs`, and passes the promise to `waitUntil`. Pass the platform's function to keep a serverless invocation alive while the flush completes. Leave it unset on a long-running server, where batches are sent on their interval and at shutdown.
+
+- **Type:** `(promise: Promise<void>) => void`
+- **Default:** unset
+
+A value that is not a function throws at startup.
+
+```ts
+import { waitUntil } from '@vercel/functions'
+import logixlysia from 'logixlysia'
+import { createAxiomTransport } from 'logixlysia/axiom'
+
+logixlysia({ config: { transports: [createAxiomTransport()], waitUntil } })
+```
+
 ### `enrichers`
 
 Context contributors run on every request. Whatever they return is merged into the request context, so the fields reach the console tree, file logs, and every transport at once. See [Enrichers](/docs/features/enrichers). A value that is not an array, or an entry that is neither a function nor an object whose `request` and `response`, if provided, are functions, throws at startup.
