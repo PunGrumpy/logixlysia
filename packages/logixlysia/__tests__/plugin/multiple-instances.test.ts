@@ -628,3 +628,72 @@ describe('logixlysia plugin - several instances, an earlier onError', () => {
     }
   )
 })
+
+const failEarly = () => {
+  throw new Error('no tenant')
+}
+
+describe('logixlysia plugin - several instances, an error before the handler', () => {
+  test.each([true, false])(
+    "a body that fails to parse in a later module's route is logged once (aot %p)",
+    async aot => {
+      const users = createCaptureTransport()
+      const orders = createCaptureTransport()
+      const app = new Elysia({ aot })
+        .use(
+          new Elysia({ prefix: '/users' })
+            .use(logixlysia(users.options))
+            .get('/:id', () => 'u')
+        )
+        .use(
+          new Elysia({ prefix: '/orders' })
+            .use(logixlysia(orders.options))
+            .post('/', ({ body }) => body)
+        )
+
+      const response = await app.handle(
+        new Request('http://localhost/orders', {
+          body: '{',
+          headers: { 'content-type': 'application/json' },
+          method: 'POST'
+        })
+      )
+      await sleep(30)
+
+      // Compiled Elysia answers 400; without `aot` it answers 500.
+      expect(records(users.transport)).toHaveLength(0)
+      expect(records(orders.transport).map(record => record.status)).toEqual([
+        response.status
+      ])
+    }
+  )
+
+  test.each([true, false])(
+    "an error a derive throws before a later module's plugin is logged once (aot %p)",
+    async aot => {
+      const users = createCaptureTransport()
+      const orders = createCaptureTransport()
+      const app = new Elysia({ aot })
+        .use(
+          new Elysia({ prefix: '/users' })
+            .use(logixlysia(users.options))
+            .get('/:id', () => 'u')
+        )
+        .use(
+          new Elysia({ prefix: '/orders' })
+            .derive(failEarly)
+            .use(logixlysia(orders.options))
+            .get('/', () => 'o')
+        )
+
+      const response = await app.handle(new Request('http://localhost/orders'))
+      await sleep(30)
+
+      expect(response.status).toBe(500)
+      expect(records(users.transport)).toHaveLength(0)
+      expect(records(orders.transport).map(record => record.error)).toEqual([
+        'no tenant'
+      ])
+    }
+  )
+})
