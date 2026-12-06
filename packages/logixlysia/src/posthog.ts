@@ -135,8 +135,10 @@ export interface PostHogLogsTransportOptions extends BatchTransportOptions {
   apiKey?: string
   /**
    * Dot-notation meta path resolved per log to the `posthogDistinctId`
-   * attribute, linking the log to a PostHog person. A log where it resolves
-   * to nothing is linked to no one. Populate it via
+   * attribute, linking the log to a PostHog person. The resolved value
+   * replaces a top-level `posthogDistinctId` meta key. A log where it
+   * resolves to nothing is linked to no one, and keeps any
+   * `posthogDistinctId` meta key as it is. Populate it via
    * `log.mergeContext({ userId })`.
    * @default 'context.userId'
    */
@@ -150,16 +152,21 @@ export interface PostHogLogsTransportOptions extends BatchTransportOptions {
   host?: string
   /**
    * Extra OTLP resource attributes merged next to `service.name`.
+   * A `service.name` key is used only when `serviceName` is unset.
    */
   resourceAttributes?: Record<string, string>
   /**
    * Value of the `service.name` resource attribute.
+   * Falls back to `service.name` in `resourceAttributes`, then
+   * `OTEL_SERVICE_NAME`.
    * @default 'logixlysia'
    */
   serviceName?: string
   /**
    * Dot-notation meta path resolved per log to the `sessionId` attribute,
-   * linking the log to a PostHog session replay.
+   * linking the log to a PostHog session replay. The resolved value replaces
+   * a top-level `sessionId` meta key; when it resolves to nothing, that key
+   * is kept as it is.
    * @default 'context.sessionId'
    */
   sessionIdField?: string
@@ -197,7 +204,11 @@ export const createPostHogLogsTransport = (
     name: 'PostHog',
     options,
     resourceAttributes: options.resourceAttributes ?? {},
-    serviceName: options.serviceName ?? DEFAULT_SERVICE_NAME,
+    serviceName:
+      options.serviceName ??
+      options.resourceAttributes?.['service.name'] ??
+      envString('OTEL_SERVICE_NAME') ??
+      DEFAULT_SERVICE_NAME,
     url: `${host}/i/v1/logs`
   })
 }

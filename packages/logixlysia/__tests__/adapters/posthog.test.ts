@@ -6,6 +6,7 @@ import {
 import { stubEnv, stubFetch } from './helpers'
 
 const CLEAR_ENV = {
+  OTEL_SERVICE_NAME: undefined,
   POSTHOG_API_KEY: undefined,
   POSTHOG_HOST: undefined
 }
@@ -44,6 +45,28 @@ const logRecords = (body: string | undefined) =>
 
 const attribute = (attributes: OtlpAttribute[] | undefined, key: string) =>
   attributes?.find(entry => entry.key === key)?.value
+
+const serviceNamesSent = async (
+  env: Record<string, string | undefined>,
+  options: Parameters<typeof createPostHogLogsTransport>[0]
+) => {
+  const restoreEnv = stubEnv({ ...CLEAR_ENV, ...env })
+  const stub = stubFetch()
+  try {
+    const transport = createPostHogLogsTransport({
+      apiKey: 'phc_test',
+      ...options
+    })
+    transport.log('INFO', 'hi')
+    await transport.flush()
+    const resource = (JSON.parse(stub.calls[0]?.body ?? '{}') as OtlpPayload)
+      .resourceLogs[0]?.resource.attributes
+    return resource?.filter(entry => entry.key === 'service.name')
+  } finally {
+    stub.restore()
+    restoreEnv()
+  }
+}
 
 describe('logixlysia/posthog', () => {
   test('throws without an API key', () => {
@@ -316,6 +339,92 @@ describe('createPostHogLogsTransport', () => {
       expect(attribute(record?.attributes, 'sessionId')).toEqual({
         stringValue: 'sess_9'
       })
+    } finally {
+      stub.restore()
+      restoreEnv()
+    }
+  })
+
+  test('uses service.name from resourceAttributes when serviceName is unset', async () => {
+    expect(
+      await serviceNamesSent(
+        {},
+        { resourceAttributes: { 'service.name': 'from-attributes' } }
+      )
+    ).toEqual([
+      { key: 'service.name', value: { stringValue: 'from-attributes' } }
+    ])
+  })
+
+  test('falls back to OTEL_SERVICE_NAME', async () => {
+    expect(
+      await serviceNamesSent({ OTEL_SERVICE_NAME: 'from-env' }, {})
+    ).toEqual([{ key: 'service.name', value: { stringValue: 'from-env' } }])
+  })
+
+  test('serviceName wins over resourceAttributes and OTEL_SERVICE_NAME', async () => {
+    expect(
+      await serviceNamesSent(
+        { OTEL_SERVICE_NAME: 'from-env' },
+        {
+          resourceAttributes: { 'service.name': 'from-attributes' },
+          serviceName: 'from-option'
+        }
+      )
+    ).toEqual([{ key: 'service.name', value: { stringValue: 'from-option' } }])
+  })
+
+  test('resourceAttributes service.name wins over OTEL_SERVICE_NAME', async () => {
+    expect(
+      await serviceNamesSent(
+        { OTEL_SERVICE_NAME: 'from-env' },
+        { resourceAttributes: { 'service.name': 'from-attributes' } }
+      )
+    ).toEqual([
+      { key: 'service.name', value: { stringValue: 'from-attributes' } }
+    ])
+  })
+
+  test('defaults service.name to logixlysia', async () => {
+    expect(await serviceNamesSent({}, {})).toEqual([
+      { key: 'service.name', value: { stringValue: 'logixlysia' } }
+    ])
+  })
+
+  test('the resolved person and session win over same-named meta keys', async () => {
+    const restoreEnv = stubEnv(CLEAR_ENV)
+    const stub = stubFetch()
+    try {
+      const transport = createPostHogLogsTransport({ apiKey: 'phc_test' })
+      transport.log('INFO', 'resolved', {
+        context: { sessionId: 'sess_1', userId: 'user_1' },
+        posthogDistinctId: 'from-meta',
+        sessionId: 'from-meta'
+      })
+      transport.log('INFO', 'unresolved', {
+        posthogDistinctId: 'kept',
+        sessionId: 'kept-session'
+      })
+      await transport.flush()
+
+      const [resolved, unresolved] = logRecords(stub.calls[0]?.body)
+      const keyed = (
+        record: typeof resolved,
+        key: string
+      ): OtlpAttribute[] | undefined =>
+        record?.attributes.filter(entry => entry.key === key)
+      expect(keyed(resolved, 'posthogDistinctId')).toEqual([
+        { key: 'posthogDistinctId', value: { stringValue: 'user_1' } }
+      ])
+      expect(keyed(resolved, 'sessionId')).toEqual([
+        { key: 'sessionId', value: { stringValue: 'sess_1' } }
+      ])
+      expect(keyed(unresolved, 'posthogDistinctId')).toEqual([
+        { key: 'posthogDistinctId', value: { stringValue: 'kept' } }
+      ])
+      expect(keyed(unresolved, 'sessionId')).toEqual([
+        { key: 'sessionId', value: { stringValue: 'kept-session' } }
+      ])
     } finally {
       stub.restore()
       restoreEnv()
