@@ -512,11 +512,13 @@ describe('a 413 response', () => {
 
   /**
    * Answers each request with `statusFor` its messages, logs `messages`,
-   * flushes, and returns every request in the order it was made.
+   * flushes, and returns every request in the order it was made. A request
+   * answered with success reports `rejectedFor` its messages as not stored.
    */
   const sendAnsweredBy = async (
     messages: string[],
-    statusFor: (messages: string[]) => number
+    statusFor: (messages: string[]) => number,
+    rejectedFor: (messages: string[]) => number = () => 0
   ) => {
     const requests: Request[] = []
     const onDropped = mock((_info: Dropped) => {})
@@ -526,7 +528,9 @@ describe('a 413 response', () => {
       const sent = JSON.parse(String(init?.body)) as string[]
       const status = statusFor(sent)
       requests.push({ messages: sent, status })
-      return Promise.resolve(new Response('{}', { status }))
+      return Promise.resolve(
+        Response.json({ rejected: rejectedFor(sent) }, { status })
+      )
     }) as unknown as typeof fetch
     try {
       const transport = createHttpTransport({
@@ -539,6 +543,10 @@ describe('a 413 response', () => {
           onDropped,
           onError,
           retries: 0
+        },
+        rejected: answer => {
+          const count = (answer as { rejected?: number }).rejected
+          return count ? { count } : undefined
         },
         url: 'https://ingest.example/v1'
       })
@@ -587,6 +595,22 @@ describe('a 413 response', () => {
     expect(onError).toHaveBeenCalledTimes(1)
     const [error] = onError.mock.calls[0] ?? []
     expect((error as Error).message).toContain('413')
+  })
+
+  test('counts what each half rejected, bounded by that half', async () => {
+    const { flushed, onDropped } = await sendAnsweredBy(
+      ['a', 'b', 'c', 'd'],
+      atMostTwo,
+      messages => {
+        if (messages.includes('a')) {
+          return 50
+        }
+        return messages.includes('c') ? 1 : 0
+      }
+    )
+
+    expect(flushed).toBeUndefined()
+    expect(onDropped.mock.calls).toEqual([[{ count: 3, reason: 'rejected' }]])
   })
 
   test('fails a lone record too large by itself, as before', async () => {

@@ -70,7 +70,8 @@ export interface BatchTransportOptions {
    * Called with how many entries were lost and why: `queue-full` when too many
    * were already waiting, `send-failed` when a request failed after retries,
    * `rejected` when the backend answered with success and said it did not
-   * store part of the batch, `closed` when the transport closed: for a
+   * store part of the batch, or answered 413 to one record of a batch that
+   * was split, `closed` when the transport closed: for a
    * `log()` after `close()`, and for the entries a close still held at its
    * deadline. Add up `count` for a running total.
    */
@@ -538,7 +539,15 @@ const postSplittingOn413 = async (
   split: boolean
 ): Promise<RejectedEntries | undefined> => {
   try {
-    return await post(entries)
+    const rejected = await post(entries)
+    // A part's count is bounded by the part, so a backend that over-reports
+    // one half cannot claim records the other half delivered.
+    return (
+      rejected && {
+        ...rejected,
+        count: Math.min(rejected.count, entries.length)
+      }
+    )
   } catch (error) {
     if (!isPayloadTooLarge(error)) {
       throw error
@@ -557,7 +566,7 @@ const postSplittingOn413 = async (
     }
     return {
       count: first.count + second.count,
-      detail: first.detail ?? second.detail
+      detail: first.detail || second.detail || undefined
     }
   }
 }
