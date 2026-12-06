@@ -40,6 +40,8 @@ Critical assets across the maintainer's projects, in the maintainer's words: sec
 - A failed validation's payload (`found`/`errors`) is logged only with `logErrorPayload: true`.
 - The query string is stripped from the URL sent to transports and written to the log file unless `logQueryParams` is on.
 - Adapter endpoints must use `http:` or `https:`, and adapter requests do not follow redirects (`redirect: 'error'`).
+- Credentials in an endpoint URL are sent as a Basic `Authorization` header and removed from the request URL.
+- An error from a failed send never carries the endpoint URL: a network failure is reported as `request failed` with its code, without the runtime's original error.
 - Line breaks and tabs in request-controlled text are escaped and other control characters, including the escape that starts an ANSI sequence, are removed before a text sink prints it (`sanitizeLogText`).
 - An inbound request id is used only when it matches `^[A-Za-z0-9._-]{1,128}$`; otherwise a new one is generated.
 - Log files are created with mode `0o600` unless `logFileMode` says otherwise.
