@@ -281,6 +281,7 @@ const buildLogger = (
         durationOverride: record.durationMs,
         formatContext,
         level: record.level,
+        loggedAt: record.loggedAt,
         options,
         request,
         sampling,

@@ -38,7 +38,7 @@ export const formatJsonLine = (
   // keys and this order is the line's key order.
   return stringifyForLog(
     Object.fromEntries([
-      ['timestamp', new Date().toISOString()],
+      ['timestamp', (precomputed.time ?? new Date()).toISOString()],
       ['level', level],
       ...(service === undefined ? [] : [['service', service]]),
       ['message', typeof message === 'string' ? message : ''],

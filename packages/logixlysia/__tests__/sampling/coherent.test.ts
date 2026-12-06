@@ -134,7 +134,8 @@ describe('head sampling rolls once per request', () => {
     const record = {
       data: { message: 'held' },
       durationMs: 1,
-      level: 'INFO' as const
+      level: 'INFO' as const,
+      loggedAt: 0
     }
     sampling?.buffer(key, record)
 

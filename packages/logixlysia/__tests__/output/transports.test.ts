@@ -1,5 +1,5 @@
 import { describe, expect, mock, setSystemTime, test } from 'bun:test'
-import type { Options } from '../../src/interfaces'
+import type { LogDetails, Options } from '../../src/interfaces'
 import { logToTransports } from '../../src/output'
 import { spyConsole } from '../_helpers/console'
 import { precomputedFor } from '../_helpers/precomputed'
@@ -33,9 +33,14 @@ const urlSeenByTransport = (
 
 describe('logToTransports', () => {
   test('calls all transports with level/message/meta', () => {
-    const t1 = mock<(lvl: unknown, msg: unknown, metaArg?: unknown) => void>(
-      () => {}
-    )
+    const t1 = mock<
+      (
+        lvl: unknown,
+        msg: unknown,
+        metaArg?: unknown,
+        details?: LogDetails
+      ) => void
+    >(() => {})
     const t2 = mock<(lvl: unknown, msg: unknown, metaArg?: unknown) => void>(
       () => {}
     )
@@ -70,6 +75,7 @@ describe('logToTransports', () => {
     ]
     expect(levelValue).toBe('INFO')
     expect(messageValue).toBe('Test message')
+    expect(firstCall?.[3]?.time).toBeInstanceOf(Date)
     expect(metaValue).toBeTypeOf('object')
     const meta = metaValue as unknown as Record<string, unknown>
     expect(meta.beforeTime).toBeUndefined()

@@ -119,13 +119,14 @@ export const logToTransports = (input: LogToTransportsInput): void => {
 
   const message = typeof data.message === 'string' ? data.message : ''
   const meta = toRecordMeta(input)
+  const details = { time: input.precomputed.time ?? new Date() }
 
   for (const transport of transports) {
     if (isBelowMinLevel(level, transport.minLevel)) {
       continue
     }
     try {
-      const result = transport.log(level, message, meta)
+      const result = transport.log(level, message, meta, details)
       if (result) {
         watch(result, onError)
       }

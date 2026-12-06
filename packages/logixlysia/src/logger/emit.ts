@@ -85,14 +85,20 @@ export const computePrecomputedLogParts = (
   store: StoreData,
   request: LoggedRequest,
   needsUrlParts: boolean,
-  durationOverride?: number
+  durationOverride?: number,
+  loggedAt?: number
 ): PrecomputedLogParts => {
   const durationMs = durationOverride ?? elapsedMs(store.beforeTime)
   const { pathname, search } = needsUrlParts
     ? parseRequestUrlOnce(request)
     : { pathname: '', search: '' }
 
-  return { durationMs, pathname, search }
+  return {
+    durationMs,
+    pathname,
+    search,
+    time: new Date(loggedAt ?? Date.now())
+  }
 }
 
 const consoleForLevel = (level: LogLevel): typeof console.log => {
@@ -122,6 +128,8 @@ export interface EmitInput {
   durationOverride?: number
   formatContext: FormatContext
   level: LogLevel
+  /** Epoch milliseconds when the record was logged; defaults to now. */
+  loggedAt?: number
   options: Options
   request: RequestInfo
   sampling?: SamplingRuntime
@@ -150,6 +158,7 @@ const writeRecord = ({
   durationOverride,
   formatContext,
   level,
+  loggedAt,
   options,
   request,
   sinks,
@@ -174,7 +183,8 @@ const writeRecord = ({
     store,
     logRequest,
     sinks.needsUrlParts,
-    durationOverride
+    durationOverride,
+    loggedAt
   )
 
   if (sinks.hasTransports) {
@@ -251,7 +261,8 @@ export const emit = (input: EmitInput): EmitOutcome => {
       sampling.buffer(request, {
         data,
         durationMs: input.durationOverride ?? elapsedMs(store.beforeTime),
-        level
+        level,
+        loggedAt: input.loggedAt ?? Date.now()
       })
       return 'buffered'
     }
