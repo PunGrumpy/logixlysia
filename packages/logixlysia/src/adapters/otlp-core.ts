@@ -15,6 +15,7 @@ import type {
   LogEntry,
   RejectedEntries
 } from './shared'
+import { traceIds } from './trace-ids'
 
 interface OtlpAnyValue {
   boolValue?: boolean
@@ -43,24 +44,8 @@ const toOtlpAttributes = (
     value: toOtlpValue(value)
   }))
 
-const TRACE_ID = /^[\da-f]{32}$/u
-const SPAN_ID = /^[\da-f]{16}$/u
 const TRACE_FLAGS = /^[\da-f]{2}$/u
-const ZERO_TRACE_ID = '0'.repeat(32)
-const ZERO_SPAN_ID = '0'.repeat(16)
 const HEX_RADIX = 16
-
-const hexId = (
-  value: unknown,
-  pattern: RegExp,
-  zero: string
-): string | undefined => {
-  if (typeof value !== 'string') {
-    return
-  }
-  const id = value.toLowerCase()
-  return pattern.test(id) && id !== zero ? id : undefined
-}
 
 const traceFlags = (value: unknown): number | undefined => {
   if (typeof value !== 'string') {
@@ -77,12 +62,7 @@ interface OtlpTraceFields {
 }
 
 const traceFields = (meta: Record<string, unknown>): OtlpTraceFields => {
-  const traceId = hexId(
-    getPath(meta, 'context.trace_id'),
-    TRACE_ID,
-    ZERO_TRACE_ID
-  )
-  const spanId = hexId(getPath(meta, 'context.span_id'), SPAN_ID, ZERO_SPAN_ID)
+  const { spanId, traceId } = traceIds(meta)
   const flags = traceFlags(getPath(meta, 'context.trace_flags'))
   return {
     ...(traceId && { traceId }),

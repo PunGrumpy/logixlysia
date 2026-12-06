@@ -78,6 +78,10 @@ Logs post to `https://http-intake.logs.{site}/api/v2/logs`:
 - **Attributes** — meta fields ride along nested (`request.method`, `context.requestId`, `durationMs`, …), searchable with `@request.method:GET` style queries.
 - **Reserved attributes** — the event reserves `ddsource`, `message`, `service`, `status`, and `timestamp`. Meta fields with these names are overwritten. A numeric `meta.status` moves to `http.status_code` and replaces any `meta.http` object. `tags` (and the `DD_TAGS`, `DD_ENV` and `DD_VERSION` tags) overwrite `meta.ddtags`, and `hostname` (or `DD_HOSTNAME`) overwrites `meta.hostname`.
 
+## Trace correlation
+
+When the record carries `context.trace_id`, from an active OpenTelemetry span or the `traceparent` enricher (see [OpenTelemetry](/docs/integrations/otel)), the adapter sends it as top-level `trace_id`. With an active span it also sends `context.span_id` as top-level `span_id`. Datadog uses these two attributes to link the log to its trace. With the enricher alone the request has no span of its own, so only `trace_id` is sent. An id that is not a valid W3C trace or span id is left out. A sent `trace_id` overwrites a `trace_id` meta field, and it replaces a `span_id` meta field with the span id from the context, or drops that field when the context has no valid span id, so the two ids always come from the same place.
+
 ## Troubleshooting
 
 - **`403`** — the API key is invalid, or it belongs to a different site than `DD_SITE`; keys are region-scoped.

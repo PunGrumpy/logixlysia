@@ -9,6 +9,7 @@ import type {
   BatchTransportOptions,
   LogEntry
 } from './adapters/shared'
+import { traceIds } from './adapters/trace-ids'
 import { stringifyForLog } from './utils/json'
 
 const DEFAULT_SITE = 'datadoghq.com'
@@ -84,7 +85,9 @@ export interface DatadogTransportOptions extends BatchTransportOptions {
  * `ddsource`, `message`, `service`, `status` and `timestamp` are reserved.
  * `tags` and the tags from `DD_TAGS`, `DD_ENV` and `DD_VERSION` overwrite
  * `meta.ddtags`, `hostname` (or `DD_HOSTNAME`) overwrites `meta.hostname`,
- * and a numeric `meta.status` is moved to `http.status_code`,
+ * a valid `context.trace_id` overwrites `meta.trace_id` and replaces
+ * `meta.span_id` with a valid `context.span_id`, or drops it when the context
+ * has none, and a numeric `meta.status` is moved to `http.status_code`,
  * replacing `meta.http`.
  *
  * @throws {Error} When no API key is configured.
@@ -113,6 +116,15 @@ export const createDatadogTransport = (
       service: configuredService ?? recordService(entry) ?? DEFAULT_SOURCE,
       status: entry.level.toLowerCase(),
       timestamp: entry.timestamp.toISOString()
+    }
+    const { spanId, traceId } = traceIds(entry.meta)
+    if (traceId) {
+      event.trace_id = traceId
+      if (spanId) {
+        event.span_id = spanId
+      } else {
+        delete event.span_id
+      }
     }
     if (ddtags) {
       event.ddtags = ddtags
