@@ -49,7 +49,7 @@ redactString(`S3 sign failed for ${id}:${secret}`, [
 // a371bbb   : 'S3 sign failed for [REDACTED]:<the 40-character secret>'
 ```
 
-The same happens with a lookbehind on the id (`(?<=A[KS]IA[A-Z0-9]{16}:)[A-Za-z0-9/+=]{40}`), with a pattern for "a key prefix, then the rest of the token", and with `\b[A-Za-z0-9+/]{40}\b`, whose `\b` fails next to `[REDACTED]`.
+The same happens with a lookbehind on the id (`(?<=A[KS]IA[A-Z0-9]{16}:)[A-Za-z0-9/+=]{40}`) and with a pattern for "a key prefix, then the rest of the token".
 
 `redactPrivateKeyBlocks`, same file:
 
