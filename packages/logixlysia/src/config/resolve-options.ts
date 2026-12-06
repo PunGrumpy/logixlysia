@@ -528,6 +528,24 @@ const mergeConfig = (
   return merged
 }
 
+const OPTION_TYPES = {
+  autoRedact: 'boolean',
+  logFilePath: 'string',
+  onError: 'function',
+  useAsyncLocalStorage: 'boolean'
+} as const
+
+const validateOptionTypes = (config: Options['config']): void => {
+  for (const [option, expected] of Object.entries(OPTION_TYPES)) {
+    const value: unknown = config?.[option as keyof typeof OPTION_TYPES]
+    if (value !== undefined && typeof value !== expected) {
+      throw new TypeError(
+        `logixlysia: invalid ${option} config — must be a ${expected}, got ${describeType(value)}`
+      )
+    }
+  }
+}
+
 /** Applies preset defaults; explicit `config` keys override preset values. */
 export const resolveOptions = (options: Options = {}): Options => {
   const { preset } = options
@@ -550,5 +568,6 @@ export const resolveOptions = (options: Options = {}): Options => {
   validateEnrichers(resolved.config)
   validateRequestId(resolved.config)
   validateRedactKeys(resolved.config)
+  validateOptionTypes(resolved.config)
   return normalizeRedactPatterns(resolved)
 }
