@@ -107,7 +107,7 @@ sampling: {
 
 ## What It Costs
 
-A head-dropped record skips context merging, redaction, formatting, and every sink — only its raw `data` and the duration at capture are retained. A request that is never rescued therefore pays close to nothing; a rescued one pays the full pipeline at replay time, with each record keeping the duration it had when it was captured rather than the duration at replay.
+A head-dropped record skips context merging, redaction, formatting, and every sink — only its raw `data`, the duration at capture and the time it was logged are retained. A request that is never rescued therefore pays close to nothing; a rescued one pays the full pipeline at replay time, with each record keeping the duration and the time it had when it was captured rather than those at replay. The console line, the file line and every transport show the time the record was logged, so a replayed trail keeps its timeline.
 
 ## Scope
 

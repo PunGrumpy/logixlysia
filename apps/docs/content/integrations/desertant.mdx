@@ -76,6 +76,8 @@ A failed load is not retried, because retrying per record would hammer the model
 
 **Order is preserved.** Records reach the transport in the order they were logged, not in the order inference happens to finish.
 
+**Records keep the time they were logged.** The wrapped transport receives each record with `details.time`, the time it was logged, not the time redaction finished, and the built-in adapters use it as the entry's timestamp. See [Basic Transport](/docs/features/transports#basic-transport).
+
 **It fails closed.** A record the model could not process is dropped and reported, never forwarded unredacted. Set `onFailure: 'forward'` only when losing the log is worse than shipping raw PII.
 
 **The queue is bounded.** Inference is far slower than logging, so at most `maxQueue` records (default 1000) wait at once; beyond that, records are dropped and reported rather than growing the queue until the process runs out of memory. A record dropped this way is never forwarded, whatever `onFailure` says.
