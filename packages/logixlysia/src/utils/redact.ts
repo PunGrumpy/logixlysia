@@ -48,7 +48,7 @@ const PROVIDER_KEY_RULES: readonly (readonly [readonly string[], RegExp])[] = [
   [['npm_'], /(?<![\w-])npm_[A-Za-z0-9]{36,}/gu],
   [['sk-'], /(?<![\w-])sk-(?:ant|proj)-[\w-]{20,}/gu],
   [['k_live_'], /(?<![\w-])[rs]k_live_[A-Za-z0-9]{16,}/gu],
-  [['xox', 'xapp-'], /(?<![\w-])(?:xox[abp]|xapp)-[A-Za-z0-9-]{10,}/gu],
+  [['xox', 'xapp-'], /(?<![\w-])(?:xox[abp]-|xapp-\d-)[A-Za-z0-9-]{10,}/gu],
   [['IA'], /(?<![\w-])A[KS]IA[A-Z0-9]{16}\b/gu]
 ]
 const PEM_BEGIN = '-----BEGIN '
@@ -319,14 +319,15 @@ const endsWithUrlScheme = (text: string, end: number): boolean => {
  * listed as bare alternatives, the prefixes make this test about twice as slow.
  */
 const MAY_HOLD_SECRET_REGEX =
-  /[:@.\s]|\b(?:(?:\d[ -]*){13}|(?=[ghnrsxA])(?:g(?:h[pousr]|ithub_pat)_|npm_|[rs]k_live_|sk-(?:ant|proj)-|x(?:ox[abp]|app)-|A[KS]IA))/u
+  /[:@.\s]|\b(?:(?:\d[ -]*){13}|(?=[gnrsxA])(?:g(?:h[pousr]|ithub_pat)_|npm_|[rs]k_live_|sk-(?:ant|proj)-|x(?:ox[abp]|app-\d)-|A[KS]IA))/u
 /** The test is linear but not free, so only short text takes it. */
 const MAY_HOLD_SECRET_MAX_LENGTH = 256
 
 /**
  * A loop over `indexOf`, not a lazy pattern between the two markers: such a
  * pattern rescans to the end of the text from every begin line that has no
- * end line, which is quadratic.
+ * end line, which is quadratic. A header is one line, so a begin marker whose
+ * `-----` closes on a later line is not one.
  */
 const redactPrivateKeyBlocks = (text: string): string => {
   let result = ''
@@ -338,7 +339,12 @@ const redactPrivateKeyBlocks = (text: string): string => {
       break
     }
     const headerEnd = headerClose + PEM_DASHES.length
-    if (!text.slice(begin, headerEnd).endsWith(PEM_PRIVATE_KEY_HEADER_END)) {
+    const header = text.slice(begin, headerEnd)
+    if (
+      !header.endsWith(PEM_PRIVATE_KEY_HEADER_END) ||
+      header.includes('\n') ||
+      header.includes('\r')
+    ) {
       begin = text.indexOf(PEM_BEGIN, headerClose)
       continue
     }
@@ -387,6 +393,10 @@ export const redactString = (
   }
 
   // A pattern is skipped only when the text lacks what every match contains.
+  // The rules before the provider keys take a key whole or not at all: each
+  // match starts and ends at a character no key holds, or takes whole runs
+  // of key characters. The rules after them can start or stop inside a key
+  // (an email's local part, a digit group after a `-`), so the keys go first.
   // Every block contains `-----BEGIN `.
   if (result.includes(PEM_BEGIN)) {
     result = redactPrivateKeyBlocks(result)
@@ -399,6 +409,19 @@ export const redactString = (
         endsWithUrlScheme(whole, offset) ? `${prefix}${REDACTED_TEXT}@` : match
     )
   }
+  // Every match contains `eyJ`.
+  if (result.includes('eyJ')) {
+    result = result.replaceAll(JWT_REGEX, REDACTED_TEXT)
+  }
+  // Every match contains `earer` or `asic`.
+  if (result.includes('earer') || result.includes('asic')) {
+    result = result.replaceAll(
+      HTTP_CREDENTIAL_REGEX,
+      (match: string, scheme: string, token: string) =>
+        looksLikeCredential(token) ? `${scheme} ${REDACTED_TEXT}` : match
+    )
+  }
+  result = redactProviderKeys(result)
   // Every match contains `@`.
   if (result.includes('@')) {
     result = result.replaceAll(EMAIL_REGEX, REDACTED_TEXT)
@@ -415,19 +438,6 @@ export const redactString = (
   if (result.length >= PAN_MIN_LEN) {
     result = redactCreditCardCandidates(result)
   }
-  // Every match contains `eyJ`.
-  if (result.includes('eyJ')) {
-    result = result.replaceAll(JWT_REGEX, REDACTED_TEXT)
-  }
-  // Every match contains `earer` or `asic`.
-  if (result.includes('earer') || result.includes('asic')) {
-    result = result.replaceAll(
-      HTTP_CREDENTIAL_REGEX,
-      (match: string, scheme: string, token: string) =>
-        looksLikeCredential(token) ? `${scheme} ${REDACTED_TEXT}` : match
-    )
-  }
-  result = redactProviderKeys(result)
 
   return result
 }

@@ -205,7 +205,9 @@ describe('redactString', () => {
       `xoxb-${'a1B2-'.repeat(6)}`,
       `xoxp-${'a1B2-'.repeat(6)}`,
       `xoxa-${'a1B2-'.repeat(6)}`,
-      `xapp-${'a1B2-'.repeat(6)}`,
+      ['xapp', '1', 'A0B1C2D3E4F', '1234567890123', 'abcdef01'.repeat(8)].join(
+        '-'
+      ),
       `AKIA${'A1B2'.repeat(4)}`,
       `ASIA${'A1B2'.repeat(4)}`
     ]
@@ -232,6 +234,65 @@ describe('redactString', () => {
     }
   })
 
+  test('leaves a name that starts with xapp- alone', () => {
+    for (const text of [
+      'xapp-production',
+      'xapp-staging-api',
+      'xapp-health-check',
+      '/services/xapp-gateway-v2'
+    ]) {
+      expect(redactString(text)).toBe(text)
+    }
+  })
+
+  test('masks a whole key whose digits pass the card check', () => {
+    // Each holds a digit run that passes the Luhn check, alone or with the next.
+    const tokens = [
+      ['xoxb', '214748364700', '1700000000004', 'AbCdEfGhIjKlMnOpQrStUvWx'],
+      ['xoxb', '411111111111', '1111', 'SuperSecretBotToken24Ch'],
+      [
+        'xapp',
+        '1',
+        'A0123456789',
+        '1700000000004',
+        'abcdef0123456789abcdef0123456789'
+      ],
+      ['sk', 'proj', 'aB3xaB3xaB3x', '4111111111111111', 'Zq9w'.repeat(5)]
+    ].map(parts => parts.join('-'))
+    for (const token of tokens) {
+      expect(redactString(token)).toBe('[REDACTED]')
+      expect(redactString(`upstream said: ${token} is invalid`)).toBe(
+        'upstream said: [REDACTED] is invalid'
+      )
+    }
+  })
+
+  test('masks a whole token used as the user part of a URL', () => {
+    const token = `github_pat_${'aB3c'.repeat(5)}x1_${'Zq9w'.repeat(14)}abc`
+    expect(token).toHaveLength(93)
+    expect(redactString(`clone https://${token}@github.com/org/repo.git`)).toBe(
+      'clone https://[REDACTED]@github.com/org/repo.git'
+    )
+  })
+
+  test('masks a whole JWT whose signature starts like a key', () => {
+    const jwt = `eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.${'AKIA'}${'A1B2'.repeat(4)}-${'x9'.repeat(10)}`
+    const key = `ghp_${'a1B2'.repeat(9)}`
+    expect(redactString(jwt)).toBe('[REDACTED]')
+    expect(redactString(`${jwt} ${key}`)).toBe('[REDACTED] [REDACTED]')
+  })
+
+  test('masks a whole Bearer or Basic credential that starts like a key', () => {
+    const key = `sk-ant-${'aB3-x_9Z'.repeat(5)}`
+    expect(redactString(`Authorization: Bearer ${key}`)).toBe(
+      'Authorization: Bearer [REDACTED]'
+    )
+    const basic = `${'AKIA'}${'A1B2'.repeat(4)}+/dXNlcjpwYXNz`
+    expect(redactString(`Authorization: Basic ${basic}`)).toBe(
+      'Authorization: Basic [REDACTED]'
+    )
+  })
+
   test('masks a PEM private key block', () => {
     const body = ['MIIEow', 'IBAAKC', 'AQEAx9'].map(line => line.repeat(10))
     for (const label of [
@@ -248,6 +309,26 @@ describe('redactString', () => {
         'loaded key:\n[REDACTED]\nfrom disk'
       )
     }
+  })
+
+  test('masks a private key block written into a JSON string', () => {
+    const block = [
+      '-----BEGIN PRIVATE KEY-----',
+      'MIIEow'.repeat(10),
+      '-----END PRIVATE KEY-----'
+    ].join('\n')
+    expect(redactString(JSON.stringify({ key: block }))).toBe(
+      '{"key":"[REDACTED]"}'
+    )
+  })
+
+  test('leaves a begin line whose header does not close on that line', () => {
+    const text =
+      'note -----BEGIN something\nnormal log line\nwe mention PRIVATE KEY-----\nrest of log'
+    expect(redactString(text)).toBe(text)
+    expect(redactString(`${text}\n-----BEGIN PRIVATE KEY-----\nabc`)).toBe(
+      `${text}\n[REDACTED]`
+    )
   })
 
   test('masks to the end when a private key block has no end line', () => {
