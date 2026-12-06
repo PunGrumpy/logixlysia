@@ -56,7 +56,7 @@ const hyperdx = createHyperDXTransport({
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
 | `apiKey` | `string` | `HYPERDX_API_KEY` | Ingestion API key |
-| `endpoint` | `string` | `https://in-otel.hyperdx.io` | OTLP HTTP base URL — `/v1/logs` is appended |
+| `endpoint` | `string` | `https://in-otel.hyperdx.io` | OTLP HTTP base URL — `/v1/logs` is appended unless the URL already ends with it |
 | `serviceName` | `string` | `logixlysia` | `service.name` resource attribute; falls back to `resourceAttributes['service.name']`, then `HYPERDX_SERVICE_NAME`, then `OTEL_SERVICE_NAME` |
 | `resourceAttributes` | `Record<string, string>` | — | Extra OTLP resource attributes; `service.name` is used when `serviceName` is unset and wins over the environment variables |
 
@@ -64,7 +64,7 @@ Plus the shared options in the [overview table](/docs/adapters/overview#shared-b
 
 ## Payload
 
-Logs post to `{endpoint}/v1/logs` as OTLP JSON. Levels map to OpenTelemetry severity numbers (`DEBUG` → 5, `INFO` → 9, `WARNING` → 13, `ERROR` → 17), and meta fields flatten into dot-notation attributes:
+Logs post to `{endpoint}/v1/logs` as OTLP JSON; the adapter appends `/v1/logs` unless the URL already ends with it. Levels map to OpenTelemetry severity numbers (`DEBUG` → 5, `INFO` → 9, `WARNING` → 13, `ERROR` → 17), and meta fields flatten into dot-notation attributes:
 
 | Attribute           | Example                       |
 | ------------------- | ----------------------------- |
@@ -78,7 +78,7 @@ A valid `context.trace_id` and `context.span_id` are also written to the record'
 
 ## Self-Hosted Collectors
 
-Pass the OTLP HTTP **base URL only** (port 4318 by default) — the adapter appends `/v1/logs`:
+Pass the collector's OTLP HTTP URL (port 4318 by default); the adapter appends `/v1/logs` unless the URL already ends with it:
 
 ```ts
 createHyperDXTransport({
