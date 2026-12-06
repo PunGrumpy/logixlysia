@@ -93,6 +93,8 @@ Like every other tail rule, `keep` does nothing without head rates. It runs afte
 
 Everything else is literal, and patterns are anchored, so `/v1/users` matches only `/v1/users`.
 
+A pattern that ends in `/**` also matches the path before it, so `/api/**` matches `/api` and everything under it, and does not match `/apix`.
+
 ### Buffer cap
 
 Records are buffered per request, capped so a pathological handler cannot grow memory without bound. Anything past the cap is dropped and cannot be rescued.
