@@ -54,10 +54,10 @@ const formatTextLine = (
   config: Options['config']
 ): string => {
   const message = typeof data.message === 'string' ? data.message : ''
-  const { durationMs } = precomputed
+  const { durationMs, time = new Date() } = precomputed
 
   const pathname = resolvePathname(config?.logQueryParams, precomputed)
-  const head = `${new Date().toISOString()} ${level} ${request.method} ${sanitizeLogText(pathname, 1024)} ${resolveStatus(data.status)} ${durationMs.toFixed(2)}ms`
+  const head = `${time.toISOString()} ${level} ${request.method} ${sanitizeLogText(pathname, 1024)} ${resolveStatus(data.status)} ${durationMs.toFixed(2)}ms`
   return `${head}${message ? ` ${sanitizeLogText(message)}` : ''}${resolveContext(data.context)}\n`
 }
 

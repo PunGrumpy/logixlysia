@@ -709,17 +709,20 @@ export interface PrecomputedLogParts {
   durationMs: number
   pathname: string
   search: string
+  /** When the record was logged; a line builder reads the clock without it. */
+  time?: Date
 }
 
 const getTimestampTokens = (
   tokens: Set<string>,
   translateTime: string | undefined,
-  useColors: boolean
+  useColors: boolean,
+  time: Date | undefined
 ): { timestamp: string; epoch: string } => {
   if (!(tokens.has('{now}') || tokens.has('{epoch}'))) {
     return { epoch: '', timestamp: '' }
   }
-  const now = new Date()
+  const now = time ?? new Date()
   const epoch = tokens.has('{epoch}') ? String(now.getTime()) : ''
   if (!tokens.has('{now}')) {
     return { epoch, timestamp: '' }
@@ -888,7 +891,8 @@ export const formatLogOutput = ({
   const { timestamp, epoch } = getTimestampTokens(
     tokens,
     translateTime,
-    useColors
+    useColors,
+    precomputed.time
   )
   const message = getMessageToken(tokens, data)
   const { coloredPathname, query } = getPathnameTokens(

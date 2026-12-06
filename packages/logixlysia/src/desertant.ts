@@ -1,5 +1,5 @@
 import type { AdapterTransport } from './adapters/shared'
-import type { LogLevel, Transport } from './interfaces'
+import type { LogDetails, LogLevel, Transport } from './interfaces'
 
 const DEFAULT_MAX_DEPTH = 8
 const DEFAULT_MAX_QUEUE = 1000
@@ -124,6 +124,8 @@ interface QueuedRecord {
   level: LogLevel
   message: string
   meta?: Record<string, unknown>
+  /** When the record was logged, fixed when it was queued. */
+  time: Date
 }
 
 interface WalkContext {
@@ -535,9 +537,10 @@ export const withRedaction = (
   const deliver = (
     level: LogLevel,
     message: string,
-    meta?: Record<string, unknown>
+    meta: Record<string, unknown> | undefined,
+    time: Date
   ): void => {
-    const result = transport.log(level, message, meta)
+    const result = transport.log(level, message, meta, { time })
     if (result === undefined || result === null) {
       return
     }
@@ -580,7 +583,7 @@ export const withRedaction = (
 
   const deliverRecord = (record: QueuedRecord): void => {
     try {
-      deliver(record.level, record.message, record.meta)
+      deliver(record.level, record.message, record.meta, record.time)
     } catch (error) {
       report('delivery', error)
     }
@@ -634,21 +637,24 @@ export const withRedaction = (
     deliverRecord({
       level: record.level,
       message: redacted.message,
-      meta: redacted.meta
+      meta: redacted.meta,
+      time: record.time
     })
   }
 
   const log = (
     level: LogLevel,
     message: string,
-    meta?: Record<string, unknown>
+    meta?: Record<string, unknown>,
+    details?: LogDetails
   ): void => {
     if (closed) {
       notifyDropped('closed')
       return
     }
+    const time = details?.time ?? new Date()
     const accepted = queue.push(() =>
-      redactAndDeliver({ level, message, meta })
+      redactAndDeliver({ level, message, meta, time })
     )
 
     if (!accepted) {

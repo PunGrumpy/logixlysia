@@ -96,12 +96,14 @@ describe('tail sampling', () => {
     sampling?.buffer(key, {
       data: { message: 'step 1' },
       durationMs: 2,
-      level: 'INFO'
+      level: 'INFO',
+      loggedAt: 0
     })
     sampling?.buffer(key, {
       data: { message: 'step 2' },
       durationMs: 4,
-      level: 'INFO'
+      level: 'INFO',
+      loggedAt: 0
     })
 
     const records = sampling?.finalize(key, outcome({ status: 500 })) ?? []
@@ -116,7 +118,12 @@ describe('tail sampling', () => {
     const sampling = resolveSampling(config, () => 0.99)
     const key = {}
     sampling?.begin(key)
-    sampling?.buffer(key, { data: {}, durationMs: 1, level: 'INFO' })
+    sampling?.buffer(key, {
+      data: {},
+      durationMs: 1,
+      level: 'INFO',
+      loggedAt: 0
+    })
 
     expect(sampling?.finalize(key, outcome({ durationMs: 1500 }))).toHaveLength(
       1
@@ -127,7 +134,12 @@ describe('tail sampling', () => {
     const sampling = resolveSampling(config, () => 0.99)
     const key = {}
     sampling?.begin(key)
-    sampling?.buffer(key, { data: {}, durationMs: 1, level: 'INFO' })
+    sampling?.buffer(key, {
+      data: {},
+      durationMs: 1,
+      level: 'INFO',
+      loggedAt: 0
+    })
 
     expect(
       sampling?.finalize(key, outcome({ pathname: '/checkout/cart' }))
@@ -142,7 +154,12 @@ describe('tail sampling', () => {
     const rescued = (pathname: string) => {
       const key = {}
       sampling?.begin(key)
-      sampling?.buffer(key, { data: {}, durationMs: 1, level: 'INFO' })
+      sampling?.buffer(key, {
+        data: {},
+        durationMs: 1,
+        level: 'INFO',
+        loggedAt: 0
+      })
       return sampling?.finalize(key, outcome({ pathname })) ?? []
     }
 
@@ -154,7 +171,12 @@ describe('tail sampling', () => {
     const sampling = resolveSampling(config, () => 0.99)
     const key = {}
     sampling?.begin(key)
-    sampling?.buffer(key, { data: {}, durationMs: 1, level: 'INFO' })
+    sampling?.buffer(key, {
+      data: {},
+      durationMs: 1,
+      level: 'INFO',
+      loggedAt: 0
+    })
 
     const failedStream = outcome({
       error: new Error('stream failed'),
@@ -170,7 +192,12 @@ describe('tail sampling', () => {
     )
     const key = {}
     sampling?.begin(key)
-    sampling?.buffer(key, { data: {}, durationMs: 1, level: 'INFO' })
+    sampling?.buffer(key, {
+      data: {},
+      durationMs: 1,
+      level: 'INFO',
+      loggedAt: 0
+    })
 
     const failedStream = outcome({
       error: new Error('stream failed'),
@@ -186,7 +213,12 @@ describe('tail sampling', () => {
     )
     const key = {}
     sampling?.begin(key)
-    sampling?.buffer(key, { data: {}, durationMs: 1, level: 'INFO' })
+    sampling?.buffer(key, {
+      data: {},
+      durationMs: 1,
+      level: 'INFO',
+      loggedAt: 0
+    })
 
     const notFound = outcome({ error: new Error('no order'), status: 404 })
     expect(sampling?.finalize(key, notFound)).toHaveLength(0)
@@ -199,7 +231,12 @@ describe('tail sampling', () => {
     )
     const key = {}
     sampling?.begin(key)
-    sampling?.buffer(key, { data: {}, durationMs: 1, level: 'INFO' })
+    sampling?.buffer(key, {
+      data: {},
+      durationMs: 1,
+      level: 'INFO',
+      loggedAt: 0
+    })
 
     const failedStream = outcome({
       error: new Error('stream failed'),
@@ -212,7 +249,12 @@ describe('tail sampling', () => {
     const sampling = resolveSampling(config, () => 0.99)
     const key = {}
     sampling?.begin(key)
-    sampling?.buffer(key, { data: {}, durationMs: 1, level: 'INFO' })
+    sampling?.buffer(key, {
+      data: {},
+      durationMs: 1,
+      level: 'INFO',
+      loggedAt: 0
+    })
 
     expect(sampling?.finalize(key, outcome())).toHaveLength(0)
   })
@@ -243,7 +285,12 @@ describe('tail sampling', () => {
     const key = {}
     sampling?.begin(key)
     for (let index = 0; index < 5; index += 1) {
-      sampling?.buffer(key, { data: { index }, durationMs: 0, level: 'INFO' })
+      sampling?.buffer(key, {
+        data: { index },
+        durationMs: 0,
+        level: 'INFO',
+        loggedAt: 0
+      })
     }
 
     const records = sampling?.finalize(key, outcome({ status: 500 })) ?? []
@@ -254,7 +301,12 @@ describe('tail sampling', () => {
     const sampling = resolveSampling(config, () => 0.99)
     const key = {}
     sampling?.begin(key)
-    sampling?.buffer(key, { data: {}, durationMs: 1, level: 'INFO' })
+    sampling?.buffer(key, {
+      data: {},
+      durationMs: 1,
+      level: 'INFO',
+      loggedAt: 0
+    })
 
     expect(sampling?.finalize(key, outcome({ status: 500 }))).toHaveLength(1)
     expect(sampling?.finalize(key, outcome({ status: 500 }))).toHaveLength(0)
@@ -289,7 +341,12 @@ describe('tail keep predicate', () => {
     )
     const key = {}
     sampling?.begin(key)
-    sampling?.buffer(key, { data: {}, durationMs: 1, level: 'INFO' })
+    sampling?.buffer(key, {
+      data: {},
+      durationMs: 1,
+      level: 'INFO',
+      loggedAt: 0
+    })
 
     const records =
       sampling?.finalize(key, outcome({ context: { plan: 'enterprise' } })) ??
@@ -329,7 +386,12 @@ describe('tail keep predicate', () => {
     )
     const key = {}
     sampling?.begin(key)
-    sampling?.buffer(key, { data: {}, durationMs: 1, level: 'INFO' })
+    sampling?.buffer(key, {
+      data: {},
+      durationMs: 1,
+      level: 'INFO',
+      loggedAt: 0
+    })
 
     expect(sampling?.finalize(key, outcome())).toHaveLength(0)
     expect(onError).toHaveBeenCalledWith({ error: failure, sink: 'sampling' })
