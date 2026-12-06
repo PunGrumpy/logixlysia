@@ -127,7 +127,12 @@ const redactHttpCredentials = (text: string): string => {
     const token = matchedToken.slice(0, matchedToken.length - inner.length)
     const end = match.index + whole.length - inner.length
     HTTP_CREDENTIAL_REGEX.lastIndex = end
-    if (token.length >= HTTP_TOKEN_MIN_LENGTH && looksLikeCredential(token)) {
+    // The length is the matched token's: one that is short only because a
+    // scheme was cut off its end is still a credential.
+    if (
+      matchedToken.length >= HTTP_TOKEN_MIN_LENGTH &&
+      looksLikeCredential(token)
+    ) {
       result += `${text.slice(copiedTo, match.index)}${scheme} ${REDACTED_TEXT}`
       copiedTo = end
     }

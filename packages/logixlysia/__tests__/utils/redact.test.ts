@@ -346,7 +346,13 @@ describe('redactString', () => {
       [
         'Bearer abcdefgh-Bearer abcDEF123456789xyz',
         'Bearer [REDACTED]Bearer [REDACTED]'
-      ]
+      ],
+      // The first token is short only once the second scheme is cut off it.
+      [
+        'Bearer abc123/Basic dXNlcjpwYXNzd29yZA==',
+        'Bearer [REDACTED]Basic [REDACTED]'
+      ],
+      ['Bearer abc1-Basic and more', 'Bearer [REDACTED]Basic and more']
     ]
     for (const [input, expected] of cases) {
       expect(redactString(input)).toBe(expected)
