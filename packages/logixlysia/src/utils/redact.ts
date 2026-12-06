@@ -477,10 +477,17 @@ export const redactString = (
   patterns?: readonly RegExp[]
 ): string => {
   const textMayHoldSecret = mayHoldSecret(text)
+  // Short text holds a key only where `mayHoldKey` says so, and a private key
+  // block only with its begin marker, which has a space, so most log messages
+  // skip this step.
+  const textMayHoldKeys =
+    text.length > MAY_HOLD_SECRET_MAX_LENGTH ||
+    mayHoldKey(text) ||
+    (textMayHoldSecret && text.includes(PEM_BEGIN))
   // Private key blocks and provider keys go first, before the caller's
   // patterns and the rules below: any of those can match a piece of a key (a
   // digit group, an email's local part) and leave the rest of it in the log.
-  let result = textMayHoldSecret || mayHoldKey(text) ? redactKeys(text) : text
+  let result = textMayHoldKeys ? redactKeys(text) : text
 
   if (patterns !== undefined) {
     for (const pattern of patterns) {
