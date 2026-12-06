@@ -26,7 +26,7 @@ The fields land in the line's `context.ai`.
 | Field | Meaning |
 | --- | --- |
 | `calls` | Model calls in this request |
-| `errors` | Calls that failed: rejected, stream failed or ended without a finish, or finish reason `error` |
+| `errors` | Calls that failed: rejected, stream failed, or finish reason `error` or `interrupted` (a stream that ended without a completion signal) |
 | `model`, `provider` | The last call's model and provider |
 | `finishReason` | The last call's finish reason, such as `stop` |
 | `inputTokens`, `outputTokens`, `reasoningTokens` | Tokens the provider reported |
