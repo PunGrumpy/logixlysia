@@ -3,7 +3,7 @@ title: Neural PII redaction
 description: Mask names, addresses and IDs with an on-device model before logs leave the process
 ---
 
-`autoRedact` is a synchronous pattern pass: it masks emails, IP addresses, Luhn-valid card numbers, JWTs, URL passwords, `Bearer` and `Basic` credentials, API keys with a well-known prefix, PEM private key blocks, and any value under a sensitive key name ([`autoRedact`](/docs/configuration#autoredact) names the key vendors). What it cannot see is free-text PII — a person's name, a street address, a phone number, a national ID — because those have no fixed shape.
+`autoRedact` is a synchronous pattern pass: it masks emails, IP addresses, Luhn-valid card numbers, JWTs, URL passwords, `Bearer` and `Basic` credentials, API keys with a well-known prefix, PEM private key blocks, and any value under a sensitive key name ([`autoRedact`](/docs/configuration#autoredact) has the full list, with the rule for `Bearer` and `Basic` values and the key vendors). What it cannot see is free-text PII — a person's name, a street address, a phone number, a national ID — because those have no fixed shape.
 
 A token-classification model does see them. The `logixlysia/desertant` subpath wires one in at the transport boundary, so console output keeps its current speed and only records leaving the process pay for inference.
 
