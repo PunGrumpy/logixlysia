@@ -129,7 +129,7 @@ evlog **drains** map to Logixlysia **adapters**, which are transports:
 | `evlog/hyperdx` | `createHyperDXTransport()` from `logixlysia/hyperdx` |
 | `evlog/loki` | `createLokiTransport()` from `logixlysia/loki` |
 | `evlog/otlp` | `createOtlpTransport()` from `logixlysia/otlp` |
-| `evlog/posthog` | `createPostHogTransport()` from `logixlysia/posthog` |
+| `evlog/posthog` | `createPostHogLogsTransport()` from `logixlysia/posthog`, which sends to PostHog Logs as the drain does by default. For the drain's `mode: 'events'`, use `createPostHogTransport()` |
 | `evlog/sentry` | `createSentryTransport()` from `logixlysia/sentry` |
 
 ```ts
