@@ -36,7 +36,7 @@ Critical assets across the maintainer's projects, in the maintainer's words: sec
 
 - `autoRedact` masks sensitive keys.
 - Disclosure through private advisories (`SECURITY.md`).
-- `redactPatterns` adds value patterns that `autoRedact` masks in every string a record carries, on top of the built-in patterns for emails, IP addresses, Luhn-valid card numbers and JWTs.
+- `redactPatterns` adds value patterns that `autoRedact` masks in every string a record carries, on top of the built-in patterns for emails, IP addresses, Luhn-valid card numbers, JWTs, API keys with a well-known prefix (GitHub, npm, Anthropic, OpenAI project keys, Stripe live keys, Slack, AWS access key ids) and PEM private key blocks.
 - A failed validation's payload (`found`/`errors`) is logged only with `logErrorPayload: true`.
 - The query string is stripped from the URL sent to transports and written to the log file unless `logQueryParams` is on.
 - Adapter endpoints must use `http:` or `https:`, and adapter requests do not follow redirects (`redirect: 'error'`).

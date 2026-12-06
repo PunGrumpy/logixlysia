@@ -88,7 +88,7 @@ Automatically redacts sensitive data from log messages, context objects, errors,
 
    Keys ending in `api-key`, `access-key`, `private-key`, or `signing-key` under any prefix are always masked. For example, `x-goog-api-key`, `stripeApiKey`, and `accessKey` match. Keys containing an `authorization` or `jwt` part are also always masked. A bare `key` part is not sensitive, so `cache-key` and `idempotency-key` keep their values.
 
-2. **By value pattern** — emails, IP addresses, Luhn-valid payment card numbers, JWTs, the password part of a URL, and `Bearer`/`Basic` credentials are redacted wherever they appear in strings, even in fields not covered by the key denylist.
+2. **By value pattern** — emails, IP addresses, Luhn-valid payment card numbers, JWTs, the password part of a URL, `Bearer`/`Basic` credentials, API keys with a well-known prefix (GitHub, npm, Anthropic, OpenAI project keys, Stripe live keys, Slack, AWS access key ids) and PEM private key blocks are redacted wherever they appear in strings, even in fields not covered by the key denylist.
 3. **Through `toJSON`** — a value with a `toJSON` method (Bun's `CookieMap`, your own classes) is redacted as what it serializes to. Errors keep their class.
 
 Redaction also applies inside `Headers`, `URL`, `URLSearchParams`, `Map`, and `Set` values, not only plain objects and arrays.
