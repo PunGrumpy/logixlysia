@@ -433,6 +433,26 @@ const readRejected = async (
     : { count }
 }
 
+const stringCode = (value: unknown): string | undefined => {
+  if (typeof value !== 'object' || value === null || !('code' in value)) {
+    return
+  }
+  return typeof value.code === 'string' ? value.code : undefined
+}
+
+const networkError = (name: string, url: string, error: Error): Error => {
+  const prefix = error.name === 'Error' ? '' : `${error.name}: `
+  const reported: Error & { code?: string } = transportError(
+    name,
+    `request failed: ${prefix}${error.message.replaceAll(url, '<endpoint>')}`
+  )
+  const code = stringCode(error) ?? stringCode(error.cause)
+  if (code !== undefined) {
+    reported.code = code
+  }
+  return reported
+}
+
 const attemptPost = async (
   input: PostWithRetryInput,
   attempt: number
@@ -462,7 +482,7 @@ const attemptPost = async (
   } catch (fetchError) {
     return retryOrRethrow(
       fetchError instanceof Error
-        ? fetchError
+        ? networkError(input.name, input.url, fetchError)
         : new Error(`[logixlysia] ${input.name} transport: request failed`, {
             cause: fetchError
           }),

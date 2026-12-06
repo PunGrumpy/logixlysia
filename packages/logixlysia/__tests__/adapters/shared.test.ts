@@ -543,6 +543,70 @@ describe('postWithRetry', () => {
     }
   })
 
+  test('a network error does not carry the request URL', async () => {
+    const url = 'http://127.0.0.1:1/intake?api_key=not-a-real-key'
+    const direct = (await fetch(url, { method: 'POST' }).catch(
+      (reason: unknown) => reason
+    )) as { code?: unknown }
+    const error = (await postWithRetry({
+      body: '{}',
+      headers: {},
+      name: 'Test',
+      retries: 0,
+      timeout: 1000,
+      url
+    }).catch((reason: unknown) => reason)) as Error & { code?: unknown }
+
+    expect(Bun.inspect(error)).not.toContain('not-a-real-key')
+    expect(JSON.stringify(error)).not.toContain('not-a-real-key')
+    expect(error.message).toStartWith(
+      '[logixlysia] Test transport: request failed'
+    )
+    expect(typeof direct.code).toBe('string')
+    expect(direct.code).not.toBe('')
+    expect(error.code).toBe(direct.code)
+    expect(error.cause).toBeUndefined()
+  })
+
+  test('a network error whose message names the URL is reported without it', async () => {
+    const url = 'https://example.com/ingest?token=not-a-real-key'
+    const stub = stubFetch([{ reject: new Error(`connect failed for ${url}`) }])
+    try {
+      const error = (await postWithRetry({
+        body: '{}',
+        headers: {},
+        name: 'Test',
+        retries: 0,
+        timeout: 1000,
+        url
+      }).catch((reason: unknown) => reason)) as Error
+      expect(error.message).not.toContain('not-a-real-key')
+      expect(error.message).toContain('connect failed')
+    } finally {
+      stub.restore()
+    }
+  })
+
+  test('a timeout is still named in the message', async () => {
+    const stub = stubFetch([
+      { reject: new DOMException('The operation timed out.', 'TimeoutError') }
+    ])
+    try {
+      await expect(
+        postWithRetry({
+          body: '{}',
+          headers: {},
+          name: 'Test',
+          retries: 0,
+          timeout: 1000,
+          url: 'https://example.com/ingest'
+        })
+      ).rejects.toThrow('TimeoutError')
+    } finally {
+      stub.restore()
+    }
+  })
+
   test('throws the last error once retries are exhausted', async () => {
     const stub = stubFetch([{ status: 503 }])
     try {
