@@ -57,6 +57,32 @@ describe('option types checked when the plugin is created', () => {
     )
   })
 
+  test.each([
+    ['yes', 'string'],
+    [5, 'number'],
+    [null, 'null']
+  ])('rejects timestamp %p', (value, type) => {
+    expect(() => logixlysia({ config: { timestamp: value as never } })).toThrow(
+      `logixlysia: invalid formatting config — timestamp must be an object, got ${type}`
+    )
+  })
+
+  test('rejects a timestamp.translateTime that is not a string', () => {
+    expect(() =>
+      logixlysia({ config: { timestamp: { translateTime: true as never } } })
+    ).toThrow(
+      'logixlysia: invalid formatting config — timestamp.translateTime must be a string, got boolean'
+    )
+  })
+
+  test('accepts a timestamp pattern and no timestamp at all', () => {
+    expect(() =>
+      logixlysia({ config: { timestamp: { translateTime: 'HH:MM:ss' } } })
+    ).not.toThrow()
+    expect(() => logixlysia({ config: { timestamp: {} } })).not.toThrow()
+    expect(() => logixlysia({ config: {} })).not.toThrow()
+  })
+
   test('accepts valid values', () => {
     expect(() =>
       logixlysia({

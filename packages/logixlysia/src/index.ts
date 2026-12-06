@@ -1141,6 +1141,7 @@ export type {
   EnricherResponseInput,
   FormattingConfig,
   HeadSamplingConfig,
+  LogDetails,
   LogFields,
   LogFilter,
   Logger,

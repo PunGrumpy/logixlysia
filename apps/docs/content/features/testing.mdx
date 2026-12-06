@@ -62,7 +62,7 @@ Every record is one `MemoryRecord`, so a test does not depend on the argument or
 | `context` | `Record<string, unknown>` | The request context merged with the call's own context. |
 | `error` | `MemoryRecordError \| undefined` | The serialized error, with `code`, `why`, `fix`, `link` and `internal` of an `HttpError`. |
 | `meta` | `Record<string, unknown>` | Everything the transport received, for fields not named above. |
-| `timestamp` | `Date` | When the transport received the record. |
+| `timestamp` | `Date` | When the record was logged. A line replayed by [tail sampling](/docs/features/sampling) keeps the time it was logged, not the time of replay. |
 
 A record is plain data copied when it was logged. Changing the request context or the object you passed to `log.info` afterwards does not change a stored record. Records carry the redaction that [`autoRedact`](/docs/configuration#autoredact) applied, so a secret masked in the console is masked here too.
 

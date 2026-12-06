@@ -39,6 +39,8 @@ The first route logs a `WARNING` with status `404` and an empty message, because
 
 If a handler returns a `Response`, Logixlysia logs the `Response` status. When that status is `200`, `set.status` applies instead.
 
+A handler that throws a `Response`, such as `throw new Response('Forbidden', { status: 403 })`, is logged like one it returns. The line takes the `Response` status and its level, with an empty message and no error payload. Logixlysia never reads the body.
+
 The final status also covers a status set with `set.status` before a throw, a status chosen by a later `onError` hook, and a `mapResponse` rewrite. A few exits follow different rules:
 
 - A thrown error that reached the client as a 2xx or 3xx is still an `ERROR` line. This happens when an `onError` hook turns a failure into a redirect, or when a streamed body fails after the headers went out. A thrown 2xx or 3xx `status()` result is the exception. It logs at `INFO` as an access line, without its message.

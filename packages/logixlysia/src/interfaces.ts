@@ -2,6 +2,7 @@ export { HttpError } from './errors'
 export type {
   FormattingConfig,
   HeadSamplingConfig,
+  LogDetails,
   LogFilter,
   LogixlysiaConfig,
   LogPreset,

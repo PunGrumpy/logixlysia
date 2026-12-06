@@ -1,5 +1,5 @@
 import { snapshotMeta } from './adapters/shared'
-import type { LogLevel, Transport } from './interfaces'
+import type { LogDetails, LogLevel, Transport } from './interfaces'
 
 const DEFAULT_MAX_RECORDS = 1000
 const DEFAULT_WAIT_TIMEOUT_MS = 1000
@@ -45,7 +45,7 @@ export interface MemoryRecord {
   requestId: string | undefined
   /** Absent on a line a handler logs before the response exists. */
   status: number | undefined
-  /** When the transport received the record. */
+  /** When the record was logged, or when the transport received it if the caller did not say. */
   timestamp: Date
 }
 
@@ -118,7 +118,8 @@ const toRecordError = (error: unknown): MemoryRecordError | undefined => {
 const toMemoryRecord = (
   level: LogLevel,
   message: string,
-  rawMeta: Record<string, unknown> | undefined
+  rawMeta: Record<string, unknown> | undefined,
+  details: LogDetails | undefined
 ): MemoryRecord => {
   const meta = snapshotMeta(rawMeta ?? {})
   const { context, durationMs, error, request, status } = meta
@@ -138,7 +139,7 @@ const toMemoryRecord = (
     path: typeof url === 'string' ? pathnameOf(url) : undefined,
     requestId: typeof requestId === 'string' ? requestId : undefined,
     status: typeof status === 'number' ? status : undefined,
-    timestamp: new Date()
+    timestamp: details?.time ?? new Date()
   }
 }
 
@@ -265,8 +266,8 @@ export const createMemoryTransport = (
     filter: predicate => kept.filter(predicate),
     find: predicate => kept.find(predicate),
     last: () => kept.at(-1),
-    log: (level, message, meta) => {
-      const record = toMemoryRecord(level, message, meta)
+    log: (level, message, meta, details) => {
+      const record = toMemoryRecord(level, message, meta, details)
       kept.push(record)
       if (kept.length > maxRecords) {
         kept = kept.slice(kept.length - maxRecords)

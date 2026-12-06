@@ -122,6 +122,7 @@ export const logsUrl = (baseUrl: string): string => {
 }
 
 export interface OtlpCoreInput {
+  attributes?: (entry: LogEntry) => Record<string, FlatValue>
   headers: Record<string, string>
   name: string
   options: BatchTransportOptions
@@ -148,6 +149,11 @@ export const createOtlpCore = (input: OtlpCoreInput): AdapterTransport => {
     'service.name': input.serviceName
   })
 
+  const recordAttributes = (entry: LogEntry): Record<string, FlatValue> => {
+    const flat = flattenMeta(entry.meta)
+    return input.attributes ? { ...flat, ...input.attributes(entry) } : flat
+  }
+
   const body = (entries: LogEntry[]): string =>
     JSON.stringify({
       resourceLogs: [
@@ -156,7 +162,7 @@ export const createOtlpCore = (input: OtlpCoreInput): AdapterTransport => {
           scopeLogs: [
             {
               logRecords: entries.map(entry => ({
-                attributes: toOtlpAttributes(flattenMeta(entry.meta)),
+                attributes: toOtlpAttributes(recordAttributes(entry)),
                 body: { stringValue: defaultBody(entry) },
                 ...traceFields(entry.meta),
                 severityNumber: OTEL_SEVERITY[entry.level],

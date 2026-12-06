@@ -131,7 +131,7 @@ export interface LogEntry {
   message: string
   /** A plain JSON copy of what was logged, taken when `log` was called. */
   meta: Record<string, unknown>
-  /** When the transport received the record. */
+  /** When the record was logged, or when the transport received it if the caller did not say. */
   timestamp: Date
 }
 
@@ -1152,12 +1152,12 @@ export const createAdapterTransport = (
   return {
     close: queue.close,
     flush: queue.flush,
-    log: (level, message, meta) =>
+    log: (level, message, meta, details) =>
       queue.push({
         level,
         message,
         meta: snapshotMeta(meta ?? {}),
-        timestamp: new Date()
+        timestamp: details?.time ?? new Date()
       }),
     minLevel
   }
