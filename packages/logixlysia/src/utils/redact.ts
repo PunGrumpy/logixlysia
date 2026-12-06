@@ -35,6 +35,26 @@ const URL_SCHEME_MARK_REGEX = /[\d+.-]/u
 const HTTP_CREDENTIAL_REGEX =
   /\b(?<scheme>[Bb]earer|[Bb]asic)\s+(?<token>[\w\-.~+/]{8,}=*)/gu
 const CREDENTIAL_MARK_REGEX = /[\d\-.~+/]/u
+/**
+ * Provider keys with a documented prefix, each with what every match contains.
+ * A key starts only after a character outside the key alphabet, for the
+ * reason given on `JWT_REGEX`.
+ */
+const PROVIDER_KEY_RULES: readonly (readonly [readonly string[], RegExp])[] = [
+  [
+    ['gh', 'github_pat_'],
+    /(?<![\w-])(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_\w{22,})/gu
+  ],
+  [['npm_'], /(?<![\w-])npm_[A-Za-z0-9]{36,}/gu],
+  [['sk-'], /(?<![\w-])sk-(?:ant|proj)-[\w-]{20,}/gu],
+  [['k_live_'], /(?<![\w-])[rs]k_live_[A-Za-z0-9]{16,}/gu],
+  [['xox', 'xapp-'], /(?<![\w-])(?:xox[abp]|xapp)-[A-Za-z0-9-]{10,}/gu],
+  [['IA'], /(?<![\w-])A[KS]IA[A-Z0-9]{16}\b/gu]
+]
+const PEM_BEGIN = '-----BEGIN '
+const PEM_END = '-----END '
+const PEM_DASHES = '-----'
+const PEM_PRIVATE_KEY_HEADER_END = 'PRIVATE KEY-----'
 /** No `i` flag, under which `[A-Z]` would match every lowercase letter too. */
 const INNER_CAPITAL_REGEX = /\w[A-Z]/u
 const looksLikeCredential = (token: string): boolean =>
@@ -292,13 +312,60 @@ const endsWithUrlScheme = (text: string, end: number): boolean => {
 
 /**
  * Text with none of these cannot hold what a rule below matches: each needs a
- * `:`, `@`, `.` or whitespace, or, for a card, a digit run (see
+ * `:`, `@`, `.` or whitespace (a private key header has a space), or, at a
+ * word start, a provider key prefix or, for a card, a digit run (see
  * `DIGIT_RUN_REGEX`) with 13 digits. Request ids, methods and path segments
- * rarely have any.
+ * rarely have any. The lookahead rejects most positions with one test;
+ * listed as bare alternatives, the prefixes make this test about twice as slow.
  */
-const MAY_HOLD_SECRET_REGEX = /[:@.\s]|\b(?:\d[ -]*){13}/u
+const MAY_HOLD_SECRET_REGEX =
+  /[:@.\s]|\b(?:(?:\d[ -]*){13}|(?=[ghnrsxA])(?:g(?:h[pousr]|ithub_pat)_|npm_|[rs]k_live_|sk-(?:ant|proj)-|x(?:ox[abp]|app)-|A[KS]IA))/u
 /** The test is linear but not free, so only short text takes it. */
 const MAY_HOLD_SECRET_MAX_LENGTH = 256
+
+/**
+ * A loop over `indexOf`, not a lazy pattern between the two markers: such a
+ * pattern rescans to the end of the text from every begin line that has no
+ * end line, which is quadratic.
+ */
+const redactPrivateKeyBlocks = (text: string): string => {
+  let result = ''
+  let copiedTo = 0
+  let begin = text.indexOf(PEM_BEGIN)
+  while (begin !== -1) {
+    const headerClose = text.indexOf(PEM_DASHES, begin + PEM_BEGIN.length)
+    if (headerClose === -1) {
+      break
+    }
+    const headerEnd = headerClose + PEM_DASHES.length
+    if (!text.slice(begin, headerEnd).endsWith(PEM_PRIVATE_KEY_HEADER_END)) {
+      begin = text.indexOf(PEM_BEGIN, headerClose)
+      continue
+    }
+    const end = text.indexOf(PEM_END, headerEnd)
+    const endClose =
+      end === -1 ? -1 : text.indexOf(PEM_DASHES, end + PEM_END.length)
+    const blockEnd =
+      endClose === -1 ? text.length : endClose + PEM_DASHES.length
+    result += `${text.slice(copiedTo, begin)}${REDACTED_TEXT}`
+    copiedTo = blockEnd
+    begin = text.indexOf(PEM_BEGIN, blockEnd)
+  }
+  return copiedTo === 0 ? text : `${result}${text.slice(copiedTo)}`
+}
+
+const holdsAny = (text: string, marks: readonly string[]): boolean =>
+  marks.some(mark => text.includes(mark))
+
+const redactProviderKeys = (text: string): string => {
+  let result = text
+  for (const [marks, pattern] of PROVIDER_KEY_RULES) {
+    if (holdsAny(result, marks)) {
+      result = result.replaceAll(pattern, REDACTED_TEXT)
+    }
+  }
+  return result
+}
 
 export const redactString = (
   text: string,
@@ -320,6 +387,10 @@ export const redactString = (
   }
 
   // A pattern is skipped only when the text lacks what every match contains.
+  // Every block contains `-----BEGIN `.
+  if (result.includes(PEM_BEGIN)) {
+    result = redactPrivateKeyBlocks(result)
+  }
   // Every match contains `://`.
   if (result.includes('://')) {
     result = result.replaceAll(
@@ -356,6 +427,7 @@ export const redactString = (
         looksLikeCredential(token) ? `${scheme} ${REDACTED_TEXT}` : match
     )
   }
+  result = redactProviderKeys(result)
 
   return result
 }

@@ -187,6 +187,96 @@ describe('redactString', () => {
     expect(performance.now() - start).toBeLessThan(500)
     expect(result).toBe(`${word} postgres://app:[REDACTED]@db/main`)
   })
+
+  test('masks a token with a known prefix', () => {
+    const alnum36 = 'a1B2'.repeat(9)
+    const tokens = [
+      `ghp_${alnum36}`,
+      `gho_${alnum36}`,
+      `ghu_${alnum36}`,
+      `ghs_${alnum36}`,
+      `ghr_${alnum36}`,
+      `github_pat_${'aB3_c'.repeat(6)}`,
+      `npm_${alnum36}`,
+      `sk-ant-${'aB3-x_9Z'.repeat(5)}`,
+      `sk-proj-${'aB3-x_9Z'.repeat(5)}`,
+      `sk_live_${'a1B2'.repeat(6)}`,
+      `rk_live_${'a1B2'.repeat(6)}`,
+      `xoxb-${'a1B2-'.repeat(6)}`,
+      `xoxp-${'a1B2-'.repeat(6)}`,
+      `xoxa-${'a1B2-'.repeat(6)}`,
+      `xapp-${'a1B2-'.repeat(6)}`,
+      `AKIA${'A1B2'.repeat(4)}`,
+      `ASIA${'A1B2'.repeat(4)}`
+    ]
+    for (const token of tokens) {
+      expect(redactString(`upstream said: ${token} is invalid`)).toBe(
+        'upstream said: [REDACTED] is invalid'
+      )
+      expect(redactString(token)).toBe('[REDACTED]')
+    }
+  })
+
+  test('leaves look-alikes alone', () => {
+    const lookAlikes = [
+      'ghp_short',
+      'npm_install',
+      'sk_live_',
+      'task-ant-hill-is-a-word-with-many-letters-in-it',
+      'AKIAsomething',
+      '550e8400-e29b-41d4-a716-446655440000',
+      'MAKIA1234567890ABCDEF'
+    ]
+    for (const text of lookAlikes) {
+      expect(redactString(text)).toBe(text)
+    }
+  })
+
+  test('masks a PEM private key block', () => {
+    const body = ['MIIEow', 'IBAAKC', 'AQEAx9'].map(line => line.repeat(10))
+    for (const label of [
+      'RSA PRIVATE KEY',
+      'PRIVATE KEY',
+      'OPENSSH PRIVATE KEY'
+    ]) {
+      const block = [
+        `-----BEGIN ${label}-----`,
+        ...body,
+        `-----END ${label}-----`
+      ].join('\n')
+      expect(redactString(`loaded key:\n${block}\nfrom disk`)).toBe(
+        'loaded key:\n[REDACTED]\nfrom disk'
+      )
+    }
+  })
+
+  test('masks to the end when a private key block has no end line', () => {
+    expect(redactString('key: -----BEGIN PRIVATE KEY-----\nabc')).toBe(
+      'key: [REDACTED]'
+    )
+  })
+
+  test('leaves a public key and a certificate alone', () => {
+    for (const label of ['PUBLIC KEY', 'CERTIFICATE']) {
+      const block = [
+        `-----BEGIN ${label}-----`,
+        'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA',
+        `-----END ${label}-----`
+      ].join('\n')
+      expect(redactString(block)).toBe(block)
+    }
+  })
+
+  test('stays fast on adversarial input', () => {
+    for (const input of [
+      'ghp_'.repeat(50_000),
+      '-----BEGIN PRIVATE KEY-----'.repeat(20_000)
+    ]) {
+      const start = performance.now()
+      redactString(input)
+      expect(performance.now() - start).toBeLessThan(500)
+    }
+  })
 })
 
 const createHeaders = (): Headers =>
