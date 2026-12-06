@@ -326,7 +326,7 @@ describe('redactString', () => {
         'impersonating Bearer [REDACTED]'
       ],
       ['bearer token-value-123:fe80::1', 'bearer [REDACTED]'],
-      [`${jwt}-8.8.8.8`, '[REDACTED]']
+      [`${jwt}-8.8.8.8`, '[REDACTED][REDACTED]']
     ]
     for (const [input, expected] of cases) {
       expect(redactString(input)).toBe(expected)
@@ -351,6 +351,16 @@ describe('redactString', () => {
     for (const [input, expected] of cases) {
       expect(redactString(input)).toBe(expected)
     }
+  })
+
+  test('a JWT does not run on through a value masked after it', () => {
+    const jwt = FAKE_JWT
+    expect(
+      redactString(`${jwt}-1-::ffff:c000:280-1-Bearer 0123456789abcdef`)
+    ).toBe('[REDACTED][REDACTED]-1-Bearer [REDACTED]')
+    expect(redactString(`${jwt}[REDACTED]${jwt}`)).toBe(
+      '[REDACTED][REDACTED][REDACTED]'
+    )
   })
 
   test('masks a Bearer credential whose key is followed by more token', () => {

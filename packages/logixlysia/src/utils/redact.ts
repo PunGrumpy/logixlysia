@@ -32,11 +32,12 @@ const DIGIT_GROUP_REGEX = /\d+/gu
  * Starts only where a token can start: after a character outside the token
  * alphabet. Otherwise every `eyJ` inside a long run is a start position whose
  * scan runs to the end of the run, which is quadratic in the run's length.
- * The signature may hold a marker: a provider key at its start, or an address
- * or card in it, is masked before this runs, and the rest is still a secret.
+ * The signature may start with a marker: a provider key there is masked
+ * before this runs, and the rest is still a secret. A marker further in is
+ * another value that ran into the token, and the token ends before it.
  */
 const JWT_REGEX = new RegExp(
-  String.raw`(?<![\w-])eyJ[\w-]+\.eyJ[\w-]+\.(?:${REDACTED_SOURCE}|[\w-])+`,
+  String.raw`(?<![\w-])eyJ[\w-]+\.eyJ[\w-]+\.(?:${REDACTED_SOURCE}[\w-]*|[\w-]+)`,
   'gu'
 )
 /**
