@@ -1051,6 +1051,11 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
         logger.handleHttpError(request, error, { beforeTime: record.startedAt })
         exitRequestScope()
       } else {
+        // An instance whose wrap saw the request finishes it before the close
+        // below runs, and must find the line taken.
+        if (!lineOwners.has(request)) {
+          lineOwners.set(request, instance)
+        }
         // Compiled Elysia 1.x skips a scoped afterResponse after an error, so
         // the close onAfterResponse would do is also scheduled here.
         closeUnwrappedLater(request, record, set)

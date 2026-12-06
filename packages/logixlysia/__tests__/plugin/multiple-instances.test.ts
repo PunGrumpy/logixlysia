@@ -1,6 +1,6 @@
 import { describe, expect, mock, test } from 'bun:test'
 import { Elysia } from 'elysia'
-import { logixlysia, useLogger } from '../../src'
+import { HttpError, logixlysia, useLogger } from '../../src'
 import type { Options } from '../../src/interfaces'
 import { isElysia2 } from '../_helpers/elysia'
 import { sleep } from '../_helpers/sleep'
@@ -8,6 +8,7 @@ import { sleep } from '../_helpers/sleep'
 interface CapturedMeta {
   context?: Record<string, unknown>
   durationMs: number
+  error?: { message?: string }
   request?: { url: string }
   status?: number
 }
@@ -337,5 +338,140 @@ describe('logixlysia plugin - several instances, request scope', () => {
     expect(response.status).toBe(503)
     expect(metas(inner.transport).map(meta => meta.status)).toEqual([200])
     expect(metas(outer.transport).map(meta => meta.status)).toEqual([503])
+  })
+})
+
+const buildSiblingApp = (
+  users: Options,
+  orders: Options,
+  aot: boolean,
+  usersRoute: () => unknown = () => 'u'
+) => {
+  const usersModule = new Elysia({ prefix: '/users' })
+    .use(logixlysia(users))
+    .get('/:id', usersRoute)
+  const ordersModule = new Elysia({ prefix: '/orders' })
+    .use(logixlysia(orders))
+    .get('/boom', () => {
+      throw new Error('db down')
+    })
+    .get('/missing', () => {
+      throw new HttpError(404, 'order not found')
+    })
+    .get('/later', async () => {
+      await sleep(3)
+      throw new Error('later')
+    })
+  return new Elysia({ aot }).use(usersModule).use(ordersModule)
+}
+
+const records = (
+  transport: ReturnType<typeof createCaptureTransport>['transport']
+) =>
+  transport.mock.calls.map(([level, , meta]) => ({
+    error: (meta as CapturedMeta).error?.message,
+    level,
+    status: (meta as CapturedMeta).status
+  }))
+
+describe('logixlysia plugin - several instances, errors', () => {
+  test.each(
+    [true, false].flatMap(aot => [
+      {
+        aot,
+        level: 'ERROR',
+        message: 'db down',
+        path: '/orders/boom',
+        status: 500
+      },
+      {
+        aot,
+        level: 'WARNING',
+        message: 'order not found',
+        path: '/orders/missing',
+        status: 404
+      },
+      {
+        aot,
+        level: 'ERROR',
+        message: 'later',
+        path: '/orders/later',
+        status: 500
+      }
+    ])
+  )(
+    "an error thrown in a later module's route is logged once ($path, aot $aot)",
+    async ({ aot, level, message, path, status }) => {
+      const shared = createCaptureTransport()
+      const app = buildSiblingApp(shared.options, shared.options, aot)
+
+      const response = await app.handle(new Request(`http://localhost${path}`))
+      await sleep(30)
+
+      expect(response.status).toBe(status)
+      expect(records(shared.transport)).toEqual([
+        { error: message, level, status }
+      ])
+    }
+  )
+
+  test("the first module's transport gets nothing for a later module's error", async () => {
+    const users = createCaptureTransport()
+    const orders = createCaptureTransport()
+    const app = buildSiblingApp(users.options, orders.options, true)
+
+    await app.handle(new Request('http://localhost/orders/boom'))
+    await sleep(30)
+
+    expect(users.transport).not.toHaveBeenCalled()
+    expect(records(orders.transport)).toEqual([
+      { error: 'db down', level: 'ERROR', status: 500 }
+    ])
+  })
+
+  test("a later module that excludes its route leaves the first module's line unwritten and its record finalized", async () => {
+    const users = createCaptureTransport({
+      sampling: { head: { INFO: 0 }, tail: { status: 500 } },
+      useAsyncLocalStorage: true
+    })
+    const orders = createCaptureTransport({
+      logFilter: { exclude: ['/orders/**'] }
+    })
+    const app = new Elysia()
+      .use(new Elysia({ prefix: '/users' }).use(logixlysia(users.options)))
+      .use(
+        new Elysia({ prefix: '/orders' })
+          .use(logixlysia(orders.options))
+          .get('/boom', () => {
+            useLogger().info('before failing')
+            throw new Error('db down')
+          })
+      )
+
+    const response = await app.handle(
+      new Request('http://localhost/orders/boom')
+    )
+    await sleep(30)
+
+    expect(response.status).toBe(500)
+    expect(orders.transport).not.toHaveBeenCalled()
+    expect(users.transport.mock.calls.map(call => call[1])).toEqual([
+      'before failing'
+    ])
+  })
+
+  test("an error in the first module's route is still logged once", async () => {
+    const shared = createCaptureTransport()
+    const app = buildSiblingApp(shared.options, shared.options, true, () => {
+      throw new Error('user lookup failed')
+    })
+
+    const response = await app.handle(new Request('http://localhost/users/1'))
+    await sleep(30)
+
+    expect(response.status).toBe(500)
+    expect(records(shared.transport)).toEqual([
+      { error: 'user lookup failed', level: 'ERROR', status: 500 }
+    ])
   })
 })
