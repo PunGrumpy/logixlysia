@@ -228,6 +228,7 @@ const elasticsearch = createHttpTransport({
 Set `minLevel` on any transport to send it only records at that level or louder. The levels, quietest first, are `DEBUG`, `INFO`, `WARNING` and `ERROR`.
 
 ```typescript
+import { logixlysia } from 'logixlysia'
 import { createAxiomTransport } from 'logixlysia/axiom'
 import { createSentryTransport } from 'logixlysia/sentry'
 
@@ -285,6 +286,7 @@ Sampling is off unless at least one head rate is below `100`.
 `config.enrichers` runs contributors on every request and merges their return value into the request context, reaching the console tree, file logs, and every transport. Each entry is an `Enricher` (with `request` and/or `response` phases) or a bare function treated as the request phase.
 
 ```typescript
+import { logixlysia } from 'logixlysia'
 import {
   deploymentEnricher,
   geoEnricher,
@@ -350,6 +352,9 @@ A bare `new HttpError(404, 'Not found')` still responds with the plain message.
 Supply a field type parameter to `logixlysia` and `useLogger` so `mergeContext` and `log.info(message, fields)` calls are checked against your app's context shape.
 
 ```typescript
+import { Elysia } from 'elysia'
+import { logixlysia, useLogger } from 'logixlysia'
+
 interface CheckoutFields {
   cartId: string
   itemCount: number
@@ -362,7 +367,6 @@ app.get('/checkout', ({ log }) => {
 })
 
 // In a nested service layer:
-import { useLogger } from 'logixlysia'
 const log = useLogger<CheckoutFields>()
 ```
 
@@ -376,6 +380,7 @@ const log = useLogger<CheckoutFields>()
 
 ```typescript
 import { Redact } from '@desert-ant-labs/redact/native'
+import { logixlysia } from 'logixlysia'
 import { createAxiomTransport } from 'logixlysia/axiom'
 import { withRedaction } from 'logixlysia/desertant'
 

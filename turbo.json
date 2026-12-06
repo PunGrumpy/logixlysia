@@ -20,7 +20,12 @@
     },
     "docs#typecheck": {
       "dependsOn": ["^build", "^typecheck"],
-      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/packages/logixlysia/src/**"]
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/packages/logixlysia/src/**",
+        "$TURBO_ROOT$/README.md",
+        "$TURBO_ROOT$/skills/logixlysia/SKILL.md"
+      ]
     },
     "dev": {
       "cache": false,
