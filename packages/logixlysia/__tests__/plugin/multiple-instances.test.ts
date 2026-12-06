@@ -1,5 +1,6 @@
 import { describe, expect, mock, test } from 'bun:test'
 import { Elysia } from 'elysia'
+import type { AnyElysia } from 'elysia'
 import { HttpError, logixlysia, useLogger } from '../../src'
 import type { Options } from '../../src/interfaces'
 import { isElysia2 } from '../_helpers/elysia'
@@ -474,4 +475,156 @@ describe('logixlysia plugin - several instances, errors', () => {
       { error: 'user lookup failed', level: 'ERROR', status: 500 }
     ])
   })
+})
+
+const INNER_LAYOUTS = ['an app with aot: false', 'a later module'] as const
+
+const FORWARD_CASES = INNER_LAYOUTS.flatMap(inner =>
+  [true, false].map(aot => ({ aot, inner }))
+)
+
+const failInner = () => {
+  throw new Error('inner failed')
+}
+
+/** An app that fails `/x` in a route its first instance did not wrap. */
+const buildFailingInnerApp = (
+  inner: Options,
+  layout: (typeof INNER_LAYOUTS)[number]
+) => {
+  if (layout === 'an app with aot: false') {
+    return new Elysia({ aot: false })
+      .use(logixlysia(inner))
+      .get('/x', failInner)
+  }
+  return new Elysia()
+    .use(
+      new Elysia({ prefix: '/a' }).use(logixlysia(inner)).get('/y', () => 'a')
+    )
+    .use(
+      new Elysia({ prefix: '/x' }).use(logixlysia(inner)).get('/', failInner)
+    )
+}
+
+describe('logixlysia plugin - several instances, forwarded requests', () => {
+  test.each(FORWARD_CASES)(
+    'an app keeps its line when the app it forwards to fails in $inner (aot $aot)',
+    async ({ aot, inner: layout }) => {
+      const outer = createCaptureTransport()
+      const inner = createCaptureTransport()
+      const innerApp = buildFailingInnerApp(inner.options, layout)
+      const outerApp = new Elysia({ aot })
+        .use(logixlysia(outer.options))
+        .get('/x', ({ request }) => innerApp.handle(request))
+
+      const response = await outerApp.handle(new Request('http://localhost/x'))
+      await sleep(30)
+
+      expect(response.status).toBe(500)
+      expect(records(inner.transport)).toEqual([
+        { error: 'inner failed', level: 'ERROR', status: 500 }
+      ])
+      expect(records(outer.transport)).toEqual([
+        { error: undefined, level: 'ERROR', status: 500 }
+      ])
+    }
+  )
+
+  test.each(FORWARD_CASES)(
+    'an app logs its own error after the app it forwards to fails in $inner (aot $aot)',
+    async ({ aot, inner: layout }) => {
+      const outer = createCaptureTransport()
+      const inner = createCaptureTransport()
+      const innerApp = buildFailingInnerApp(inner.options, layout)
+      const outerApp = new Elysia({ aot })
+        .use(logixlysia(outer.options))
+        .get('/x', async ({ request }) => {
+          const answer = await innerApp.handle(request)
+          if (!answer.ok) {
+            throw new Error('outer failed')
+          }
+          return answer
+        })
+
+      const response = await outerApp.handle(new Request('http://localhost/x'))
+      await sleep(30)
+
+      expect(response.status).toBe(500)
+      expect(records(inner.transport)).toEqual([
+        { error: 'inner failed', level: 'ERROR', status: 500 }
+      ])
+      expect(records(outer.transport)).toEqual([
+        { error: 'outer failed', level: 'ERROR', status: 500 }
+      ])
+    }
+  )
+})
+
+const answerWithTeapot = ({ set }: { set: { status?: number | string } }) => {
+  set.status = 418
+  return 'answered'
+}
+
+const siblingsUnder = (
+  app: AnyElysia,
+  options: Parameters<typeof logixlysia>[0]
+) =>
+  app
+    .use(
+      new Elysia({ prefix: '/users' })
+        .use(logixlysia(options))
+        .get('/:id', () => 'u')
+    )
+    .use(
+      new Elysia({ prefix: '/orders' })
+        .use(logixlysia(options))
+        .get('/boom', () => {
+          throw new Error('db down')
+        })
+    )
+
+describe('logixlysia plugin - several instances, an earlier onError', () => {
+  test.each([true, false])(
+    "an error an app-wide onError answers in a later module's route is logged with its message once (aot %p)",
+    async aot => {
+      const shared = createCaptureTransport()
+      const app = siblingsUnder(
+        new Elysia({ aot }).onError(answerWithTeapot),
+        shared.options
+      )
+
+      const response = await app.handle(
+        new Request('http://localhost/orders/boom')
+      )
+      await sleep(30)
+
+      expect(response.status).toBe(418)
+      const withMessage = records(shared.transport).filter(
+        record => record.error === 'db down'
+      )
+      expect(withMessage).toHaveLength(1)
+    }
+  )
+
+  test.each([true, false])(
+    "an error in a later module's route is still logged when an app-wide onError throws (aot %p)",
+    async aot => {
+      const shared = createCaptureTransport()
+      const app = siblingsUnder(
+        new Elysia({ aot }).onError(() => {
+          throw new Error('handler broke')
+        }),
+        shared.options
+      )
+
+      // Compiled Elysia 1.x lets the hook's error escape `handle()`; a server
+      // answers 500 either way.
+      await app
+        .handle(new Request('http://localhost/orders/boom'))
+        .catch(() => {})
+      await sleep(30)
+
+      expect(records(shared.transport)).toHaveLength(1)
+    }
+  )
 })
