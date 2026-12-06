@@ -1,9 +1,9 @@
 ---
 title: PostHog
-description: Capture logs as PostHog events linked to persons
+description: Capture logs as PostHog events, or send them to PostHog Logs, linked to persons
 ---
 
-Send logs to [PostHog](https://posthog.com) as captured events. Each log becomes an event with dot-notation properties you can use in filters, insights, and cohorts — and logs carrying a user ID link to PostHog persons automatically.
+Send logs to [PostHog](https://posthog.com) as captured events with `createPostHogTransport`, or to PostHog Logs over OTLP with `createPostHogLogsTransport`. As events, each log has dot-notation properties you can use in filters, insights, and cohorts. In PostHog Logs, logs are searchable in the Logs explorer and link to session replays. Either way, logs carrying a user ID link to PostHog persons automatically.
 
 ## Setup
 
@@ -61,6 +61,40 @@ const posthog = createPostHogTransport({
 | `distinctId` | `string` | `logixlysia-server` | Static fallback when the field resolves to nothing |
 
 Plus the shared options in the [overview table](/docs/adapters/overview#shared-behavior).
+
+## Send to PostHog Logs
+
+Use events for insights and cohorts, and PostHog Logs for the Logs explorer. Both transports read the same environment variables and can be used together.
+
+```ts
+import { Elysia } from 'elysia'
+import logixlysia from 'logixlysia'
+import { createPostHogLogsTransport } from 'logixlysia/posthog'
+
+const app = new Elysia()
+  .use(
+    logixlysia({
+      config: {
+        transports: [createPostHogLogsTransport({ serviceName: 'my-api' })]
+      }
+    })
+  )
+  .get('/', () => 'ok')
+  .listen(3000)
+```
+
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `apiKey` | `string` | `POSTHOG_API_KEY` | Project API key, sent as `Authorization: Bearer <key>` |
+| `host` | `string` | `https://us.i.posthog.com` | PostHog instance URL |
+| `distinctIdField` | `string` | `context.userId` | Meta path resolved per log to the `posthogDistinctId` attribute |
+| `sessionIdField` | `string` | `context.sessionId` | Meta path resolved per log to the `sessionId` attribute |
+| `serviceName` | `string` | `logixlysia` | `service.name` resource attribute |
+| `resourceAttributes` | `Record<string, string>` | — | Extra OTLP resource attributes |
+
+Plus the shared options in the [overview table](/docs/adapters/overview#shared-behavior).
+
+Logs post to `{host}/i/v1/logs` as OTLP JSON, with meta fields flattened into dot-notation attributes. When `distinctIdField` resolves to a non-empty string or a number, the record gets a `posthogDistinctId` attribute and PostHog links the log to that person. When `sessionIdField` resolves, the record gets a `sessionId` attribute that links the log to its session replay. A log without a user ID gets no `posthogDistinctId` and is linked to no one; there is no static fallback as there is for events.
 
 ## Payload
 

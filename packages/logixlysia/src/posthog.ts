@@ -1,3 +1,4 @@
+import { createOtlpCore } from './adapters/otlp-core'
 import {
   createHttpTransport,
   defaultBody,
@@ -17,6 +18,40 @@ const DEFAULT_HOST = 'https://us.i.posthog.com'
 const DEFAULT_EVENT_NAME = 'logixlysia_log'
 const DEFAULT_DISTINCT_ID = 'logixlysia-server'
 const DEFAULT_DISTINCT_ID_FIELD = 'context.userId'
+const DEFAULT_SESSION_ID_FIELD = 'context.sessionId'
+const DEFAULT_SERVICE_NAME = 'logixlysia'
+
+interface PostHogConnection {
+  apiKey: string
+  host: string
+}
+
+const resolveConnection = (
+  options: { apiKey?: string; host?: string },
+  factory: string
+): PostHogConnection => {
+  const apiKey = options.apiKey ?? envString('POSTHOG_API_KEY')
+  if (!apiKey) {
+    throw transportError(
+      'PostHog',
+      `missing API key. Set POSTHOG_API_KEY or pass apiKey to ${factory}()`
+    )
+  }
+  const host = stripTrailingSlashes(
+    options.host ?? envString('POSTHOG_HOST') ?? DEFAULT_HOST
+  )
+  return { apiKey, host }
+}
+
+const idAt = (entry: LogEntry, path: string): string | undefined => {
+  const resolved = getPath(entry.meta, path)
+  if (typeof resolved === 'string' && resolved.length > 0) {
+    return resolved
+  }
+  if (typeof resolved === 'number') {
+    return String(resolved)
+  }
+}
 
 export interface PostHogTransportOptions extends BatchTransportOptions {
   /**
@@ -62,30 +97,13 @@ export interface PostHogTransportOptions extends BatchTransportOptions {
 export const createPostHogTransport = (
   options: PostHogTransportOptions = {}
 ): AdapterTransport => {
-  const apiKey = options.apiKey ?? envString('POSTHOG_API_KEY')
-  if (!apiKey) {
-    throw transportError(
-      'PostHog',
-      'missing API key. Set POSTHOG_API_KEY or pass apiKey to createPostHogTransport()'
-    )
-  }
-  const host = stripTrailingSlashes(
-    options.host ?? envString('POSTHOG_HOST') ?? DEFAULT_HOST
-  )
+  const { apiKey, host } = resolveConnection(options, 'createPostHogTransport')
   const eventName = options.eventName ?? DEFAULT_EVENT_NAME
   const distinctId = options.distinctId ?? DEFAULT_DISTINCT_ID
   const distinctIdField = options.distinctIdField ?? DEFAULT_DISTINCT_ID_FIELD
 
-  const distinctIdFor = (entry: LogEntry): string => {
-    const resolved = getPath(entry.meta, distinctIdField)
-    if (typeof resolved === 'string' && resolved.length > 0) {
-      return resolved
-    }
-    if (typeof resolved === 'number') {
-      return String(resolved)
-    }
-    return distinctId
-  }
+  const distinctIdFor = (entry: LogEntry): string =>
+    idAt(entry, distinctIdField) ?? distinctId
 
   return createHttpTransport({
     body: entries =>
@@ -106,6 +124,81 @@ export const createPostHogTransport = (
     name: 'PostHog',
     options,
     url: `${host}/batch/`
+  })
+}
+
+export interface PostHogLogsTransportOptions extends BatchTransportOptions {
+  /**
+   * PostHog project API key (`phc_…`), sent as a `Bearer` token.
+   * Falls back to the `POSTHOG_API_KEY` environment variable.
+   */
+  apiKey?: string
+  /**
+   * Dot-notation meta path resolved per log to the `posthogDistinctId`
+   * attribute, linking the log to a PostHog person. A log where it resolves
+   * to nothing is linked to no one. Populate it via
+   * `log.mergeContext({ userId })`.
+   * @default 'context.userId'
+   */
+  distinctIdField?: string
+  /**
+   * PostHog instance URL: `https://us.i.posthog.com` (US),
+   * `https://eu.i.posthog.com` (EU), or a self-hosted instance.
+   * Falls back to `POSTHOG_HOST`.
+   * @default 'https://us.i.posthog.com'
+   */
+  host?: string
+  /**
+   * Extra OTLP resource attributes merged next to `service.name`.
+   */
+  resourceAttributes?: Record<string, string>
+  /**
+   * Value of the `service.name` resource attribute.
+   * @default 'logixlysia'
+   */
+  serviceName?: string
+  /**
+   * Dot-notation meta path resolved per log to the `sessionId` attribute,
+   * linking the log to a PostHog session replay.
+   * @default 'context.sessionId'
+   */
+  sessionIdField?: string
+}
+
+/**
+ * Creates a transport that ships logs to PostHog Logs as OTLP JSON
+ * (`ExportLogsServiceRequest`) over HTTP, at `{host}/i/v1/logs`. Meta fields
+ * become dot-notation log attributes searchable in the Logs explorer. Logs
+ * carrying a `userId` or `sessionId` in the request context are linked to
+ * the PostHog person and session replay.
+ *
+ * @throws {Error} When no API key is configured.
+ */
+export const createPostHogLogsTransport = (
+  options: PostHogLogsTransportOptions = {}
+): AdapterTransport => {
+  const { apiKey, host } = resolveConnection(
+    options,
+    'createPostHogLogsTransport'
+  )
+  const distinctIdField = options.distinctIdField ?? DEFAULT_DISTINCT_ID_FIELD
+  const sessionIdField = options.sessionIdField ?? DEFAULT_SESSION_ID_FIELD
+
+  return createOtlpCore({
+    attributes: entry => {
+      const posthogDistinctId = idAt(entry, distinctIdField)
+      const sessionId = idAt(entry, sessionIdField)
+      return {
+        ...(posthogDistinctId && { posthogDistinctId }),
+        ...(sessionId && { sessionId })
+      }
+    },
+    headers: { Authorization: `Bearer ${apiKey}` },
+    name: 'PostHog',
+    options,
+    resourceAttributes: options.resourceAttributes ?? {},
+    serviceName: options.serviceName ?? DEFAULT_SERVICE_NAME,
+    url: `${host}/i/v1/logs`
   })
 }
 
