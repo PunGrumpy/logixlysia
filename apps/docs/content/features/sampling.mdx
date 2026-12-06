@@ -113,7 +113,7 @@ A head-dropped record skips context merging, redaction, formatting, and every si
 
 ## Scope
 
-Tail buffering applies to HTTP requests the plugin opens and closes. WebSocket lifecycle logs are head-sampled but never buffered — a long-lived socket has no request end to rescue against — and the same is true for a `createLogger` instance used outside the plugin.
+Tail buffering applies to HTTP requests the plugin opens and closes, and to jobs run with `runJob`. WebSocket lifecycle logs are head-sampled but never buffered — a long-lived socket has no request end to rescue against — and the same is true for a `createLogger` instance used outside the plugin.
 
 ## Recipes
 

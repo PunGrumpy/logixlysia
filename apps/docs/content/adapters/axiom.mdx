@@ -107,4 +107,4 @@ Query it in Axiom with APL, e.g. `['your-dataset'] | where level == "ERROR" and 
 - **`401`** — the token is invalid or expired; generate a new one in Axiom settings.
 - **`403` with a personal access token** — set `AXIOM_ORG_ID` (personal tokens are not scoped to an organization).
 - **Dataset in another edge deployment** — see [Regions](#regions).
-- **Nothing arrives** — logs flush in batches (2 s by default); check that the process lived long enough, or call `flush()` before exit.
+- **Nothing arrives** — logs flush in batches (2 s by default); check that the process lived long enough, or call `flush()` before exit. On a serverless platform, [`waitUntil`](/docs/configuration#waituntil) does this after each request.

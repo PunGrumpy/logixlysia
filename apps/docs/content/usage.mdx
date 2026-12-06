@@ -44,6 +44,8 @@ const app = new Elysia()
 
 Create the plugin once and `.use()` that same instance in every module. If each module calls `logixlysia()` again, each module's routes are still logged through its own instance, with the request's [request ID](/docs/features/request-id#several-plugin-instances), its request-phase enrichers and its sampling, but Elysia runs only the first instance's `onRequest`: a later instance's lines are written when the handler returns rather than when a streamed body ends, and `useLogger()` in its routes resolves to the first instance's logger. `app.stop()` flushes only the first instance's transports.
 
+That holds for sibling modules. When the app that mounts the modules also uses the plugin, Elysia keeps only that first instance for HTTP requests, and a module's own options (its transports, request ID, enrichers and sampling) do nothing. Create the plugin once and `.use()` it everywhere when you want one configuration.
+
 ```ts check=skip
 // logging.ts
 import logixlysia from 'logixlysia'
@@ -57,7 +59,7 @@ import { logging } from './logging'
 export const users = new Elysia().use(logging).get('/users', () => [])
 ```
 
-On a compiled app (Elysia's default, `aot: true`) with the plugin mounted through `.use()`, the request boundary is app-wide: every request of the application gets an access line, routes on parent apps included. With `aot: false`, or with the plugin mounted inside `group()` or `guard()`, only the routes its hooks reach get an access line, so mount it on the root app. The `log` context is app-wide too, so an app that mounts the plugin through a shared setup plugin gets `log` in its handlers. A route on a module that mounts its own instance gets that instance's `log`; any other route gets the `log` of the first instance mounted.
+On a compiled app (Elysia's default, `aot: true`) with the plugin mounted through `.use()`, the request boundary is app-wide: every request of the application gets an access line, routes on parent apps included. With `aot: false`, or with the plugin mounted inside `group()` or `guard()`, only the routes its hooks reach get an access line, so mount it on the root app. The `log` context is app-wide too, so an app that mounts the plugin through a shared setup plugin gets `log` in its handlers. A route on a module that mounts its own instance gets that instance's `log`, unless the app that mounts the module also uses the plugin; any other route gets the `log` of the first instance mounted.
 
 ## Request context
 

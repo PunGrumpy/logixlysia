@@ -102,4 +102,4 @@ createOtlpTransport({ endpoint: 'http://localhost:4318' })
 
 - **`404`** — the collector does not serve OTLP logs at that path; check the endpoint against your vendor's OTLP/HTTP setup page.
 - **`401` / `403`** — check the header format in `OTEL_EXPORTER_OTLP_HEADERS`; values may be percent-encoded; encode a comma inside a value as `%2C`.
-- **Nothing arrives** — logs flush in batches (2 s by default); call `flush()` before short-lived processes exit.
+- **Nothing arrives** — logs flush in batches (2 s by default); call `flush()` before short-lived processes exit. On a serverless platform, [`waitUntil`](/docs/configuration#waituntil) does this after each request.

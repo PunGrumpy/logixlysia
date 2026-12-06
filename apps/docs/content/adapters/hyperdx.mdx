@@ -90,4 +90,4 @@ createHyperDXTransport({
 ## Troubleshooting
 
 - **`401`** — the API key is wrong; use the _ingestion_ key, not a personal API key.
-- **Nothing arrives** — logs flush in batches (2 s by default); call `flush()` before short-lived processes exit.
+- **Nothing arrives** — logs flush in batches (2 s by default); call `flush()` before short-lived processes exit. On a serverless platform, [`waitUntil`](/docs/configuration#waituntil) does this after each request.
