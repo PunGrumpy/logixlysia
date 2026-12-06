@@ -127,7 +127,7 @@ Available placeholders:
 | `{speed}` | Slow-request badge when duration ≥ `verySlowThreshold` | ` ⚡ slow` |
 | `{service}` | Service prefix from `config.service` | `[my-api] ` |
 | `{context}` | Context JSON on main line when tree is off / empty | `{"id":1}` |
-| `{ip}` | Client IP address | `127.0.0.1` |
+| `{ip}` | Client IP from `x-forwarded-for` or `x-real-ip`; empty unless `ip: true` | `203.0.113.7` |
 | `{epoch}` | Unix time in milliseconds | `1766311200000` |
 | `{requestId}` | Request ID when `requestId` is on | `9f1c…` |
 

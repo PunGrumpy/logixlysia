@@ -152,7 +152,9 @@ type Options = {
     logDirMode?: number
     logFileMode?: number
     logRotation?: LogRotationConfig
-    pino?: PinoLoggerOptions & { prettyPrint?: boolean | object }
+    pino?: PinoLoggerOptions & {
+      prettyPrint?: boolean | Record<string, unknown>
+    }
   }
 }
 ```
