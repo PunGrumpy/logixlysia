@@ -309,13 +309,13 @@ await client.connect()
 const db = client.db('logs')
 
 const mongodbTransport = {
-  log: async (level, message, meta) => {
+  log: async (level, message, meta, details) => {
     try {
       await db.collection('logs').insertOne({
         level,
         message,
         ...meta,
-        timestamp: new Date()
+        timestamp: details?.time ?? new Date()
       })
     } catch (err) {
       console.error('MongoDB transport error', err)
