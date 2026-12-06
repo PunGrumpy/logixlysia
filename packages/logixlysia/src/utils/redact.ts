@@ -386,16 +386,32 @@ const endsWithUrlScheme = (text: string, end: number): boolean => {
 
 /**
  * Text with none of these cannot hold what a rule below matches: each needs a
- * `:`, `@`, `.` or whitespace (a private key header has a space), or, at a
- * word start, a provider key prefix or, for a card, a digit run (see
- * `DIGIT_RUN_REGEX`) with 13 digits. Request ids, methods and path segments
- * rarely have any. The lookahead rejects most positions with one test;
- * listed as bare alternatives, the prefixes make this test about twice as slow.
+ * `:`, `@`, `.` or whitespace (a private key header has a space), or, for a
+ * card, a digit run (see `DIGIT_RUN_REGEX`) with 13 digits. Request ids,
+ * methods and path segments rarely have any.
  */
-const MAY_HOLD_SECRET_REGEX =
-  /[:@.\s]|\b(?:(?:\d[ -]*){13}|(?=[gnrsxA])(?:g(?:h[pousr]|ithub_pat)_|npm_|[rs]k_live_|sk-(?:ant|proj)-|x(?:ox[abp]|app-\d)-|A[KS]IA))/u
+const MAY_HOLD_SECRET_REGEX = /[:@.\s]|\b(?:\d[ -]*){13}/u
 /** The test is linear but not free, so only short text takes it. */
 const MAY_HOLD_SECRET_MAX_LENGTH = 256
+
+const mayHoldSecret = (text: string): boolean =>
+  text.length > MAY_HOLD_SECRET_MAX_LENGTH || MAY_HOLD_SECRET_REGEX.test(text)
+
+/**
+ * A provider key needs none of the above, only its prefix at a word start, so
+ * text with none of them is tested for one. Every key has at least 15
+ * characters (`xoxb-` and 10) and holds a `_`, `I`, `k` or `x`; the test for
+ * those costs about half as much as the prefix test on a typical id.
+ */
+const KEY_MIN_LENGTH = 15
+const KEY_MARK_REGEX = /[_Ikx]/u
+const KEY_PREFIX_REGEX =
+  /\b(?:g(?:h[pousr]|ithub_pat)_|npm_|[rs]k_live_|sk-(?:ant|proj)-|x(?:ox[abp]|app-\d)-|A[KS]IA)/u
+
+const mayHoldKey = (text: string): boolean =>
+  text.length >= KEY_MIN_LENGTH &&
+  KEY_MARK_REGEX.test(text) &&
+  KEY_PREFIX_REGEX.test(text)
 
 const holdsLineBreak = (text: string): boolean =>
   text.includes('\n') || text.includes('\r')
@@ -467,10 +483,7 @@ export const redactString = (
     }
   }
 
-  if (
-    result.length <= MAY_HOLD_SECRET_MAX_LENGTH &&
-    !MAY_HOLD_SECRET_REGEX.test(result)
-  ) {
+  if (!(mayHoldSecret(result) || mayHoldKey(result))) {
     return result
   }
 

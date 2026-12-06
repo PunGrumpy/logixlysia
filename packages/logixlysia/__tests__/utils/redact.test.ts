@@ -229,6 +229,12 @@ describe('redactString', () => {
     }
   })
 
+  test('masks the shortest key on its own', () => {
+    const token = `xoxb-${'a1B2c'.repeat(2)}`
+    expect(token).toHaveLength(15)
+    expect(redactString(token)).toBe('[REDACTED]')
+  })
+
   test('leaves look-alikes alone', () => {
     const lookAlikes = [
       'ghp_short',
