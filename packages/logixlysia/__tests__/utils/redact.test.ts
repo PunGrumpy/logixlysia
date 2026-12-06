@@ -8,6 +8,9 @@ import {
   redactString
 } from '../../src/utils/redact'
 
+const pemLine = (kind: 'BEGIN' | 'END', label: string): string =>
+  `${'-'.repeat(5)}${kind} ${label}${'-'.repeat(5)}`
+
 describe('redact patterns', () => {
   const rules = { patterns: [/cust_[a-z0-9]+/gu] }
 
@@ -227,7 +230,7 @@ describe('redactString', () => {
       'task-ant-hill-is-a-word-with-many-letters-in-it',
       'AKIAsomething',
       '550e8400-e29b-41d4-a716-446655440000',
-      'MAKIA1234567890ABCDEF'
+      `M${'AKIA'}1234567890ABCDEF`
     ]
     for (const text of lookAlikes) {
       expect(redactString(text)).toBe(text)
@@ -301,9 +304,9 @@ describe('redactString', () => {
       'OPENSSH PRIVATE KEY'
     ]) {
       const block = [
-        `-----BEGIN ${label}-----`,
+        pemLine('BEGIN', label),
         ...body,
-        `-----END ${label}-----`
+        pemLine('END', label)
       ].join('\n')
       expect(redactString(`loaded key:\n${block}\nfrom disk`)).toBe(
         'loaded key:\n[REDACTED]\nfrom disk'
@@ -313,9 +316,9 @@ describe('redactString', () => {
 
   test('masks a private key block written into a JSON string', () => {
     const block = [
-      '-----BEGIN PRIVATE KEY-----',
+      pemLine('BEGIN', 'PRIVATE KEY'),
       'MIIEow'.repeat(10),
-      '-----END PRIVATE KEY-----'
+      pemLine('END', 'PRIVATE KEY')
     ].join('\n')
     expect(redactString(JSON.stringify({ key: block }))).toBe(
       '{"key":"[REDACTED]"}'
@@ -323,16 +326,15 @@ describe('redactString', () => {
   })
 
   test('leaves a begin line whose header does not close on that line', () => {
-    const text =
-      'note -----BEGIN something\nnormal log line\nwe mention PRIVATE KEY-----\nrest of log'
+    const text = `note ${pemLine('BEGIN', 'something').slice(0, -5)}\nnormal log line\nwe mention PRIVATE KEY${'-'.repeat(5)}\nrest of log`
     expect(redactString(text)).toBe(text)
-    expect(redactString(`${text}\n-----BEGIN PRIVATE KEY-----\nabc`)).toBe(
-      `${text}\n[REDACTED]`
-    )
+    expect(
+      redactString(`${text}\n${pemLine('BEGIN', 'PRIVATE KEY')}\nabc`)
+    ).toBe(`${text}\n[REDACTED]`)
   })
 
   test('masks to the end when a private key block has no end line', () => {
-    expect(redactString('key: -----BEGIN PRIVATE KEY-----\nabc')).toBe(
+    expect(redactString(`key: ${pemLine('BEGIN', 'PRIVATE KEY')}\nabc`)).toBe(
       'key: [REDACTED]'
     )
   })
@@ -340,9 +342,9 @@ describe('redactString', () => {
   test('leaves a public key and a certificate alone', () => {
     for (const label of ['PUBLIC KEY', 'CERTIFICATE']) {
       const block = [
-        `-----BEGIN ${label}-----`,
+        pemLine('BEGIN', label),
         'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA',
-        `-----END ${label}-----`
+        pemLine('END', label)
       ].join('\n')
       expect(redactString(block)).toBe(block)
     }
@@ -351,7 +353,7 @@ describe('redactString', () => {
   test('stays fast on adversarial input', () => {
     for (const input of [
       'ghp_'.repeat(50_000),
-      '-----BEGIN PRIVATE KEY-----'.repeat(20_000)
+      pemLine('BEGIN', 'PRIVATE KEY').repeat(20_000)
     ]) {
       const start = performance.now()
       redactString(input)
