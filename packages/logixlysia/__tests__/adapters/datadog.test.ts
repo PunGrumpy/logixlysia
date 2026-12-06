@@ -33,6 +33,34 @@ const sentEvent = async (
   }
 }
 
+const eventsWithMeta = async (
+  ...metas: Record<string, unknown>[]
+): Promise<Record<string, unknown>[]> => {
+  const restoreEnv = stubEnv(CLEAR_ENV)
+  const stub = stubFetch()
+  try {
+    const transport = createDatadogTransport({ apiKey: 'dd-key' })
+    for (const meta of metas) {
+      transport.log('INFO', 'hi', meta)
+    }
+    await transport.flush()
+    return JSON.parse(stub.calls[0]?.body ?? '[]') as Record<string, unknown>[]
+  } finally {
+    stub.restore()
+    restoreEnv()
+  }
+}
+
+const eventWithMeta = async (
+  meta: Record<string, unknown>
+): Promise<Record<string, unknown> | undefined> => {
+  const [event] = await eventsWithMeta(meta)
+  return event
+}
+
+const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736'
+const SPAN_ID = '00f067aa0ba902b7'
+
 describe('logixlysia/datadog', () => {
   test('throws without an API key', () => {
     const restoreEnv = stubEnv(CLEAR_ENV)
@@ -252,6 +280,96 @@ describe('logixlysia/datadog', () => {
     test('a DD_TAGS entry without a colon is sent bare', async () => {
       const event = await sentEvent({ DD_TAGS: 'standalone' })
       expect(event?.ddtags).toBe('standalone')
+    })
+  })
+
+  describe('trace correlation', () => {
+    test('copies the trace and span ids to the top level', async () => {
+      const event = await eventWithMeta({
+        context: { span_id: SPAN_ID, trace_id: TRACE_ID }
+      })
+      expect(event?.trace_id).toBe(TRACE_ID)
+      expect(event?.span_id).toBe(SPAN_ID)
+      expect(event?.context).toEqual({ span_id: SPAN_ID, trace_id: TRACE_ID })
+    })
+
+    test('lowercases the ids', async () => {
+      const event = await eventWithMeta({
+        context: {
+          span_id: SPAN_ID.toUpperCase(),
+          trace_id: TRACE_ID.toUpperCase()
+        }
+      })
+      expect(event?.trace_id).toBe(TRACE_ID)
+      expect(event?.span_id).toBe(SPAN_ID)
+    })
+
+    test('leaves out an id that is not valid', async () => {
+      const invalidTraceIds = [
+        TRACE_ID.slice(1),
+        'z'.repeat(32),
+        '0'.repeat(32),
+        42
+      ]
+      const events = await eventsWithMeta(
+        ...invalidTraceIds.map(traceId => ({
+          context: { span_id: SPAN_ID, trace_id: traceId }
+        })),
+        { context: { span_id: 'not-a-span', trace_id: TRACE_ID } }
+      )
+      expect(events).toHaveLength(invalidTraceIds.length + 1)
+      const validTrace = events.pop()
+      for (const event of events) {
+        expect(event).not.toHaveProperty('trace_id')
+        expect(event).not.toHaveProperty('span_id')
+      }
+      expect(validTrace?.trace_id).toBe(TRACE_ID)
+      expect(validTrace).not.toHaveProperty('span_id')
+    })
+
+    test('sends no span id without a trace id', async () => {
+      const event = await eventWithMeta({ context: { span_id: SPAN_ID } })
+      expect(event).toBeDefined()
+      expect(event).not.toHaveProperty('span_id')
+      expect(event).not.toHaveProperty('trace_id')
+    })
+
+    test('keeps a top-level trace_id the caller put in the record when the context has none', async () => {
+      const event = await eventWithMeta({ trace_id: 'custom' })
+      expect(event?.trace_id).toBe('custom')
+    })
+
+    test('the context ids replace top-level ids the caller put in the record', async () => {
+      const event = await eventWithMeta({
+        context: { span_id: SPAN_ID, trace_id: TRACE_ID },
+        span_id: 'custom-span',
+        trace_id: 'custom-trace'
+      })
+      expect(event?.trace_id).toBe(TRACE_ID)
+      expect(event?.span_id).toBe(SPAN_ID)
+    })
+
+    test("drops the caller's top-level span_id when the context has a trace id and no span id", async () => {
+      const events = await eventsWithMeta(
+        { context: { trace_id: TRACE_ID }, span_id: 'custom-span' },
+        {
+          context: { span_id: 'not-a-span', trace_id: TRACE_ID },
+          span_id: 'custom-span'
+        }
+      )
+      expect(events).toHaveLength(2)
+      for (const event of events) {
+        expect(event.trace_id).toBe(TRACE_ID)
+        expect(event).not.toHaveProperty('span_id')
+      }
+    })
+
+    test("does not send the caller's span as span_id", async () => {
+      const event = await eventWithMeta({
+        context: { parent_span_id: SPAN_ID, trace_id: TRACE_ID }
+      })
+      expect(event?.trace_id).toBe(TRACE_ID)
+      expect(event).not.toHaveProperty('span_id')
     })
   })
 })
