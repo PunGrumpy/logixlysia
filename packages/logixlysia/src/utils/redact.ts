@@ -92,7 +92,7 @@ const looksLikeCredential = (token: string): boolean =>
   INNER_CAPITAL_REGEX.test(token)
 
 /**
- * The scheme a token ends with when a token of its own follows it, as in
+ * The scheme a token ends with when whitespace follows it, as in
  * `Bearer [REDACTED]/Basic dXNlcjpwYXNz`, or ''.
  */
 const trailingScheme = (token: string, next: string): string => {
@@ -110,8 +110,8 @@ const trailingScheme = (token: string, next: string): string => {
 
 /**
  * An `exec` loop, not `replaceAll`: a token that ends with a scheme followed
- * by its own token stops before that scheme, and the search resumes there,
- * so the second credential is masked too.
+ * by whitespace stops before that scheme, and the search resumes there, so a
+ * second credential is masked too.
  */
 const redactHttpCredentials = (text: string): string => {
   let result = ''
