@@ -716,10 +716,11 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
    * The final line for a request whose response Elysia has produced. Runs
    * once, with the status the client got. A request whose body is still
    * streaming is finished by the stream wrapper instead. A thrown value that
-   * is not Elysia's own status() result is an error whatever the status the
-   * client got (a later onError may have mapped it to a 3xx, or a streamed
-   * body may have failed after a 200 went out); a thrown status() result is
-   * an error only when its code says so.
+   * is neither a `Response` nor Elysia's own status() result is an error
+   * whatever the status the client got (a later onError may have mapped it to
+   * a 3xx, or a streamed body may have failed after a 200 went out); a thrown
+   * status() result is an error only when its code says so, and a thrown
+   * `Response` is logged like a returned one, its body left unread.
    */
   const finishRequest = (
     request: Request,
