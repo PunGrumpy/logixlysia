@@ -1,3 +1,15 @@
+export const REDACTED_TEXT = '[REDACTED]'
+const REGEX_SYNTAX_REGEX = /[\\^$.*+?()[\]{}|]/gu
+/**
+ * `REDACTED_TEXT` as a pattern. Its `[` is outside every token alphabet below,
+ * so where a pattern takes either the marker or a token character, only one
+ * of the two can match at each position.
+ */
+const REDACTED_SOURCE = REDACTED_TEXT.replaceAll(
+  REGEX_SYNTAX_REGEX,
+  String.raw`\$&`
+)
+
 // Local part ≤64, domain ≤253, TLD 2–63 (RFC 5321 / 1035-ish limits; bounded to avoid ReDoS)
 const EMAIL_REGEX =
   /[a-zA-Z0-9._%+-]{1,64}@[a-zA-Z0-9.-]{1,253}\.[a-zA-Z]{2,63}/gu
@@ -20,8 +32,13 @@ const DIGIT_GROUP_REGEX = /\d+/gu
  * Starts only where a token can start: after a character outside the token
  * alphabet. Otherwise every `eyJ` inside a long run is a start position whose
  * scan runs to the end of the run, which is quadratic in the run's length.
+ * The signature may hold a marker: a provider key at its start, or an address
+ * or card in it, is masked before this runs, and the rest is still a secret.
  */
-const JWT_REGEX = /(?<![\w-])eyJ[\w-]+\.eyJ[\w-]+\.[\w-]+/gu
+const JWT_REGEX = new RegExp(
+  String.raw`(?<![\w-])eyJ[\w-]+\.eyJ[\w-]+\.(?:${REDACTED_SOURCE}|[\w-])+`,
+  'gu'
+)
 /**
  * `://user:password@` in free text (the user part may be empty, as in a Redis
  * URL); a password is a secret whatever it looks like. The scheme in front is
@@ -32,8 +49,19 @@ const JWT_REGEX = /(?<![\w-])eyJ[\w-]+\.eyJ[\w-]+\.[\w-]+/gu
 const URL_PASSWORD_REGEX = /(?<prefix>:\/\/[^\s/?#@:]*:)[^\s/?#@]+@/gu
 const URL_SCHEME_LETTER_REGEX = /[a-z]/iu
 const URL_SCHEME_MARK_REGEX = /[\d+.-]/u
-const HTTP_CREDENTIAL_REGEX =
-  /\b(?<scheme>[Bb]earer|[Bb]asic)\s+(?<token>[\w\-.~+/]{8,}=*)/gu
+const HTTP_TOKEN_CHAR_SOURCE = String.raw`[\w\-.~+/]`
+const HTTP_TOKEN_MIN_LENGTH = 8
+/**
+ * A token of at least 8 characters, or one that holds a marker: the rules
+ * before this one mask a key, an email, an address or a card inside a token
+ * and leave the rest of it.
+ */
+const HTTP_CREDENTIAL_REGEX = new RegExp(
+  String.raw`\b(?<scheme>[Bb]earer|[Bb]asic)\s+(?<token>(?:${HTTP_TOKEN_CHAR_SOURCE}*(?:${REDACTED_SOURCE}${HTTP_TOKEN_CHAR_SOURCE}*)+|${HTTP_TOKEN_CHAR_SOURCE}{${HTTP_TOKEN_MIN_LENGTH},})=*)`,
+  'gu'
+)
+const HTTP_SCHEMES = ['Bearer', 'bearer', 'Basic', 'basic'] as const
+const WHITESPACE_REGEX = /\s/u
 const CREDENTIAL_MARK_REGEX = /[\d\-.~+/]/u
 /**
  * Provider keys with a documented prefix, each with what every match contains.
@@ -58,12 +86,58 @@ const PEM_PRIVATE_KEY_HEADER_END = 'PRIVATE KEY-----'
 /** No `i` flag, under which `[A-Z]` would match every lowercase letter too. */
 const INNER_CAPITAL_REGEX = /\w[A-Z]/u
 const looksLikeCredential = (token: string): boolean =>
-  CREDENTIAL_MARK_REGEX.test(token) || INNER_CAPITAL_REGEX.test(token)
+  token.includes(REDACTED_TEXT) ||
+  CREDENTIAL_MARK_REGEX.test(token) ||
+  INNER_CAPITAL_REGEX.test(token)
+
+/**
+ * The scheme a token ends with when a token of its own follows it, as in
+ * `Bearer [REDACTED]/Basic dXNlcjpwYXNz`, or ''.
+ */
+const trailingScheme = (token: string, next: string): string => {
+  if (!WHITESPACE_REGEX.test(next)) {
+    return ''
+  }
+  for (const scheme of HTTP_SCHEMES) {
+    const before = token.charAt(token.length - scheme.length - 1)
+    if (token.endsWith(scheme) && !WORD_CHAR_REGEX.test(before)) {
+      return scheme
+    }
+  }
+  return ''
+}
+
+/**
+ * An `exec` loop, not `replaceAll`: a token that ends with a scheme followed
+ * by its own token stops before that scheme, and the search resumes there,
+ * so the second credential is masked too.
+ */
+const redactHttpCredentials = (text: string): string => {
+  let result = ''
+  let copiedTo = 0
+  HTTP_CREDENTIAL_REGEX.lastIndex = 0
+  let match = HTTP_CREDENTIAL_REGEX.exec(text)
+  while (match !== null) {
+    const [whole, scheme = '', matchedToken = ''] = match
+    const inner = trailingScheme(
+      matchedToken,
+      text.charAt(match.index + whole.length)
+    )
+    const token = matchedToken.slice(0, matchedToken.length - inner.length)
+    const end = match.index + whole.length - inner.length
+    HTTP_CREDENTIAL_REGEX.lastIndex = end
+    if (token.length >= HTTP_TOKEN_MIN_LENGTH && looksLikeCredential(token)) {
+      result += `${text.slice(copiedTo, match.index)}${scheme} ${REDACTED_TEXT}`
+      copiedTo = end
+    }
+    match = HTTP_CREDENTIAL_REGEX.exec(text)
+  }
+  return copiedTo === 0 ? text : `${result}${text.slice(copiedTo)}`
+}
 
 const PAN_MIN_LEN = 13
 const PAN_MAX_LEN = 19
 
-export const REDACTED_TEXT = '[REDACTED]'
 const CIRCULAR_REF = '[Circular]'
 const UNSERIALIZABLE_TEXT = '[Unserializable]'
 
@@ -367,8 +441,12 @@ const redactPrivateKeyBlocks = (text: string): string => {
 const holdsAny = (text: string, marks: readonly string[]): boolean =>
   marks.some(mark => text.includes(mark))
 
-const redactProviderKeys = (text: string): string => {
+const redactKeys = (text: string): string => {
   let result = text
+  // Every block contains `-----BEGIN `.
+  if (result.includes(PEM_BEGIN)) {
+    result = redactPrivateKeyBlocks(result)
+  }
   for (const [marks, pattern] of PROVIDER_KEY_RULES) {
     if (holdsAny(result, marks)) {
       result = result.replaceAll(pattern, REDACTED_TEXT)
@@ -396,15 +474,11 @@ export const redactString = (
     return result
   }
 
+  // Private key blocks and provider keys go first: the rules below can match
+  // a piece of a key (a digit group, an email's local part) and leave the
+  // rest of it in the log.
+  result = redactKeys(result)
   // A pattern is skipped only when the text lacks what every match contains.
-  // The rules before the provider keys take a key whole or not at all: each
-  // match starts and ends at a character no key holds, or takes whole runs
-  // of key characters. The rules after them can start or stop inside a key
-  // (an email's local part, a digit group after a `-`), so the keys go first.
-  // Every block contains `-----BEGIN `.
-  if (result.includes(PEM_BEGIN)) {
-    result = redactPrivateKeyBlocks(result)
-  }
   // Every match contains `://`.
   if (result.includes('://')) {
     result = result.replaceAll(
@@ -413,19 +487,6 @@ export const redactString = (
         endsWithUrlScheme(whole, offset) ? `${prefix}${REDACTED_TEXT}@` : match
     )
   }
-  // Every match contains `eyJ`.
-  if (result.includes('eyJ')) {
-    result = result.replaceAll(JWT_REGEX, REDACTED_TEXT)
-  }
-  // Every match contains `earer` or `asic`.
-  if (result.includes('earer') || result.includes('asic')) {
-    result = result.replaceAll(
-      HTTP_CREDENTIAL_REGEX,
-      (match: string, scheme: string, token: string) =>
-        looksLikeCredential(token) ? `${scheme} ${REDACTED_TEXT}` : match
-    )
-  }
-  result = redactProviderKeys(result)
   // Every match contains `@`.
   if (result.includes('@')) {
     result = result.replaceAll(EMAIL_REGEX, REDACTED_TEXT)
@@ -441,6 +502,14 @@ export const redactString = (
   // Every candidate holds at least PAN_MIN_LEN digits.
   if (result.length >= PAN_MIN_LEN) {
     result = redactCreditCardCandidates(result)
+  }
+  // Every match contains `eyJ`.
+  if (result.includes('eyJ')) {
+    result = result.replaceAll(JWT_REGEX, REDACTED_TEXT)
+  }
+  // Every match contains `earer` or `asic`.
+  if (result.includes('earer') || result.includes('asic')) {
+    result = redactHttpCredentials(result)
   }
 
   return result

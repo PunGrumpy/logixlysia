@@ -11,6 +11,13 @@ import {
 const pemLine = (kind: 'BEGIN' | 'END', label: string): string =>
   `${'-'.repeat(5)}${kind} ${label}${'-'.repeat(5)}`
 
+/** Joined at runtime: a secret scanner reads a whole JWT literal as a leaked token. */
+const FAKE_JWT = [
+  'eyJhbGciOiJIUzI1NiJ9',
+  'eyJzdWIiOiIxIn0',
+  'c2lnbmF0dXJl'
+].join('.')
+
 describe('redact patterns', () => {
   const rules = { patterns: [/cust_[a-z0-9]+/gu] }
 
@@ -293,6 +300,57 @@ describe('redactString', () => {
     const basic = `${'AKIA'}${'A1B2'.repeat(4)}+/dXNlcjpwYXNz`
     expect(redactString(`Authorization: Basic ${basic}`)).toBe(
       'Authorization: Basic [REDACTED]'
+    )
+  })
+
+  test('masks a Bearer, Basic or JWT value that runs into an email, IP or card', () => {
+    const card = '4111 1111 1111 1111'
+    const jwt = FAKE_JWT
+    const cases = [
+      [
+        `Paid with basic card-${card} exp 12/29`,
+        'Paid with basic [REDACTED] exp 12/29'
+      ],
+      [
+        `Authorization: Bearer abc123/${card}`,
+        'Authorization: Bearer [REDACTED]'
+      ],
+      [
+        'impersonating Bearer my-service@my-project.iam.gserviceaccount.com',
+        'impersonating Bearer [REDACTED]'
+      ],
+      ['bearer token-value-123:fe80::1', 'bearer [REDACTED]'],
+      [`${jwt}-8.8.8.8`, '[REDACTED]']
+    ]
+    for (const [input, expected] of cases) {
+      expect(redactString(input)).toBe(expected)
+    }
+  })
+
+  test('masks a credential that follows another credential', () => {
+    const cases = [
+      [
+        'Bearer alice@example.com-Bearer abcDEF123456789xyz',
+        'Bearer [REDACTED]Bearer [REDACTED]'
+      ],
+      [
+        'Bearer 203.0.113.42/Basic dXNlcjpwYXNzd29yZA==',
+        'Bearer [REDACTED]Basic [REDACTED]'
+      ],
+      [
+        'Bearer abcdefgh-Bearer abcDEF123456789xyz',
+        'Bearer [REDACTED]Bearer [REDACTED]'
+      ]
+    ]
+    for (const [input, expected] of cases) {
+      expect(redactString(input)).toBe(expected)
+    }
+  })
+
+  test('masks a Bearer credential whose key is followed by more token', () => {
+    const key = `sk-ant-${'aB3-x_9Z'.repeat(5)}`
+    expect(redactString(`Authorization: Bearer ${key}/tail==`)).toBe(
+      'Authorization: Bearer [REDACTED]'
     )
   })
 
