@@ -99,6 +99,8 @@ Value-pattern redaction is best-effort — it only catches values matching those
 
 `store.pino` is masked differently. With `autoRedact` on, the object you pass as the first argument to a `store.pino` call, or to a call on one of its child loggers, is masked by key name with the rule in point 1 and `redactKeys`, at any depth: a matching key is masked whatever its value is, unless the value is `undefined`, which prints nothing. The walk goes through plain data only: an object, or an array inside the logged object, that has the default prototype, no getter or setter among its own properties and no `toJSON` function. It does not look inside anything else: a class instance, an error, a `Map`, an object with a getter or a `toJSON` function, or an array passed as the first argument. A top-level key that has a pino serializer is handed to the serializer as you logged it. Child bindings, `pino.base` and the fields a `mixin` adds are not key-masked either. For all of those only pino's path redaction applies: the built-in key names and `redactKeys` entries as written, at the top level of the line and one level below. Value patterns and `redactPatterns` don't run on `store.pino`. Setting `pino.redact` turns all of this off and masks your paths instead.
 
+An `autoRedact` that is not a boolean, such as the string `'true'` read from an environment variable, is rejected when the plugin is created.
+
 - **Type:** `boolean`
 - **Default:** `false`
 
@@ -381,7 +383,7 @@ disableFileLogging: true
 
 ### `onError`
 
-Called when a sink (transport, file, or rotation) or an [enricher](/docs/features/enrichers) fails, and when a shutdown flush runs out of time (`sink: 'shutdown'`). `sink: 'format'` means building or printing a log record failed. `sink: 'sampling'` means a `sampling.tail.keep` predicate threw. The request itself is unaffected. Errors thrown by the hook itself are swallowed. When absent, failures go to stderr (rate-limited for transports, file writes, rotation, enrichers, and formatting).
+Called when a sink (transport, file, or rotation) or an [enricher](/docs/features/enrichers) fails, and when a shutdown flush runs out of time (`sink: 'shutdown'`). `sink: 'format'` means building or printing a log record failed. `sink: 'sampling'` means a `sampling.tail.keep` predicate threw. The request itself is unaffected. Errors thrown by the hook itself are swallowed. When absent, failures go to stderr (rate-limited for transports, file writes, rotation, enrichers, and formatting). A value that is not a function is rejected when the plugin is created.
 
 - **Type:** `(context: { sink: 'transport' | 'file' | 'rotation' | 'shutdown' | 'enricher' | 'format' | 'sampling'; error: unknown }) => void`
 - **Default:** `undefined`
@@ -456,7 +458,7 @@ A `requestId.generator` that is not a function throws at startup. If a custom `r
 
 ### `useAsyncLocalStorage`
 
-Makes `useLogger()` return the current request's logger from anywhere in the call stack; without it `useLogger()` is a no-op and warns once on stderr outside production. See [request context](/docs/features/request-context).
+Makes `useLogger()` return the current request's logger from anywhere in the call stack; without it `useLogger()` is a no-op and warns once on stderr outside production. See [request context](/docs/features/request-context). A value that is not a boolean, such as the string `'false'`, is rejected when the plugin is created.
 
 - **Type:** `boolean`
 - **Default:** `false`
@@ -524,7 +526,7 @@ Sampling is off unless at least one head rate is below `100` — `tail` alone re
 
 ### `logFilePath`
 
-Path to the log file.
+Path to the log file. A value that is not a string is rejected when the plugin is created.
 
 - **Type:** `string`
 - **Default:** `undefined`
