@@ -1,8 +1,9 @@
 import type { Stats } from 'node:fs'
 import { promises as fs } from 'node:fs'
+import type { FileHandle } from 'node:fs/promises'
 import { createRequire } from 'node:module'
-import type { promisify as Promisify } from 'node:util'
-import type { gzip as Gzip } from 'node:zlib'
+import type { pipeline as Pipeline } from 'node:stream/promises'
+import type { createGzip as CreateGzip } from 'node:zlib'
 import type { LogRotationConfig } from '../interfaces'
 import {
   getRotatedFiles,
@@ -17,11 +18,38 @@ import { createKeyedMutex } from './keyed-mutex'
 // into every entry, the dependency-free `logixlysia/errors` included. A
 // CommonJS bundle leaves import.meta.url undefined, so createRequire throws
 // here, where compressFile reports it, and not when the package is imported.
-const gzipAsync = async (content: Buffer): Promise<Buffer> => {
+const gzipFile = async (
+  sourcePath: string,
+  archivePath: string,
+  fileMode: number
+): Promise<void> => {
   const requireBuiltin = createRequire(import.meta.url)
-  const util = requireBuiltin('node:util') as { promisify: typeof Promisify }
-  const zlib = requireBuiltin('node:zlib') as { gzip: typeof Gzip }
-  return await util.promisify(zlib.gzip)(content)
+  const { pipeline } = requireBuiltin('node:stream/promises') as {
+    pipeline: typeof Pipeline
+  }
+  const { createGzip } = requireBuiltin('node:zlib') as {
+    createGzip: typeof CreateGzip
+  }
+
+  const source = await fs.open(sourcePath, 'r')
+  let target: FileHandle
+  try {
+    target = await fs.open(archivePath, 'w', fileMode)
+  } catch (error) {
+    await source.close()
+    throw error
+  }
+
+  try {
+    await pipeline(
+      source.createReadStream(),
+      createGzip(),
+      target.createWriteStream()
+    )
+  } catch (error) {
+    await fs.rm(archivePath, { force: true })
+    throw error
+  }
 }
 
 const DEFAULT_FILE_MODE = 0o600
@@ -84,9 +112,7 @@ export const compressFile = async (
       return
     }
 
-    const content = await fs.readFile(filePath)
-    const compressed = await gzipAsync(content)
-    await fs.writeFile(`${filePath}.gz`, compressed, { mode: fileMode })
+    await gzipFile(filePath, `${filePath}.gz`, fileMode)
     await fs.rm(filePath, { force: true })
   } catch (error) {
     reportRotationError(
