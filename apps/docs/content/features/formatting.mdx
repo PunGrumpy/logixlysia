@@ -26,7 +26,7 @@ logixlysia({
 | `{duration}` | Request duration (e.g. `12ms`, `1.5s`); with colors, green / yellow / red based on `slowThreshold` and `verySlowThreshold` |
 | `{method}` | HTTP method, padded to seven characters in every format |
 | `{pathname}` | Request path (alias: `{path}`); includes query string if `logQueryParams` is enabled |
-| `{query}` | Raw query string (e.g. `?id=123`) |
+| `{query}` | Raw query string (e.g. `?id=123`), printed whatever `logQueryParams` says; `autoRedact` masks sensitive values in it. With `logQueryParams: true`, `{pathname}` already includes it, so use one or the other |
 | `{status}` | Response status code |
 | `{statusText}` | Status text from Node’s `http.STATUS_CODES` (e.g. `Not Found` for 404) |
 | `{message}` | Custom message |
@@ -34,7 +34,7 @@ logixlysia({
 | `{speed}` | When duration ≥ `verySlowThreshold`, appends ` ⚡ slow` (yellow with colors) |
 | `{service}` | From `config.service`, rendered as `[name] ` (dim with colors); empty if unset |
 | `{context}` | JSON string of `data.context` when the context tree is off or context is empty; omitted on the main line when the context tree is shown (see below) |
-| `{ip}` | Client IP address (from `x-forwarded-for` or `x-real-ip`; empty when testing locally without these headers) |
+| `{ip}` | Client IP (from `x-forwarded-for` or `x-real-ip`; empty unless `ip: true`, see `ip` option) |
 | `{epoch}` | Unix time in milliseconds |
 | `{requestId}` | Request ID when `requestId` is on; empty otherwise |
 

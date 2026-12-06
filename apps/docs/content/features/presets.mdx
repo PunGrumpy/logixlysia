@@ -30,7 +30,7 @@ const app = new Elysia().use(
 
 ## JSON console lines
 
-`prod` and `json` set `consoleFormat: 'json'`. Each record is one line of JSON, the same record a transport receives, so Loki, Datadog or CloudWatch can parse the console output directly. A request under `prod` prints:
+`prod` and `json` set `consoleFormat: 'json'`. Each record is one line of JSON with the same fields a transport receives, plus `timestamp`, `level` and `message` at the top level, so Loki, Datadog or CloudWatch can parse the console output directly. A request under `prod` prints:
 
 ```
 {"timestamp":"2026-11-12T05:43:59.800Z","level":"INFO","message":"","request":{"method":"GET","url":"http://localhost/users/[REDACTED]"},"status":200,"durationMs":0.83,"context":{"requestId":"8623487f-c151-4ccb-ae83-3d708e541e39"}}

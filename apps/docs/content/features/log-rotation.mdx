@@ -42,7 +42,7 @@ logRotation: {
 
 Supported formats: a number plus a unit — `'1h'` (hours), `'1d'` (days), `'1w'` (weeks). Minutes and bare numbers are not accepted.
 
-> [!NOTE] Interval rotation is evaluated when a log line is written, not on a wall-clock timer. If the process writes nothing for longer than `interval`, the file rotates on the next write — an idle process's file can exceed `interval` in age until traffic resumes. The file's age is read from filesystem creation time, so it survives restarts.
+> [!NOTE] Interval rotation is evaluated when a log line is written, not on a wall-clock timer. If the process writes nothing for longer than `interval`, the file rotates on the next write — an idle process's file can exceed `interval` in age until traffic resumes. The file's age is read from its creation time where the filesystem records one, so it survives restarts; on a filesystem that does not, the clock starts when the process opens the file.
 
 ### Retention Policy
 
@@ -70,7 +70,7 @@ logRotation: {
 
 ## How Rotation Works
 
-Rotation happens on write, when either configured trigger is crossed: the in-memory byte count exceeds `maxSize`, or the live file's age (from filesystem creation time) has reached `interval`. `interval` is checked before a write batch, so the first line written after it elapses goes into the new file, and `maxSize` is checked after one. Neither runs on a timer. An empty file is not rotated. If its interval has already elapsed when a line arrives, the running process counts the period from that write; after a restart the age is measured from the file's creation time again.
+Rotation happens on write, when either configured trigger is crossed: the in-memory byte count exceeds `maxSize`, or the live file's age (from filesystem creation time, where the filesystem records one) has reached `interval`. `interval` is checked before a write batch, so the first line written after it elapses goes into the new file, and `maxSize` is checked after one. Neither runs on a timer. An empty file is not rotated. If its interval has already elapsed when a line arrives, the running process counts the period from that write; after a restart the age is measured from the file's creation time again, or from the restart on a filesystem that records none.
 
 When a log file is rotated, it's renamed with a timestamp and a high-resolution counter to guarantee uniqueness:
 
