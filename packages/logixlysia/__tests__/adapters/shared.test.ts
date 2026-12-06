@@ -1,4 +1,5 @@
 import { describe, expect, mock, setSystemTime, test } from 'bun:test'
+import { createServer } from 'node:net'
 import path from 'node:path'
 import { spawnSync } from 'bun'
 import {
@@ -26,6 +27,24 @@ const packageRoot = path.join(import.meta.dir, '..', '..')
 const MAX_EXIT_MS = 5000
 /** Ends the endless error body so an unbounded read fails the test instead of exhausting memory. */
 const MAX_TEST_PULLS = 256
+
+/** A port on 127.0.0.1 that nothing listens on: bound, read, then released. */
+const closedPort = async (): Promise<number> => {
+  const { promise, reject, resolve } = Promise.withResolvers<number>()
+  const server = createServer()
+  server.once('error', reject)
+  server.listen(0, '127.0.0.1', () => {
+    const address = server.address()
+    server.close(() => {
+      if (address !== null && typeof address === 'object') {
+        resolve(address.port)
+      } else {
+        reject(new Error('the server has no port'))
+      }
+    })
+  })
+  return await promise
+}
 
 interface Deferred {
   promise: Promise<void>
@@ -544,10 +563,11 @@ describe('postWithRetry', () => {
   })
 
   test('a network error does not carry the request URL', async () => {
-    const url = 'http://127.0.0.1:1/intake?api_key=not-a-real-key'
+    const url = `http://127.0.0.1:${await closedPort()}/intake?api_key=not-a-real-key`
     const direct = (await fetch(url, { method: 'POST' }).catch(
       (reason: unknown) => reason
-    )) as { code?: unknown }
+    )) as { cause?: { code?: unknown }; code?: unknown }
+    const expectedCode = direct.code ?? direct.cause?.code
     const error = (await postWithRetry({
       body: '{}',
       headers: {},
@@ -562,10 +582,68 @@ describe('postWithRetry', () => {
     expect(error.message).toStartWith(
       '[logixlysia] Test transport: request failed'
     )
-    expect(typeof direct.code).toBe('string')
-    expect(direct.code).not.toBe('')
-    expect(error.code).toBe(direct.code)
+    expect(typeof expectedCode).toBe('string')
+    expect(expectedCode).not.toBe('')
+    expect(error.code).toBe(expectedCode)
     expect(error.cause).toBeUndefined()
+  })
+
+  test('a network error that keeps the system error under cause is reported without it', async () => {
+    const url = 'https://example.com/ingest?token=not-a-real-key'
+    const system = Object.assign(new Error('connect ECONNREFUSED'), {
+      code: 'ECONNREFUSED',
+      path: url
+    })
+    const stub = stubFetch([
+      { reject: new TypeError('fetch failed', { cause: system }) }
+    ])
+    try {
+      const error = (await postWithRetry({
+        body: '{}',
+        headers: {},
+        name: 'Test',
+        retries: 0,
+        timeout: 1000,
+        url
+      }).catch((reason: unknown) => reason)) as Error & { code?: unknown }
+
+      expect(error.message).toBe(
+        '[logixlysia] Test transport: request failed: TypeError: fetch failed'
+      )
+      expect(error.code).toBe('ECONNREFUSED')
+      expect(error.cause).toBeUndefined()
+      expect(Bun.inspect(error)).not.toContain('not-a-real-key')
+    } finally {
+      stub.restore()
+    }
+  })
+
+  test('a network error that spells the URL its own way is reported without it', async () => {
+    const spelled = 'http://example.com/ingest?token=not-a-real-key'
+    const stub = stubFetch([
+      {
+        reject: Object.assign(new Error(`redirected from ${spelled}`), {
+          path: spelled
+        })
+      }
+    ])
+    try {
+      const error = (await postWithRetry({
+        body: '{}',
+        headers: {},
+        name: 'Test',
+        retries: 0,
+        timeout: 1000,
+        url: 'http://EXAMPLE.com/ingest?token=not-a-real-key'
+      }).catch((reason: unknown) => reason)) as Error
+
+      expect(error.message).toBe(
+        '[logixlysia] Test transport: request failed: redirected from <endpoint>'
+      )
+      expect(Bun.inspect(error)).not.toContain('not-a-real-key')
+    } finally {
+      stub.restore()
+    }
   })
 
   test('a network error whose message names the URL is reported without it', async () => {

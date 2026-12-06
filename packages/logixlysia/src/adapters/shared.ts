@@ -433,20 +433,30 @@ const readRejected = async (
     : { count }
 }
 
-const stringCode = (value: unknown): string | undefined => {
-  if (typeof value !== 'object' || value === null || !('code' in value)) {
+const stringField = (value: unknown, field: string): string | undefined => {
+  if (typeof value !== 'object' || value === null) {
     return
   }
-  return typeof value.code === 'string' ? value.code : undefined
+  const found: unknown = Reflect.get(value, field)
+  return typeof found === 'string' ? found : undefined
 }
 
 const networkError = (name: string, url: string, error: Error): Error => {
   const prefix = error.name === 'Error' ? '' : `${error.name}: `
+  // Bun names the URL it requested in `path`, spelled its own way (a
+  // lower-cased host, say), and may repeat that spelling in the message.
+  const spellings = [url, stringField(error, 'path')].filter(
+    (spelling): spelling is string => Boolean(spelling)
+  )
+  let { message } = error
+  for (const spelling of spellings) {
+    message = message.replaceAll(spelling, '<endpoint>')
+  }
   const reported: Error & { code?: string } = transportError(
     name,
-    `request failed: ${prefix}${error.message.replaceAll(url, '<endpoint>')}`
+    `request failed: ${prefix}${message}`
   )
-  const code = stringCode(error) ?? stringCode(error.cause)
+  const code = stringField(error, 'code') ?? stringField(error.cause, 'code')
   if (code !== undefined) {
     reported.code = code
   }
