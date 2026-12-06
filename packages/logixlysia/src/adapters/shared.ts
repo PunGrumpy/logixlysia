@@ -25,6 +25,7 @@ const MAX_RETRY_AFTER_MS = 30_000
 const MAX_TIMER_DELAY_MS = 2_147_483_647
 const MILLIS_PER_SECOND = 1000
 const HTTP_REQUEST_TIMEOUT = 408
+const HTTP_PAYLOAD_TOO_LARGE = 413
 const HTTP_TOO_MANY_REQUESTS = 429
 const HTTP_SERVER_ERROR_MIN = 500
 const ERROR_BODY_PREVIEW_LENGTH = 200
@@ -69,7 +70,8 @@ export interface BatchTransportOptions {
    * Called with how many entries were lost and why: `queue-full` when too many
    * were already waiting, `send-failed` when a request failed after retries,
    * `rejected` when the backend answered with success and said it did not
-   * store part of the batch, `closed` when the transport closed: for a
+   * store part of the batch, or answered 413 to one record of a batch that
+   * was split, `closed` when the transport closed: for a
    * `log()` after `close()`, and for the entries a close still held at its
    * deadline. Add up `count` for a running total.
    */
@@ -497,10 +499,15 @@ const attemptPost = async (
   }
   const body = await readErrorPreview(response)
   const detail = sanitizeLogText(body.slice(0, ERROR_BODY_PREVIEW_LENGTH))
-  const httpError = new Error(
-    `[logixlysia] ${input.name} transport: HTTP ${response.status}${
-      detail ? ` — ${detail}` : ''
-    }`
+  // Not enumerable, so the error a user's onError or stderr sees is unchanged.
+  const httpError = Object.defineProperty(
+    new Error(
+      `[logixlysia] ${input.name} transport: HTTP ${response.status}${
+        detail ? ` — ${detail}` : ''
+      }`
+    ),
+    'status',
+    { value: response.status }
   )
   const retryable =
     response.status === HTTP_REQUEST_TIMEOUT ||
@@ -515,6 +522,54 @@ const attemptPost = async (
 export const postWithRetry = (
   input: PostWithRetryInput
 ): Promise<RejectedEntries | undefined> => attemptPost(input, 0)
+
+const isPayloadTooLarge = (error: unknown): boolean =>
+  error instanceof Error &&
+  'status' in error &&
+  error.status === HTTP_PAYLOAD_TOO_LARGE
+
+/**
+ * Posts `entries`, and on a 413 posts each half on its own, the first half
+ * first so order holds. A record too large by itself is rejected when it came
+ * out of a split, so the rest still counts as delivered; on its own it fails.
+ */
+const postSplittingOn413 = async (
+  entries: LogEntry[],
+  post: (entries: LogEntry[]) => Promise<RejectedEntries | undefined>,
+  split: boolean
+): Promise<RejectedEntries | undefined> => {
+  try {
+    const rejected = await post(entries)
+    // A part's count is bounded by the part, so a backend that over-reports
+    // one half cannot claim records the other half delivered.
+    return (
+      rejected && {
+        ...rejected,
+        count: Math.min(rejected.count, entries.length)
+      }
+    )
+  } catch (error) {
+    if (!isPayloadTooLarge(error)) {
+      throw error
+    }
+    if (entries.length === 1) {
+      if (!split) {
+        throw error
+      }
+      return { count: 1, detail: `HTTP ${HTTP_PAYLOAD_TOO_LARGE}` }
+    }
+    const middle = Math.ceil(entries.length / 2)
+    const first = await postSplittingOn413(entries.slice(0, middle), post, true)
+    const second = await postSplittingOn413(entries.slice(middle), post, true)
+    if (!(first && second)) {
+      return first ?? second
+    }
+    return {
+      count: first.count + second.count,
+      detail: first.detail || second.detail || undefined
+    }
+  }
+}
 
 export interface BatchQueue {
   close: (options?: { signal?: AbortSignal }) => Promise<void>
@@ -1075,18 +1130,23 @@ export const createAdapterTransport = (
     onDropped: input.options.onDropped,
     onError: input.options.onError,
     send: (entries, { signal, sleep }) =>
-      postWithRetry({
-        body: input.body(entries),
-        failureStatus,
-        headers,
-        name: input.name,
-        rejected: input.rejected,
-        retries,
-        signal,
-        sleep,
-        timeout,
-        url
-      })
+      postSplittingOn413(
+        entries,
+        part =>
+          postWithRetry({
+            body: input.body(part),
+            failureStatus,
+            headers,
+            name: input.name,
+            rejected: input.rejected,
+            retries,
+            signal,
+            sleep,
+            timeout,
+            url
+          }),
+        false
+      )
   })
 
   return {

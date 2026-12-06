@@ -544,6 +544,154 @@ describe('a failed send', () => {
   })
 })
 
+const eight = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h']
+const atMostTwo = (messages: string[]) => (messages.length > 2 ? 413 : 200)
+
+describe('a 413 response', () => {
+  interface Dropped {
+    count: number
+    reason: 'closed' | 'queue-full' | 'rejected' | 'send-failed'
+  }
+
+  interface Request {
+    messages: string[]
+    status: number
+  }
+
+  /**
+   * Answers each request with `statusFor` its messages, logs `messages`,
+   * flushes, and returns every request in the order it was made. A request
+   * answered with success reports `rejectedFor` its messages as not stored.
+   */
+  const sendAnsweredBy = async (
+    messages: string[],
+    statusFor: (messages: string[]) => number,
+    rejectedFor: (messages: string[]) => number = () => 0
+  ) => {
+    const requests: Request[] = []
+    const onDropped = mock((_info: Dropped) => {})
+    const onError = mock((_error: unknown) => {})
+    const original = globalThis.fetch
+    globalThis.fetch = ((_url: string, init?: RequestInit) => {
+      const sent = JSON.parse(String(init?.body)) as string[]
+      const status = statusFor(sent)
+      requests.push({ messages: sent, status })
+      return Promise.resolve(
+        Response.json({ rejected: rejectedFor(sent) }, { status })
+      )
+    }) as unknown as typeof fetch
+    try {
+      const transport = createHttpTransport({
+        body: entries => JSON.stringify(entries.map(e => e.message)),
+        headers: {},
+        name: 'Test',
+        options: {
+          flushIntervalMs: 60_000,
+          maxBatchSize: 100,
+          onDropped,
+          onError,
+          retries: 0
+        },
+        rejected: answer => {
+          const count = (answer as { rejected?: number }).rejected
+          return count ? { count } : undefined
+        },
+        url: 'https://ingest.example/v1'
+      })
+      for (const message of messages) {
+        transport.log('INFO', message)
+      }
+      const flushed = await transport.flush().then(
+        () => {},
+        (error: unknown) => error as Error
+      )
+      return { flushed, onDropped, onError, requests }
+    } finally {
+      globalThis.fetch = original
+    }
+  }
+
+  const delivered = (requests: Request[]): string[] =>
+    requests.filter(r => r.status === 200).flatMap(r => r.messages)
+
+  test('splits the batch until every record is delivered', async () => {
+    const { flushed, onDropped, requests } = await sendAnsweredBy(
+      eight,
+      atMostTwo
+    )
+
+    expect(flushed).toBeUndefined()
+    expect(delivered(requests).toSorted()).toEqual(eight)
+    expect(onDropped).not.toHaveBeenCalled()
+  })
+
+  test('delivers the halves in the order they were logged', async () => {
+    const { requests } = await sendAnsweredBy(eight, atMostTwo)
+
+    expect(delivered(requests)).toEqual(eight)
+  })
+
+  test('rejects only a record too large by itself', async () => {
+    const { flushed, onDropped, onError, requests } = await sendAnsweredBy(
+      ['a', 'big', 'b', 'c'],
+      messages => (messages.includes('big') ? 413 : 200)
+    )
+
+    expect(flushed).toBeUndefined()
+    expect(delivered(requests)).toEqual(['a', 'b', 'c'])
+    expect(onDropped.mock.calls).toEqual([[{ count: 1, reason: 'rejected' }]])
+    expect(onError).toHaveBeenCalledTimes(1)
+    const [error] = onError.mock.calls[0] ?? []
+    expect((error as Error).message).toContain('413')
+  })
+
+  test('counts what each half rejected, bounded by that half', async () => {
+    const { flushed, onDropped } = await sendAnsweredBy(
+      ['a', 'b', 'c', 'd'],
+      atMostTwo,
+      messages => {
+        if (messages.includes('a')) {
+          return 50
+        }
+        return messages.includes('c') ? 1 : 0
+      }
+    )
+
+    expect(flushed).toBeUndefined()
+    expect(onDropped.mock.calls).toEqual([[{ count: 3, reason: 'rejected' }]])
+  })
+
+  test('fails a lone record too large by itself, as before', async () => {
+    const { flushed, onDropped, requests } = await sendAnsweredBy(
+      ['big'],
+      () => 413
+    )
+
+    expect(flushed?.message).toContain('HTTP 413')
+    expect(requests).toHaveLength(1)
+    expect(onDropped.mock.calls).toEqual([
+      [{ count: 1, reason: 'send-failed' }]
+    ])
+  })
+
+  test('fails the whole batch when a half fails for another reason', async () => {
+    const { flushed, onDropped } = await sendAnsweredBy(
+      ['a', 'b', 'c', 'd'],
+      messages => {
+        if (messages.length > 2) {
+          return 413
+        }
+        return messages.includes('c') ? 400 : 200
+      }
+    )
+
+    expect(flushed?.message).toContain('HTTP 400')
+    expect(onDropped.mock.calls).toEqual([
+      [{ count: 4, reason: 'send-failed' }]
+    ])
+  })
+})
+
 describe('postWithRetry', () => {
   test('sends ingest requests with redirect: error', async () => {
     const stub = stubFetch([{ status: 200 }])
