@@ -4,7 +4,7 @@ import type { LogDetails, LogLevel, Transport } from './interfaces'
 const DEFAULT_MAX_DEPTH = 8
 const DEFAULT_MAX_QUEUE = 1000
 const MAX_CONCURRENT_CALLS = 8
-const REPORT_INTERVAL_MS = 5000
+const STDERR_REPORT_INTERVAL_MS = 5000
 
 const CIRCULAR_REF = '[Circular]'
 
@@ -77,7 +77,16 @@ export interface NeuralRedactionOptions {
     count: number
     reason: 'closed' | 'queue-full' | 'redaction-failed'
   }) => void
-  /** Called when loading, redaction or the wrapped transport's `log()` fails, and when a record is dropped because the queue is full. */
+  /**
+   * Called when loading, redaction or the wrapped transport's `log()` fails,
+   * and when a record is dropped because the queue is full. Without it, each
+   * kind of failure (a failed load, a failed redaction, a failed delivery, a
+   * full queue) is written to stderr as one line, at most once every five
+   * seconds per kind. For a full queue the line gives the queue size. For the
+   * other kinds it names the error's class and, when it is a short
+   * identifier, its code, and never its message, stack or other fields, which
+   * can hold the unredacted record.
+   */
   onError?: (error: unknown) => void
   /**
    * What to do with a record the model could not process. `'drop'` keeps the
@@ -110,6 +119,14 @@ export interface RedactingTransport extends Transport {
 }
 
 type Limiter = <T>(task: () => Promise<T>) => Promise<T>
+
+interface QueuedRecord {
+  level: LogLevel
+  message: string
+  meta?: Record<string, unknown>
+  /** When the record was logged, fixed when it was queued. */
+  time: Date
+}
 
 interface WalkContext {
   callOptions: NeuralCallOptions
@@ -357,10 +374,67 @@ const settlesBefore = async (
   }
 }
 
-const queueFullError = (maxQueue: number): Error =>
-  new Error(
-    `[logixlysia] desertant: ${maxQueue} records already awaiting redaction; record dropped`
-  )
+const queueFullMessage = (maxQueue: number): string =>
+  `[logixlysia] desertant: ${maxQueue} records already awaiting redaction; record dropped`
+
+type FailureKind = 'delivery' | 'load' | 'queue-full' | 'redaction'
+
+// loadRedactorOnce keeps a rejected load, so a model that failed to load stays
+// failed for the life of the transport.
+const FAILURE_DESCRIPTIONS = {
+  delivery: 'the wrapped transport failed to deliver a record',
+  load: {
+    drop: 'the model failed to load and is not retried, so every record is dropped for the life of this transport',
+    forward:
+      'the model failed to load and is not retried, so every record is forwarded unredacted for the life of this transport'
+  },
+  redaction: 'the model failed to redact a record'
+} as const
+
+const IDENTIFIER_PATTERN = /^[A-Za-z_$][\w$]{0,63}$/u
+
+/**
+ * Reads `error[key]` only when it is a short identifier such as `TypeError` or
+ * `ENOENT`. Anything else, including a getter that throws, gives `undefined`:
+ * a reassigned name or code can hold the record's text.
+ */
+const readIdentifier = (
+  error: unknown,
+  key: 'code' | 'name'
+): string | undefined => {
+  if (
+    error === null ||
+    (typeof error !== 'object' && typeof error !== 'function')
+  ) {
+    return undefined
+  }
+  try {
+    const value: unknown = Reflect.get(error, key)
+    return typeof value === 'string' && IDENTIFIER_PATTERN.test(value)
+      ? value
+      : undefined
+  } catch {
+    return undefined
+  }
+}
+
+// An error from the model or the wrapped transport can carry the record it
+// failed on, so only its name and code are printed: its message, cause and
+// other fields could put the unredacted record on stderr.
+const describeFailure = (
+  kind: Exclude<FailureKind, 'queue-full'>,
+  error: unknown,
+  onFailure: 'drop' | 'forward'
+): string => {
+  const description =
+    kind === 'load'
+      ? FAILURE_DESCRIPTIONS.load[onFailure]
+      : FAILURE_DESCRIPTIONS[kind]
+  const name = readIdentifier(error, 'name') ?? 'Error'
+  const code = readIdentifier(error, 'code')
+  const detail = code === undefined ? name : `${name}, code ${code}`
+  return `[logixlysia] redaction transport: ${description} (${detail}); pass onError to receive the full error`
+}
 
 /**
  * Wraps a transport so every record is passed through a PII model before it is
@@ -400,16 +474,29 @@ export const withRedaction = (
   let closed = false
   /** Set when a close gave up on the records still waiting for the model. */
   let abandoned = false
-  let lastReportedAt = 0
+  const lastReportedAt = new Map<FailureKind, number>()
 
-  const report = (error: unknown): void => {
-    if (onError === undefined) {
+  const writeToStderr = (kind: FailureKind, error: unknown): void => {
+    try {
       const now = Date.now()
-      if (now - lastReportedAt < REPORT_INTERVAL_MS) {
+      const last = lastReportedAt.get(kind) ?? Number.NEGATIVE_INFINITY
+      if (now - last < STDERR_REPORT_INTERVAL_MS) {
         return
       }
-      lastReportedAt = now
-      console.error('[logixlysia] redaction transport failed:', error)
+      lastReportedAt.set(kind, now)
+      console.error(
+        kind === 'queue-full'
+          ? queueFullMessage(maxQueue)
+          : describeFailure(kind, error, onFailure)
+      )
+    } catch {
+      // Reporting a failure must not take the log pipeline with it.
+    }
+  }
+
+  const report = (kind: FailureKind, error: unknown): void => {
+    if (onError === undefined) {
+      writeToStderr(kind, error)
       return
     }
     try {
@@ -439,7 +526,7 @@ export const withRedaction = (
     try {
       await delivery
     } catch (error) {
-      report(error)
+      report('delivery', error)
     } finally {
       release()
     }
@@ -494,6 +581,67 @@ export const withRedaction = (
     }
   }
 
+  const deliverRecord = (record: QueuedRecord): void => {
+    try {
+      deliver(record.level, record.message, record.meta, record.time)
+    } catch (error) {
+      report('delivery', error)
+    }
+  }
+
+  const failRecord = (
+    kind: 'load' | 'redaction',
+    error: unknown,
+    record: QueuedRecord
+  ): void => {
+    if (abandoned) {
+      return
+    }
+    report(kind, error)
+    if (onFailure === 'forward') {
+      deliverRecord(record)
+      return
+    }
+    notifyDropped('redaction-failed')
+  }
+
+  const redactAndDeliver = async (record: QueuedRecord): Promise<void> => {
+    if (abandoned) {
+      return
+    }
+
+    let redactor: NeuralRedactor
+    try {
+      redactor = await getRedactor()
+    } catch (error) {
+      failRecord('load', error, record)
+      return
+    }
+    if (abandoned) {
+      return
+    }
+
+    let redacted: { message: string; meta?: Record<string, unknown> }
+    try {
+      redacted = await withCallGroup(redactor, group =>
+        redactRecord(redactor, record.message, record.meta, group)
+      )
+    } catch (error) {
+      failRecord('redaction', error, record)
+      return
+    }
+    if (abandoned) {
+      return
+    }
+
+    deliverRecord({
+      level: record.level,
+      message: redacted.message,
+      meta: redacted.meta,
+      time: record.time
+    })
+  }
+
   const log = (
     level: LogLevel,
     message: string,
@@ -505,49 +653,12 @@ export const withRedaction = (
       return
     }
     const time = details?.time ?? new Date()
-    const accepted = queue.push(async () => {
-      if (abandoned) {
-        return
-      }
-
-      let redacted: { message: string; meta?: Record<string, unknown> }
-      try {
-        const redactor = await getRedactor()
-        if (abandoned) {
-          return
-        }
-        redacted = await withCallGroup(redactor, group =>
-          redactRecord(redactor, message, meta, group)
-        )
-      } catch (error) {
-        if (abandoned) {
-          return
-        }
-        report(error)
-        if (onFailure !== 'forward') {
-          notifyDropped('redaction-failed')
-          return
-        }
-        try {
-          deliver(level, message, meta, time)
-        } catch (deliveryError) {
-          report(deliveryError)
-        }
-        return
-      }
-      if (abandoned) {
-        return
-      }
-
-      try {
-        deliver(level, redacted.message, redacted.meta, time)
-      } catch (error) {
-        report(error)
-      }
-    })
+    const accepted = queue.push(() =>
+      redactAndDeliver({ level, message, meta, time })
+    )
 
     if (!accepted) {
-      report(queueFullError(maxQueue))
+      report('queue-full', new Error(queueFullMessage(maxQueue)))
       notifyDropped('queue-full')
     }
   }

@@ -1,8 +1,12 @@
 import { describe, expect, test } from 'bun:test'
-import { createPostHogTransport } from '../../src/posthog'
+import {
+  createPostHogLogsTransport,
+  createPostHogTransport
+} from '../../src/posthog'
 import { stubEnv, stubFetch } from './helpers'
 
 const CLEAR_ENV = {
+  OTEL_SERVICE_NAME: undefined,
   POSTHOG_API_KEY: undefined,
   POSTHOG_HOST: undefined
 }
@@ -15,6 +19,53 @@ interface CaptureBatch {
     properties: Record<string, unknown>
     timestamp: string
   }[]
+}
+
+interface OtlpAttribute {
+  key: string
+  value: Record<string, unknown>
+}
+
+interface OtlpPayload {
+  resourceLogs: {
+    resource: { attributes: OtlpAttribute[] }
+    scopeLogs: {
+      logRecords: {
+        attributes: OtlpAttribute[]
+        body: { stringValue: string }
+        severityText: string
+      }[]
+    }[]
+  }[]
+}
+
+const logRecords = (body: string | undefined) =>
+  (JSON.parse(body ?? '{}') as OtlpPayload).resourceLogs[0]?.scopeLogs[0]
+    ?.logRecords ?? []
+
+const attribute = (attributes: OtlpAttribute[] | undefined, key: string) =>
+  attributes?.find(entry => entry.key === key)?.value
+
+const serviceNamesSent = async (
+  env: Record<string, string | undefined>,
+  options: Parameters<typeof createPostHogLogsTransport>[0]
+) => {
+  const restoreEnv = stubEnv({ ...CLEAR_ENV, ...env })
+  const stub = stubFetch()
+  try {
+    const transport = createPostHogLogsTransport({
+      apiKey: 'phc_test',
+      ...options
+    })
+    transport.log('INFO', 'hi')
+    await transport.flush()
+    const resource = (JSON.parse(stub.calls[0]?.body ?? '{}') as OtlpPayload)
+      .resourceLogs[0]?.resource.attributes
+    return resource?.filter(entry => entry.key === 'service.name')
+  } finally {
+    stub.restore()
+    restoreEnv()
+  }
 }
 
 describe('logixlysia/posthog', () => {
@@ -145,6 +196,269 @@ describe('logixlysia/posthog', () => {
       expect(payload.batch[0]?.properties).toMatchObject({
         level: 'ERROR',
         message: 'real'
+      })
+    } finally {
+      stub.restore()
+      restoreEnv()
+    }
+  })
+})
+
+describe('createPostHogLogsTransport', () => {
+  test('throws without an API key', () => {
+    const restoreEnv = stubEnv(CLEAR_ENV)
+    try {
+      expect(() => createPostHogLogsTransport()).toThrow('POSTHOG_API_KEY')
+    } finally {
+      restoreEnv()
+    }
+  })
+
+  test('posts OTLP logs to the logs endpoint with the project token', async () => {
+    const restoreEnv = stubEnv({ ...CLEAR_ENV, POSTHOG_API_KEY: 'phc_test' })
+    const stub = stubFetch()
+    try {
+      const transport = createPostHogLogsTransport()
+      transport.log('INFO', 'hello', { status: 200 })
+      await transport.flush()
+
+      const [call] = stub.calls
+      expect(call?.url).toBe('https://us.i.posthog.com/i/v1/logs')
+      expect(call?.headers.authorization).toBe('Bearer phc_test')
+      expect(call?.body).not.toContain('api_key')
+      const records = logRecords(call?.body)
+      expect(records).toHaveLength(1)
+      expect(records[0]?.body.stringValue).toBe('hello')
+      expect(records[0]?.severityText).toBe('INFO')
+    } finally {
+      stub.restore()
+      restoreEnv()
+    }
+  })
+
+  test('honours host from the option and from POSTHOG_HOST, without a trailing slash', async () => {
+    const restoreEnv = stubEnv({
+      ...CLEAR_ENV,
+      POSTHOG_API_KEY: 'phc_test',
+      POSTHOG_HOST: 'https://eu.i.posthog.com/'
+    })
+    const stub = stubFetch()
+    try {
+      const fromEnv = createPostHogLogsTransport()
+      fromEnv.log('INFO', 'env')
+      await fromEnv.flush()
+      const fromOption = createPostHogLogsTransport({
+        host: 'https://posthog.example.com//'
+      })
+      fromOption.log('INFO', 'option')
+      await fromOption.flush()
+
+      expect(stub.calls.map(call => call.url)).toEqual([
+        'https://eu.i.posthog.com/i/v1/logs',
+        'https://posthog.example.com/i/v1/logs'
+      ])
+    } finally {
+      stub.restore()
+      restoreEnv()
+    }
+  })
+
+  test('links a log to a person and a session', async () => {
+    const restoreEnv = stubEnv(CLEAR_ENV)
+    const stub = stubFetch()
+    try {
+      const transport = createPostHogLogsTransport({ apiKey: 'phc_test' })
+      transport.log('INFO', 'named', {
+        context: { sessionId: 'sess_1', userId: 'user_1' }
+      })
+      transport.log('INFO', 'numeric', { context: { userId: 42 } })
+      await transport.flush()
+
+      const [named, numeric] = logRecords(stub.calls[0]?.body)
+      expect(attribute(named?.attributes, 'posthogDistinctId')).toEqual({
+        stringValue: 'user_1'
+      })
+      expect(attribute(named?.attributes, 'sessionId')).toEqual({
+        stringValue: 'sess_1'
+      })
+      expect(attribute(numeric?.attributes, 'posthogDistinctId')).toEqual({
+        stringValue: '42'
+      })
+    } finally {
+      stub.restore()
+      restoreEnv()
+    }
+  })
+
+  test('sends no person link when the field resolves to nothing', async () => {
+    const restoreEnv = stubEnv(CLEAR_ENV)
+    const stub = stubFetch()
+    try {
+      const transport = createPostHogLogsTransport({ apiKey: 'phc_test' })
+      transport.log('INFO', 'anonymous', { context: { userId: '' } })
+      transport.log('INFO', 'no context')
+      await transport.flush()
+
+      const records = logRecords(stub.calls[0]?.body)
+      expect(records).toHaveLength(2)
+      for (const record of records) {
+        expect(
+          attribute(record.attributes, 'posthogDistinctId')
+        ).toBeUndefined()
+        expect(attribute(record.attributes, 'sessionId')).toBeUndefined()
+      }
+    } finally {
+      stub.restore()
+      restoreEnv()
+    }
+  })
+
+  test('distinctIdField and sessionIdField choose other meta paths', async () => {
+    const restoreEnv = stubEnv(CLEAR_ENV)
+    const stub = stubFetch()
+    try {
+      const transport = createPostHogLogsTransport({
+        apiKey: 'phc_test',
+        distinctIdField: 'context.accountId',
+        sessionIdField: 'session.id'
+      })
+      transport.log('INFO', 'custom', {
+        context: {
+          accountId: 'acct_1',
+          sessionId: 'ignored',
+          userId: 'ignored'
+        },
+        session: { id: 'sess_9' }
+      })
+      await transport.flush()
+
+      const [record] = logRecords(stub.calls[0]?.body)
+      expect(attribute(record?.attributes, 'posthogDistinctId')).toEqual({
+        stringValue: 'acct_1'
+      })
+      expect(attribute(record?.attributes, 'sessionId')).toEqual({
+        stringValue: 'sess_9'
+      })
+    } finally {
+      stub.restore()
+      restoreEnv()
+    }
+  })
+
+  test('uses service.name from resourceAttributes when serviceName is unset', async () => {
+    expect(
+      await serviceNamesSent(
+        {},
+        { resourceAttributes: { 'service.name': 'from-attributes' } }
+      )
+    ).toEqual([
+      { key: 'service.name', value: { stringValue: 'from-attributes' } }
+    ])
+  })
+
+  test('falls back to OTEL_SERVICE_NAME', async () => {
+    expect(
+      await serviceNamesSent({ OTEL_SERVICE_NAME: 'from-env' }, {})
+    ).toEqual([{ key: 'service.name', value: { stringValue: 'from-env' } }])
+  })
+
+  test('serviceName wins over resourceAttributes and OTEL_SERVICE_NAME', async () => {
+    expect(
+      await serviceNamesSent(
+        { OTEL_SERVICE_NAME: 'from-env' },
+        {
+          resourceAttributes: { 'service.name': 'from-attributes' },
+          serviceName: 'from-option'
+        }
+      )
+    ).toEqual([{ key: 'service.name', value: { stringValue: 'from-option' } }])
+  })
+
+  test('resourceAttributes service.name wins over OTEL_SERVICE_NAME', async () => {
+    expect(
+      await serviceNamesSent(
+        { OTEL_SERVICE_NAME: 'from-env' },
+        { resourceAttributes: { 'service.name': 'from-attributes' } }
+      )
+    ).toEqual([
+      { key: 'service.name', value: { stringValue: 'from-attributes' } }
+    ])
+  })
+
+  test('defaults service.name to logixlysia', async () => {
+    expect(await serviceNamesSent({}, {})).toEqual([
+      { key: 'service.name', value: { stringValue: 'logixlysia' } }
+    ])
+  })
+
+  test('the resolved person and session win over same-named meta keys', async () => {
+    const restoreEnv = stubEnv(CLEAR_ENV)
+    const stub = stubFetch()
+    try {
+      const transport = createPostHogLogsTransport({ apiKey: 'phc_test' })
+      transport.log('INFO', 'resolved', {
+        context: { sessionId: 'sess_1', userId: 'user_1' },
+        posthogDistinctId: 'from-meta',
+        sessionId: 'from-meta'
+      })
+      transport.log('INFO', 'unresolved', {
+        posthogDistinctId: 'kept',
+        sessionId: 'kept-session'
+      })
+      await transport.flush()
+
+      const [resolved, unresolved] = logRecords(stub.calls[0]?.body)
+      const keyed = (
+        record: typeof resolved,
+        key: string
+      ): OtlpAttribute[] | undefined =>
+        record?.attributes.filter(entry => entry.key === key)
+      expect(keyed(resolved, 'posthogDistinctId')).toEqual([
+        { key: 'posthogDistinctId', value: { stringValue: 'user_1' } }
+      ])
+      expect(keyed(resolved, 'sessionId')).toEqual([
+        { key: 'sessionId', value: { stringValue: 'sess_1' } }
+      ])
+      expect(keyed(unresolved, 'posthogDistinctId')).toEqual([
+        { key: 'posthogDistinctId', value: { stringValue: 'kept' } }
+      ])
+      expect(keyed(unresolved, 'sessionId')).toEqual([
+        { key: 'sessionId', value: { stringValue: 'kept-session' } }
+      ])
+    } finally {
+      stub.restore()
+      restoreEnv()
+    }
+  })
+
+  test('uses serviceName for the service.name resource attribute', async () => {
+    const restoreEnv = stubEnv(CLEAR_ENV)
+    const stub = stubFetch()
+    try {
+      const defaults = createPostHogLogsTransport({ apiKey: 'phc_test' })
+      defaults.log('INFO', 'default')
+      await defaults.flush()
+      const named = createPostHogLogsTransport({
+        apiKey: 'phc_test',
+        resourceAttributes: { 'deployment.environment': 'prod' },
+        serviceName: 'billing-api'
+      })
+      named.log('INFO', 'named')
+      await named.flush()
+
+      const resources = stub.calls.map(
+        call =>
+          (JSON.parse(call.body) as OtlpPayload).resourceLogs[0]?.resource
+            .attributes
+      )
+      expect(attribute(resources[0], 'service.name')).toEqual({
+        stringValue: 'logixlysia'
+      })
+      expect(attribute(resources[1], 'service.name')).toEqual({
+        stringValue: 'billing-api'
+      })
+      expect(attribute(resources[1], 'deployment.environment')).toEqual({
+        stringValue: 'prod'
       })
     } finally {
       stub.restore()

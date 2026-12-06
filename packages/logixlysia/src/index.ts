@@ -165,14 +165,14 @@ interface RequestRecord {
 }
 
 /**
- * Whether what a request threw is a `status()` result, which is a response
- * and not an error. Inspecting a thrown value can itself throw (a getter on
- * a hand-built object), and that must never reach the request, so such a
- * value counts as an error.
+ * Whether what a request threw is an answer, a `Response` or a `status()`
+ * result, which Elysia sends as the response and is not an error. Inspecting
+ * a thrown value can itself throw (a getter on a hand-built object), and that
+ * must never reach the request, so such a value counts as an error.
  */
-const threwStatusResponse = (thrown: unknown): boolean => {
+const threwAnswer = (thrown: unknown): boolean => {
   try {
-    return isStatusResponse(thrown)
+    return thrown instanceof Response || isStatusResponse(thrown)
   } catch {
     return false
   }
@@ -716,10 +716,11 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
    * The final line for a request whose response Elysia has produced. Runs
    * once, with the status the client got. A request whose body is still
    * streaming is finished by the stream wrapper instead. A thrown value that
-   * is not Elysia's own status() result is an error whatever the status the
-   * client got (a later onError may have mapped it to a 3xx, or a streamed
-   * body may have failed after a 200 went out); a thrown status() result is
-   * an error only when its code says so.
+   * is neither a `Response` nor Elysia's own status() result is an error
+   * whatever the status the client got (a later onError may have mapped it to
+   * a 3xx, or a streamed body may have failed after a 200 went out); a thrown
+   * status() result is an error only when its code says so, and a thrown
+   * `Response` is logged like a returned one, its body left unread.
    */
   const finishRequest = (
     request: Request,
@@ -731,7 +732,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       return
     }
     record.phase = 'closed'
-    const answered = threwStatusResponse(record.error)
+    const answered = threwAnswer(record.error)
     const error = answered ? undefined : record.error
     const owner = lineOwners.get(request)
     const lineWrittenByAnotherInstance =
@@ -758,7 +759,12 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
         error
       )
       if (!isExcluded(request)) {
-        if (record.error !== undefined && (status >= 400 || !answered)) {
+        // A thrown status() still takes its message from its body; a thrown
+        // Response is logged like a returned one, its body left unread.
+        const thrownLine = answered
+          ? status >= 400 && !(record.error instanceof Response)
+          : record.error !== undefined
+        if (thrownLine) {
           logger.handleHttpError(request, record.error, { ...store, status })
         } else if (!hidesAccessLine(request, status)) {
           emitAccessLine(request, status, store)

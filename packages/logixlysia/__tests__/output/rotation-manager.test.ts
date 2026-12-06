@@ -1,8 +1,11 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test'
 import { promises as fs } from 'node:fs'
+import type { FileHandle } from 'node:fs/promises'
 import path from 'node:path'
+import { Readable } from 'node:stream'
 import { gunzipSync } from 'node:zlib'
 import {
+  compressFile,
   getRotatedFileName,
   performRotation,
   shouldRotate
@@ -11,6 +14,13 @@ import { permBits } from '../_helpers/perm-bits'
 import { createTempDir, removeTempDir } from '../_helpers/tmp'
 
 const DAY_MS = 86_400_000
+
+// A read that gives one chunk and then fails, as a disk error mid-file would.
+const brokenRead = async function* brokenRead(): AsyncGenerator<Buffer> {
+  yield Buffer.from('first chunk')
+  await Promise.resolve()
+  throw new Error('EIO: i/o error, read')
+}
 
 describe('getRotatedFileName', () => {
   test('formats a fixed date deterministically', () => {
@@ -146,13 +156,13 @@ describe('performRotation retention', () => {
       })
     )
 
-    const originalWriteFile = fs.writeFile.bind(fs)
-    const writeFileSpy = spyOn(fs, 'writeFile').mockImplementation(
+    const originalOpen = fs.open.bind(fs)
+    const openSpy = spyOn(fs, 'open').mockImplementation(
       async (target, ...args) => {
         if (String(target).endsWith('.gz')) {
           throw new Error('EISDIR: illegal operation on a directory')
         }
-        return await originalWriteFile(target, ...args)
+        return await originalOpen(target, ...args)
       }
     )
 
@@ -164,7 +174,7 @@ describe('performRotation retention', () => {
     try {
       await performRotation(filePath, { compress: true, maxFiles: 1 }, onError)
     } finally {
-      writeFileSpy.mockRestore()
+      openSpy.mockRestore()
     }
 
     expect(errorCount).toBe(1)
@@ -223,5 +233,88 @@ describe('performRotation compression', () => {
     expect(archives).toHaveLength(1)
     const { mode } = await fs.stat(path.join(dir, archives[0]))
     expect(permBits(mode)).toBe('600')
+  })
+
+  test('a failed compression leaves the rotated file and no partial archive', async () => {
+    const rotatedPath = path.join(dir, 'rotated.log')
+    await fs.writeFile(rotatedPath, 'rotated content')
+    const archivePath = `${rotatedPath}.gz`
+    await fs.mkdir(archivePath)
+
+    let errorCount = 0
+    const onError = () => {
+      errorCount += 1
+    }
+
+    await compressFile(rotatedPath, onError)
+
+    expect(errorCount).toBe(1)
+    expect(await fs.readFile(rotatedPath, 'utf-8')).toBe('rotated content')
+    const archiveStat = await fs.stat(archivePath)
+    expect(archiveStat.isDirectory()).toBe(true)
+    expect(await fs.readdir(archivePath)).toEqual([])
+  })
+
+  test('a compression that fails part-way removes the partial archive', async () => {
+    const rotatedPath = path.join(dir, 'rotated.log')
+    await fs.writeFile(rotatedPath, 'rotated content')
+
+    const opened: FileHandle[] = []
+    const originalOpen = fs.open.bind(fs)
+    const openSpy = spyOn(fs, 'open').mockImplementation(
+      async (target, ...args) => {
+        const handle = await originalOpen(target, ...args)
+        opened.push(handle)
+        return target === rotatedPath
+          ? Object.assign(handle, {
+              createReadStream: () => Readable.from(brokenRead())
+            })
+          : handle
+      }
+    )
+
+    const errors: unknown[] = []
+    try {
+      await compressFile(rotatedPath, error => errors.push(error))
+    } finally {
+      openSpy.mockRestore()
+    }
+
+    expect(errors).toHaveLength(1)
+    expect((errors[0] as Error).message).toContain('EIO')
+    expect(await fs.readFile(rotatedPath, 'utf-8')).toBe('rotated content')
+    expect(await fs.readdir(dir)).toEqual(['rotated.log'])
+    // The stand-in read stream does not own its handle, so only the
+    // compression itself can have closed it.
+    const states = await Promise.all(
+      opened.map(handle =>
+        handle.stat().then(
+          () => 'open',
+          () => 'closed'
+        )
+      )
+    )
+    expect(states).toEqual(['closed', 'closed'])
+  })
+
+  test('compresses a file larger than one stream chunk', async () => {
+    const filePath = path.join(dir, 'app.log')
+    const lines: string[] = []
+    for (let index = 0; index < 5200; index += 1) {
+      lines.push(
+        `{"level":"info","seq":${index},"msg":"request ${(index * 7919) % 104_729} handled"}`
+      )
+    }
+    const content = `${lines.join('\n')}\n`
+    expect(Buffer.byteLength(content)).toBeGreaterThan(256 * 1024)
+    await fs.writeFile(filePath, content)
+
+    await performRotation(filePath, { compress: true })
+
+    const entries = await fs.readdir(dir)
+    const archive = entries.find(name => name.endsWith('.gz'))
+    expect(archive).toBeDefined()
+    const packed = await fs.readFile(path.join(dir, archive ?? ''))
+    expect(gunzipSync(packed).equals(Buffer.from(content))).toBe(true)
   })
 })

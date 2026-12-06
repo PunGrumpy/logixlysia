@@ -55,6 +55,23 @@ const sentResource = async (
   }
 }
 
+const sentUrl = async (
+  env: Record<string, string>,
+  options: OtlpTransportOptions = {}
+) => {
+  const restoreEnv = stubEnv({ ...CLEAR_ENV, ...env })
+  const stub = stubFetch()
+  try {
+    const transport = createOtlpTransport(options)
+    transport.log('INFO', 'hi')
+    await transport.flush()
+    return stub.calls[0]?.url
+  } finally {
+    stub.restore()
+    restoreEnv()
+  }
+}
+
 const stringAttribute = (key: string, stringValue: string) => ({
   key,
   value: { stringValue }
@@ -101,6 +118,23 @@ describe('logixlysia/otlp', () => {
       stub.restore()
       restoreEnv()
     }
+  })
+
+  test.each([
+    ['http://collector:4318', 'http://collector:4318/v1/logs'],
+    ['http://collector:4318/v1/logs', 'http://collector:4318/v1/logs'],
+    ['http://collector:4318/v1/logs/', 'http://collector:4318/v1/logs'],
+    ['http://collector:4318/otlp', 'http://collector:4318/otlp/v1/logs']
+  ])('endpoint %s sends to %s', async (endpoint, expected) => {
+    expect(await sentUrl({}, { endpoint })).toBe(expected)
+  })
+
+  test('accepts a full logs URL in OTEL_EXPORTER_OTLP_ENDPOINT', async () => {
+    expect(
+      await sentUrl({
+        OTEL_EXPORTER_OTLP_ENDPOINT: 'http://collector:4318/v1/logs'
+      })
+    ).toBe('http://collector:4318/v1/logs')
   })
 
   test('puts OTEL_RESOURCE_ATTRIBUTES on the resource', async () => {
@@ -329,6 +363,33 @@ describe('logixlysia/otlp', () => {
           attribute => attribute.key === 'context.trace_id'
         )
       ).toBe(true)
+    } finally {
+      stub.restore()
+      restoreEnv()
+    }
+  })
+
+  test('sets no spanId from context.parent_span_id', async () => {
+    const restoreEnv = stubEnv(CLEAR_ENV)
+    const stub = stubFetch()
+    try {
+      const transport = createOtlpTransport({
+        endpoint: 'http://collector:4318'
+      })
+      transport.log('INFO', 'hi', {
+        context: {
+          parent_span_id: 'b7ad6b7169203331',
+          trace_flags: '01',
+          trace_id: '0af7651916cd43dd8448eb211c80319c'
+        }
+      })
+      await transport.flush()
+
+      const payload = JSON.parse(stub.calls[0]?.body ?? '{}') as OtlpPayload
+      const record = payload.resourceLogs[0]?.scopeLogs[0]?.logRecords[0]
+      expect(record?.traceId).toBe('0af7651916cd43dd8448eb211c80319c')
+      expect(record?.flags).toBe(1)
+      expect(record && 'spanId' in record).toBe(false)
     } finally {
       stub.restore()
       restoreEnv()

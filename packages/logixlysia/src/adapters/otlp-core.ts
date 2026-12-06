@@ -5,6 +5,7 @@ import {
   getPath,
   isPlainObject,
   OTEL_SEVERITY,
+  stripTrailingSlashes,
   toUnixNanos
 } from './shared'
 import type {
@@ -113,7 +114,15 @@ const rejectedLogRecords = (response: unknown): RejectedEntries | undefined => {
   }
 }
 
+const LOGS_PATH = '/v1/logs'
+
+export const logsUrl = (baseUrl: string): string => {
+  const url = stripTrailingSlashes(baseUrl)
+  return url.endsWith(LOGS_PATH) ? url : `${url}${LOGS_PATH}`
+}
+
 export interface OtlpCoreInput {
+  attributes?: (entry: LogEntry) => Record<string, FlatValue>
   headers: Record<string, string>
   name: string
   options: BatchTransportOptions
@@ -140,6 +149,11 @@ export const createOtlpCore = (input: OtlpCoreInput): AdapterTransport => {
     'service.name': input.serviceName
   })
 
+  const recordAttributes = (entry: LogEntry): Record<string, FlatValue> => {
+    const flat = flattenMeta(entry.meta)
+    return input.attributes ? { ...flat, ...input.attributes(entry) } : flat
+  }
+
   const body = (entries: LogEntry[]): string =>
     JSON.stringify({
       resourceLogs: [
@@ -148,7 +162,7 @@ export const createOtlpCore = (input: OtlpCoreInput): AdapterTransport => {
           scopeLogs: [
             {
               logRecords: entries.map(entry => ({
-                attributes: toOtlpAttributes(flattenMeta(entry.meta)),
+                attributes: toOtlpAttributes(recordAttributes(entry)),
                 body: { stringValue: defaultBody(entry) },
                 ...traceFields(entry.meta),
                 severityNumber: OTEL_SEVERITY[entry.level],

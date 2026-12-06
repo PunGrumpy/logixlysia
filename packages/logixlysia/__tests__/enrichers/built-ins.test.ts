@@ -17,15 +17,17 @@ const SPAN_ID = '00f067aa0ba902b7'
 describe('traceparentEnricher', () => {
   const enricher = traceparentEnricher()
 
-  test('parses a valid version 00 header', () => {
+  test("records the header's span as the caller's, not the request's", () => {
     const fields = enricher.request?.(
-      requestWith({ traceparent: `00-${TRACE_ID}-${SPAN_ID}-01` })
+      requestWith({
+        traceparent: '00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01'
+      })
     )
 
-    expect(fields).toEqual({
-      span_id: SPAN_ID,
+    expect(fields).toStrictEqual({
+      parent_span_id: 'b7ad6b7169203331',
       trace_flags: '01',
-      trace_id: TRACE_ID,
+      trace_id: '0af7651916cd43dd8448eb211c80319c',
       trace_sampled: true
     })
   })

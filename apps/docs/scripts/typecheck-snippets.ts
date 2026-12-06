@@ -3,8 +3,9 @@ import path from 'node:path'
 import { Glob, spawn } from 'bun'
 
 // Review alone has not kept the pages true to the package, so every ```ts
-// block compiles against packages/logixlysia/src and a renamed option or a
-// dropped export fails CI instead of a reader's build. `check=skip` exempts a
+// block, on the pages and in the README and the skill users install, compiles
+// against packages/logixlysia/src and a renamed option or a dropped export
+// fails CI instead of a reader's build. `check=skip` exempts a
 // sketch, and `check=expect-errors` requires a block that shows a compile
 // error on purpose to keep failing. Markers contain `=` because Blume shows
 // the first bare token after the language as the block's title.
@@ -15,6 +16,7 @@ const CONTENT_DIR = path.join(DOCS_DIR, 'content')
 const SNIPPETS_DIR = path.join(DOCS_DIR, '.snippets')
 const PACKAGE_SRC = path.join(REPO_DIR, 'packages/logixlysia/src')
 const TSC = path.join(REPO_DIR, 'node_modules/.bin/tsc')
+const REPO_PAGES = ['README.md', 'skills/logixlysia/SKILL.md']
 
 const MARKERS = new Set(['config', 'expect-errors', 'skip'])
 
@@ -24,7 +26,7 @@ const LEADING_SPACES = /^ */u
 const WHITESPACE = /\s+/u
 const TS_LANGUAGE = /^(?:ts|typescript|tsx)$/u
 const MARKER = /^check=(?<value>.*)$/u
-const MDX_EXTENSION = /\.mdx$/u
+const PAGE_EXTENSION = /\.mdx?$/u
 const MODULE_STATEMENT = /^(?:import|export)\s/mu
 const CONFIG_MEMBER = /^\s*[A-Za-z_$][\w$]*\??\s*:\s/u
 const COMMENT = /^\s*(?:\/\/|\/\*|\*)/u
@@ -71,6 +73,7 @@ const PRELUDE: PreludeImport[] = [
   {
     from: 'logixlysia/enrichers',
     names: [
+      'deploymentEnricher',
       'geoEnricher',
       'sizeEnricher',
       'traceparentEnricher',
@@ -120,6 +123,8 @@ declare global {
   var getProfile: (...args: any[]) => any
   var getUserById: (...args: any[]) => any
   var getOrder: (...args: any[]) => any
+  var charge: (...args: any[]) => any
+  var loadRows: (...args: any[]) => any
   var createUser: (...args: any[]) => any
   var processData: (...args: any[]) => any
   var performRiskyOperation: (...args: any[]) => any
@@ -321,7 +326,7 @@ const wrap = (block: Block, kind: Kind): { head: string[]; tail: string[] } => {
 }
 
 const toSnippet = (block: Block): Snippet => {
-  const slug = block.page.replace(MDX_EXTENSION, '').replaceAll('/', '-')
+  const slug = block.page.replace(PAGE_EXTENSION, '').replaceAll('/', '-')
   const file = `${slug}__${block.n}.ts`
   const kind = kindOf(block)
   if (kind === 'module') {
@@ -358,12 +363,16 @@ const fail = (reason: string, lines: string[]): never => {
 }
 
 const pages = [...new Glob('**/*.mdx').scanSync(CONTENT_DIR)].toSorted()
-const sources = await Promise.all(
-  pages.map(async page => ({
+const sources = await Promise.all([
+  ...pages.map(async page => ({
     page,
     source: await readFile(path.join(CONTENT_DIR, page), 'utf-8')
+  })),
+  ...REPO_PAGES.map(async page => ({
+    page,
+    source: await readFile(path.join(REPO_DIR, page), 'utf-8')
   }))
-)
+])
 const blocks = sources.flatMap(({ page, source }) =>
   extractBlocks(page, source)
 )

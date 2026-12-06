@@ -75,4 +75,19 @@ describe('globToRegExp', () => {
     expect(pattern.test('/api/users')).toBe(true)
     expect(pattern.test('/api/v1/users')).toBe(true)
   })
+
+  test.each([
+    ['/api/**', '/api', true],
+    ['/api/**', '/api/', true],
+    ['/api/**', '/api/users/1', true],
+    ['/api/**', '/apix', false],
+    ['/api/**', '/ap', false],
+    ['/a/**/b', '/a/b', false],
+    ['/a/**/b', '/a/x/b', true],
+    ['/**', '/', true],
+    ['/**', '/anything/at/all', true],
+    ['**', '/x', true]
+  ] as const)('%s against %s is %p', (glob, path, expected) => {
+    expect(globToRegExp(glob).test(path)).toBe(expected)
+  })
 })

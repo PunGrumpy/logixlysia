@@ -4,9 +4,33 @@ import { stubEnv, stubFetch } from './helpers'
 
 const CLEAR_ENV = {
   DD_API_KEY: undefined,
+  DD_ENV: undefined,
   DD_HOSTNAME: undefined,
   DD_SERVICE: undefined,
-  DD_SITE: undefined
+  DD_SITE: undefined,
+  DD_TAGS: undefined,
+  DD_VERSION: undefined
+}
+
+const sentEvent = async (
+  env: Record<string, string>,
+  tags?: Record<string, string>
+): Promise<Record<string, unknown> | undefined> => {
+  const restoreEnv = stubEnv({ ...CLEAR_ENV, ...env })
+  const stub = stubFetch()
+  try {
+    const transport = createDatadogTransport({ apiKey: 'dd-key', tags })
+    transport.log('INFO', 'hi')
+    await transport.flush()
+    const events = JSON.parse(stub.calls[0]?.body ?? '[]') as Record<
+      string,
+      unknown
+    >[]
+    return events[0]
+  } finally {
+    stub.restore()
+    restoreEnv()
+  }
 }
 
 describe('logixlysia/datadog', () => {
@@ -183,5 +207,51 @@ describe('logixlysia/datadog', () => {
       stub.restore()
       restoreEnv()
     }
+  })
+
+  describe('ddtags from DD_ENV, DD_VERSION and DD_TAGS', () => {
+    test('DD_ENV and DD_VERSION become env and version tags', async () => {
+      const event = await sentEvent({ DD_ENV: 'prod', DD_VERSION: '1.2.3' })
+      expect(event?.ddtags).toBe('env:prod,version:1.2.3')
+    })
+
+    test('comma-separated DD_TAGS are sent as they are', async () => {
+      const event = await sentEvent({ DD_TAGS: 'team:core,tier:1' })
+      expect(event?.ddtags).toBe('team:core,tier:1')
+    })
+
+    test('space-separated DD_TAGS are joined with commas', async () => {
+      const event = await sentEvent({ DD_TAGS: 'team:core tier:1' })
+      expect(event?.ddtags).toBe('team:core,tier:1')
+    })
+
+    test('DD_TAGS, then DD_ENV, then the tags option', async () => {
+      const event = await sentEvent(
+        { DD_ENV: 'prod', DD_TAGS: 'team:core' },
+        { region: 'eu' }
+      )
+      expect(event?.ddtags).toBe('team:core,env:prod,region:eu')
+    })
+
+    test('DD_ENV wins over an env tag in DD_TAGS', async () => {
+      const event = await sentEvent({ DD_ENV: 'prod', DD_TAGS: 'env:staging' })
+      expect(event?.ddtags).toBe('env:prod')
+    })
+
+    test('the tags option wins over DD_ENV', async () => {
+      const event = await sentEvent({ DD_ENV: 'prod' }, { env: 'canary' })
+      expect(event?.ddtags).toBe('env:canary')
+    })
+
+    test('no ddtags when none of the variables or the option is set', async () => {
+      const event = await sentEvent({})
+      expect(event).toBeDefined()
+      expect(event).not.toHaveProperty('ddtags')
+    })
+
+    test('a DD_TAGS entry without a colon is sent bare', async () => {
+      const event = await sentEvent({ DD_TAGS: 'standalone' })
+      expect(event?.ddtags).toBe('standalone')
+    })
   })
 })

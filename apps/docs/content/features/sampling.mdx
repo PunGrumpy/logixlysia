@@ -46,11 +46,11 @@ logixlysia({
 
 Rules are OR-ed — a single match replays the whole request, including the access log line that would otherwise have been sampled away.
 
-A request that ends in an error the plugin logs at `ERROR` counts as a `500` for `status` when the client got a status below `400`. That covers a generator or SSE response that fails after a `2xx` status and its first chunk went out, and an error an `onError` hook answers with a redirect: a `status` of `500` or lower keeps their buffered lines. A response that went out with `400` or more is compared by that status, so a stream that fails after sending a `404` is not kept under `500`. A thrown `status()` result is a response, not an error.
+A request that ends in an error the plugin logs at `ERROR` counts as a `500` for `status` when the client got a status below `400`. That covers a generator or SSE response that fails after a `2xx` status and its first chunk went out, and an error an `onError` hook answers with a redirect: a `status` of `500` or lower keeps their buffered lines. A response that went out with `400` or more is compared by that status, so a stream that fails after sending a `404` is not kept under `500`. A thrown `status()` result or `Response` is a response, not an error.
 
 ### Custom rules
 
-`keep` rescues on anything the handler learned. It receives `durationMs`, the request's `method` (`JOB` for a job), `pathname`, `status` (the status the client got), a copy of the `context` merged into the request so far, and `error`, the value the plugin recorded for a failed request, such as what a handler or a hook threw, or what a generator or SSE response failed with. For a [background job](/docs/features/background-jobs) that throws, it is the error `runJob` rethrows. `error` is the thrown value itself, not a copy. It is absent when nothing was recorded and for a thrown `status()` result.
+`keep` rescues on anything the handler learned. It receives `durationMs`, the request's `method` (`JOB` for a job), `pathname`, `status` (the status the client got), a copy of the `context` merged into the request so far, and `error`, the value the plugin recorded for a failed request, such as what a handler or a hook threw, or what a generator or SSE response failed with. For a [background job](/docs/features/background-jobs) that throws, it is the error `runJob` rethrows. `error` is the thrown value itself, not a copy. It is absent when nothing was recorded and for a thrown `status()` result or `Response`.
 
 ```ts
 logixlysia({
@@ -93,6 +93,8 @@ Like every other tail rule, `keep` does nothing without head rates. It runs afte
 
 Everything else is literal, and patterns are anchored, so `/v1/users` matches only `/v1/users`.
 
+A pattern that ends in `/**` also matches the path before it, so `/api/**` matches `/api` and everything under it, and does not match `/apix`.
+
 ### Buffer cap
 
 Records are buffered per request, capped so a pathological handler cannot grow memory without bound. Anything past the cap is dropped and cannot be rescued.
@@ -111,7 +113,7 @@ A head-dropped record skips context merging, redaction, formatting, and every si
 
 ## Scope
 
-Tail buffering applies to HTTP requests the plugin opens and closes. WebSocket lifecycle logs are head-sampled but never buffered — a long-lived socket has no request end to rescue against — and the same is true for a `createLogger` instance used outside the plugin.
+Tail buffering applies to HTTP requests the plugin opens and closes, and to jobs run with `runJob`. WebSocket lifecycle logs are head-sampled but never buffered — a long-lived socket has no request end to rescue against — and the same is true for a `createLogger` instance used outside the plugin.
 
 ## Recipes
 
