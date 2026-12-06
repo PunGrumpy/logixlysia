@@ -339,6 +339,19 @@ describe('redactString', () => {
     )
   })
 
+  test('masks to the end when an end line does not close', () => {
+    const text = [
+      pemLine('BEGIN', 'PRIVATE KEY'),
+      'AAAA',
+      pemLine('END', 'PRIVATE KEY').slice(0, -5),
+      `log ${pemLine('BEGIN', 'PRIVATE KEY')}`,
+      'SECRETBODY2',
+      pemLine('END', 'PRIVATE KEY'),
+      'trailer'
+    ].join('\n')
+    expect(redactString(text)).toBe('[REDACTED]')
+  })
+
   test('leaves a public key and a certificate alone', () => {
     for (const label of ['PUBLIC KEY', 'CERTIFICATE']) {
       const block = [

@@ -323,11 +323,15 @@ const MAY_HOLD_SECRET_REGEX =
 /** The test is linear but not free, so only short text takes it. */
 const MAY_HOLD_SECRET_MAX_LENGTH = 256
 
+const holdsLineBreak = (text: string): boolean =>
+  text.includes('\n') || text.includes('\r')
+
 /**
  * A loop over `indexOf`, not a lazy pattern between the two markers: such a
  * pattern rescans to the end of the text from every begin line that has no
- * end line, which is quadratic. A header is one line, so a begin marker whose
- * `-----` closes on a later line is not one.
+ * end line, which is quadratic. A header or end line is one line, so `-----`
+ * on a later line does not close it: a header that does not close is not one,
+ * and a block whose end line does not close runs to the end of the text.
  */
 const redactPrivateKeyBlocks = (text: string): string => {
   let result = ''
@@ -342,8 +346,7 @@ const redactPrivateKeyBlocks = (text: string): string => {
     const header = text.slice(begin, headerEnd)
     if (
       !header.endsWith(PEM_PRIVATE_KEY_HEADER_END) ||
-      header.includes('\n') ||
-      header.includes('\r')
+      holdsLineBreak(header)
     ) {
       begin = text.indexOf(PEM_BEGIN, headerClose)
       continue
@@ -351,8 +354,9 @@ const redactPrivateKeyBlocks = (text: string): string => {
     const end = text.indexOf(PEM_END, headerEnd)
     const endClose =
       end === -1 ? -1 : text.indexOf(PEM_DASHES, end + PEM_END.length)
-    const blockEnd =
-      endClose === -1 ? text.length : endClose + PEM_DASHES.length
+    const endLineCloses =
+      endClose !== -1 && !holdsLineBreak(text.slice(end, endClose))
+    const blockEnd = endLineCloses ? endClose + PEM_DASHES.length : text.length
     result += `${text.slice(copiedTo, begin)}${REDACTED_TEXT}`
     copiedTo = blockEnd
     begin = text.indexOf(PEM_BEGIN, blockEnd)
