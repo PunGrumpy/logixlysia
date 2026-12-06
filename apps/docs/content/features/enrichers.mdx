@@ -27,10 +27,10 @@ Parses the W3C `traceparent` header directly, with **no OpenTelemetry SDK requir
 
 ```ts
 traceparentEnricher()
-// → trace_id, span_id, trace_flags, trace_sampled
+// → trace_id, parent_span_id, trace_flags, trace_sampled
 ```
 
-The `trace_id` / `span_id` naming matches what Sentry, HyperDX, and OTLP backends expect, so logs link to traces as soon as an upstream service propagates the header. The OTLP and HyperDX adapters also copy these values into the log record's native `traceId`, `spanId` and `flags` fields.
+The header's span id belongs to the caller that sent the request, not to the request being handled, so it is recorded as `parent_span_id`. The trace id links each line to the trace as soon as an upstream service propagates the header. The OTLP and HyperDX adapters copy `trace_id` and `trace_flags` into the log record's native `traceId` and `flags` fields. They set a native `spanId` only when the context has a `span_id`, which [`logixlysia/otel`](/docs/integrations/otel) supplies from the active span.
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
