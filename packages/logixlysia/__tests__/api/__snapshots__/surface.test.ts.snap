@@ -65,6 +65,7 @@ exports[`published API surface every exports subpath resolves and its named expo
     "createOtlpTransport",
   ],
   "./posthog": [
+    "createPostHogLogsTransport",
     "createPostHogTransport",
   ],
   "./sentry": [
