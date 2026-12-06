@@ -542,6 +542,40 @@ describe('a redactPatterns match that includes a key', () => {
     ).toBe('[REDACTED] rejected for [REDACTED]')
   })
 
+  test('masks a pattern match between two keys', () => {
+    expect(
+      redactString(
+        `${slackToken} rejected for cust_abc123, retried with ${githubToken}`,
+        [/cust_[a-z0-9]+/gu]
+      )
+    ).toBe('[REDACTED] rejected for [REDACTED], retried with [REDACTED]')
+  })
+
+  test('masks a whole key when a pattern match ends inside it', () => {
+    expect(redactString(`token ${githubToken}-suffix`, [/token \S{4}/gu])).toBe(
+      '[REDACTED]-suffix'
+    )
+  })
+
+  test('does not run a pattern on the markers it wrote', () => {
+    // `[A-Z0-9]{8,}` matches the word inside `[REDACTED]`. Run twice, it wraps
+    // its own marker, and the Bearer rule then leaves the rest of the value.
+    expect(
+      redactString(
+        `key=${awsKeyId} Authorization: Bearer ORDER123/secret_tail`,
+        [/[A-Z0-9]{8,}/gu]
+      )
+    ).toBe('key=[REDACTED] Authorization: Bearer [REDACTED]')
+  })
+
+  test('runs the patterns in order beside a key, as it does without one', () => {
+    const patterns = [/cust_[a-z0-9]+/gu, /\[REDACTED\]:secret_[a-z0-9]+/gu]
+    expect(redactString('cust_123:secret_abc', patterns)).toBe('[REDACTED]')
+    expect(redactString(`${awsKeyId} cust_123:secret_abc`, patterns)).toBe(
+      '[REDACTED] [REDACTED]'
+    )
+  })
+
   test('applies the patterns alone to text without a key', () => {
     const text = 'order 1234567 for cust_abc123 shipped'
     const patterns = [/cust_[a-z0-9]+/gu, /\d{6,}/gu]
