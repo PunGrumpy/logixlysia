@@ -1,9 +1,5 @@
-import { createOtlpCore } from './adapters/otlp-core'
-import {
-  envString,
-  stripTrailingSlashes,
-  transportError
-} from './adapters/shared'
+import { createOtlpCore, logsUrl } from './adapters/otlp-core'
+import { envString, transportError } from './adapters/shared'
 import type { AdapterTransport, BatchTransportOptions } from './adapters/shared'
 
 const DEFAULT_ENDPOINT = 'https://in-otel.hyperdx.io'
@@ -15,8 +11,9 @@ export interface HyperDXTransportOptions extends BatchTransportOptions {
    */
   apiKey?: string
   /**
-   * OTLP HTTP base URL — the adapter appends `/v1/logs`. For self-hosted
-   * collectors pass the base URL only (port 4318 by default).
+   * OTLP HTTP base URL — the adapter appends `/v1/logs` unless the URL
+   * already ends with it. Self-hosted collectors listen on port 4318 by
+   * default.
    * Falls back to `HYPERDX_OTLP_ENDPOINT`.
    * @default 'https://in-otel.hyperdx.io'
    */
@@ -54,10 +51,6 @@ export const createHyperDXTransport = (
     )
   }
 
-  const endpoint = stripTrailingSlashes(
-    options.endpoint ?? envString('HYPERDX_OTLP_ENDPOINT') ?? DEFAULT_ENDPOINT
-  )
-
   return createOtlpCore({
     headers: { authorization: apiKey },
     name: 'HyperDX',
@@ -69,7 +62,9 @@ export const createHyperDXTransport = (
       envString('HYPERDX_SERVICE_NAME') ??
       envString('OTEL_SERVICE_NAME') ??
       'logixlysia',
-    url: `${endpoint}/v1/logs`
+    url: logsUrl(
+      options.endpoint ?? envString('HYPERDX_OTLP_ENDPOINT') ?? DEFAULT_ENDPOINT
+    )
   })
 }
 
