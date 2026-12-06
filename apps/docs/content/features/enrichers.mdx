@@ -30,7 +30,7 @@ traceparentEnricher()
 // → trace_id, parent_span_id, trace_flags, trace_sampled
 ```
 
-The header's span id belongs to the caller that sent the request, not to the request being handled, so it is recorded as `parent_span_id`. The trace id links each line to the trace as soon as an upstream service propagates the header. The OTLP and HyperDX adapters copy `trace_id` and `trace_flags` into the log record's native `traceId` and `flags` fields. They set a native `spanId` only when the context has a `span_id`, which [`logixlysia/otel`](/docs/integrations/otel) supplies from the active span.
+The header's span id belongs to the caller that sent the request, not to the request being handled, so it is recorded as `parent_span_id`. The trace id links each line to the trace as soon as an upstream service propagates the header. The OTLP and HyperDX adapters and the [PostHog Logs transport](/docs/adapters/posthog#send-to-posthog-logs) copy `trace_id` and `trace_flags` into the log record's native `traceId` and `flags` fields. They set a native `spanId` only when the context has a `span_id`, which [`logixlysia/otel`](/docs/integrations/otel) supplies from the active span.
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
