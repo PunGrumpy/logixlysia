@@ -3,6 +3,7 @@ import type { NeuralCallOptions, NeuralRedactor } from '../../src/desertant'
 import { withRedaction } from '../../src/desertant'
 import type { LogLevel, Transport } from '../../src/interfaces'
 import { normalizeLoggedError } from '../../src/utils/error'
+import { spyConsole } from '../_helpers/console'
 import { sleep } from '../_helpers/sleep'
 import { waitFor } from '../_helpers/wait-for'
 
@@ -963,5 +964,66 @@ describe('logixlysia/desertant', () => {
     expect(errors).toHaveLength(1)
     expect((errors[0] as Error).message).toBe('model unavailable')
     expect(dropped).toEqual([{ count: 1, reason: 'redaction-failed' }])
+  })
+
+  test('without onError, a model that fails to load is written to stderr once', async () => {
+    const console = spyConsole(['error'])
+    try {
+      const transport = withRedaction(createSink(), () =>
+        Promise.reject(new Error('model failed to load'))
+      )
+
+      transport.log('INFO', 'one')
+      transport.log('INFO', 'two')
+      transport.log('INFO', 'three')
+      await transport.flush()
+
+      expect(console.spies.error).toHaveBeenCalledTimes(1)
+      const [prefix] = console.spies.error.mock.calls[0] as unknown[]
+      expect(typeof prefix).toBe('string')
+      expect(prefix as string).toStartWith('[logixlysia]')
+    } finally {
+      console.restore()
+    }
+  })
+
+  test('without onError, a rejected delivery is written to stderr', async () => {
+    const console = spyConsole(['error'])
+    const failure = new Error('send failed')
+    try {
+      const transport = withRedaction(
+        { log: () => Promise.reject(failure) },
+        createStubRedactor()
+      )
+
+      transport.log('INFO', 'one')
+      await transport.flush()
+
+      expect(console.spies.error).toHaveBeenCalledTimes(1)
+      expect(console.spies.error.mock.calls[0]).toContain(failure)
+    } finally {
+      console.restore()
+    }
+  })
+
+  test('with onError, a failure goes to the hook and not to stderr', async () => {
+    const console = spyConsole(['error'])
+    const failure = new Error('model failed to load')
+    const errors: unknown[] = []
+    try {
+      const transport = withRedaction(
+        createSink(),
+        () => Promise.reject(failure),
+        { onError: error => errors.push(error) }
+      )
+
+      transport.log('INFO', 'one')
+      await transport.flush()
+
+      expect(errors).toEqual([failure])
+      expect(console.spies.error).not.toHaveBeenCalled()
+    } finally {
+      console.restore()
+    }
   })
 })
