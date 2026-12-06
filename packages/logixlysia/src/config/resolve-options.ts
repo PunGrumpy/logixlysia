@@ -164,6 +164,24 @@ const validateCustomLogFormat = (config: Options['config']): void => {
   }
 }
 
+const validateTimestamp = (config: Options['config']): void => {
+  const timestamp: unknown = config?.timestamp
+  if (timestamp === undefined) {
+    return
+  }
+  if (typeof timestamp !== 'object' || timestamp === null) {
+    return invalidFormatting(
+      `timestamp must be an object, got ${describeType(timestamp)}`
+    )
+  }
+  const { translateTime } = timestamp as { translateTime?: unknown }
+  if (translateTime !== undefined && typeof translateTime !== 'string') {
+    invalidFormatting(
+      `timestamp.translateTime must be a string, got ${describeType(translateTime)}`
+    )
+  }
+}
+
 const validateFormatting = (config: Options['config']): void => {
   const consoleFormat: unknown = config?.consoleFormat
   if (
@@ -188,6 +206,7 @@ const validateFormatting = (config: Options['config']): void => {
   }
 
   validateCustomLogFormat(config)
+  validateTimestamp(config)
 
   const slowThreshold = config?.slowThreshold
   const verySlowThreshold = config?.verySlowThreshold
