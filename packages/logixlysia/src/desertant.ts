@@ -4,6 +4,7 @@ import type { LogLevel, Transport } from './interfaces'
 const DEFAULT_MAX_DEPTH = 8
 const DEFAULT_MAX_QUEUE = 1000
 const MAX_CONCURRENT_CALLS = 8
+const REPORT_INTERVAL_MS = 5000
 
 const CIRCULAR_REF = '[Circular]'
 
@@ -399,9 +400,16 @@ export const withRedaction = (
   let closed = false
   /** Set when a close gave up on the records still waiting for the model. */
   let abandoned = false
+  let lastReportedAt = 0
 
   const report = (error: unknown): void => {
     if (onError === undefined) {
+      const now = Date.now()
+      if (now - lastReportedAt < REPORT_INTERVAL_MS) {
+        return
+      }
+      lastReportedAt = now
+      console.error('[logixlysia] redaction transport failed:', error)
       return
     }
     try {
