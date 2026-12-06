@@ -422,6 +422,9 @@ const mayHoldKey = (text: string): boolean =>
 const holdsLineBreak = (text: string): boolean =>
   text.includes('\n') || text.includes('\r')
 
+/** Where a key starts and where it ends, past its last character. */
+type Span = readonly [start: number, end: number]
+
 /**
  * A loop over `indexOf`, not a lazy pattern between the two markers: such a
  * pattern rescans to the end of the text from every begin line that has no
@@ -429,9 +432,8 @@ const holdsLineBreak = (text: string): boolean =>
  * on a later line does not close it: a header that does not close is not one,
  * and a block whose end line does not close runs to the end of the text.
  */
-const redactPrivateKeyBlocks = (text: string): string => {
-  let result = ''
-  let copiedTo = 0
+const privateKeyBlockSpans = (text: string): Span[] => {
+  const spans: Span[] = []
   let begin = text.indexOf(PEM_BEGIN)
   while (begin !== -1) {
     const headerClose = text.indexOf(PEM_DASHES, begin + PEM_BEGIN.length)
@@ -453,28 +455,121 @@ const redactPrivateKeyBlocks = (text: string): string => {
     const endLineCloses =
       endClose !== -1 && !holdsLineBreak(text.slice(end, endClose))
     const blockEnd = endLineCloses ? endClose + PEM_DASHES.length : text.length
-    result += `${text.slice(copiedTo, begin)}${REDACTED_TEXT}`
-    copiedTo = blockEnd
+    spans.push([begin, blockEnd])
     begin = text.indexOf(PEM_BEGIN, blockEnd)
   }
-  return copiedTo === 0 ? text : `${result}${text.slice(copiedTo)}`
+  return spans
 }
 
 const holdsAny = (text: string, marks: readonly string[]): boolean =>
   marks.some(mark => text.includes(mark))
 
-const redactKeys = (text: string): string => {
-  let result = text
-  // Every block contains `-----BEGIN `.
-  if (result.includes(PEM_BEGIN)) {
-    result = redactPrivateKeyBlocks(result)
-  }
-  for (const [marks, pattern] of PROVIDER_KEY_RULES) {
-    if (holdsAny(result, marks)) {
-      result = result.replaceAll(pattern, REDACTED_TEXT)
+/** Adds a span for each non-empty match of a global `pattern` in `text`. */
+const addMatchSpans = (text: string, pattern: RegExp, spans: Span[]): void => {
+  for (const match of text.matchAll(pattern)) {
+    if (match[0].length > 0) {
+      spans.push([match.index, match.index + match[0].length])
     }
   }
-  return result
+}
+
+/**
+ * Adds a span of `text` for each non-empty match of a global `pattern` in
+ * `masked`, which is `text` with each of `keys` (sorted, apart) written as one
+ * marker. A match that takes in part of a marker takes in the whole key.
+ */
+const addMaskedMatchSpans = (
+  masked: string,
+  keys: readonly Span[],
+  pattern: RegExp,
+  spans: Span[]
+): void => {
+  const markers: number[] = []
+  let shift = 0
+  for (const [start, end] of keys) {
+    markers.push(start - shift)
+    shift += end - start - REDACTED_TEXT.length
+  }
+  // The span of `text` that `masked[at]` stands for.
+  const textSpan = (at: number): Span => {
+    let low = 0
+    let high = markers.length
+    while (low < high) {
+      const middle = Math.floor((low + high) / 2)
+      if ((markers[middle] as number) <= at) {
+        low = middle + 1
+      } else {
+        high = middle
+      }
+    }
+    if (low === 0) {
+      return [at, at + 1]
+    }
+    const key = keys[low - 1] as Span
+    const markerEnd = (markers[low - 1] as number) + REDACTED_TEXT.length
+    if (at < markerEnd) {
+      return key
+    }
+    const start = key[1] + at - markerEnd
+    return [start, start + 1]
+  }
+  for (const match of masked.matchAll(pattern)) {
+    if (match[0].length > 0) {
+      const [start] = textSpan(match.index)
+      const [, end] = textSpan(match.index + match[0].length - 1)
+      spans.push([start, end])
+    }
+  }
+}
+
+const bySpanStart = (spans: readonly Span[]): Span[] =>
+  spans.toSorted((x, y) => x[0] - y[0])
+
+/**
+ * Writes one `[REDACTED]` for each run of overlapping spans, which are sorted
+ * by start. Spans that only touch keep a marker each, as two keys masked one
+ * after the other do.
+ */
+const maskSpans = (text: string, spans: readonly Span[]): string => {
+  if (spans.length === 0) {
+    return text
+  }
+  let result = ''
+  let copiedTo = 0
+  for (const [start, end] of spans) {
+    if (start >= copiedTo) {
+      result += `${text.slice(copiedTo, start)}${REDACTED_TEXT}`
+      copiedTo = end
+    } else if (end > copiedTo) {
+      copiedTo = end
+    }
+  }
+  return `${result}${text.slice(copiedTo)}`
+}
+
+/**
+ * The private key blocks and provider keys in `text`, and `text` with each of
+ * them written as one marker. The provider rules run on the text with its
+ * blocks masked, where they would find a key once the blocks are masked, and
+ * their matches are mapped back: no key holds the `[` a marker starts with.
+ * No two key spans overlap: every key character is a word character or `-`,
+ * and a key starts only after a character that is neither.
+ */
+const maskKeys = (text: string): { keys: Span[]; masked: string } => {
+  // Every block contains `-----BEGIN `.
+  const blocks = text.includes(PEM_BEGIN) ? privateKeyBlockSpans(text) : []
+  const masked = maskSpans(text, blocks)
+  const providerKeys: Span[] = []
+  for (const [marks, pattern] of PROVIDER_KEY_RULES) {
+    if (holdsAny(masked, marks)) {
+      addMaskedMatchSpans(masked, blocks, pattern, providerKeys)
+    }
+  }
+  if (providerKeys.length === 0) {
+    return { keys: blocks, masked }
+  }
+  const keys = bySpanStart([...blocks, ...providerKeys])
+  return { keys, masked: maskSpans(text, keys) }
 }
 
 export const redactString = (
@@ -489,11 +584,29 @@ export const redactString = (
     text.length > MAY_HOLD_SECRET_MAX_LENGTH ||
     mayHoldKey(text) ||
     (textMayHoldSecret && text.includes(PEM_BEGIN))
-  // Private key blocks and provider keys go first, before the caller's
-  // patterns and the rules below: any of those can match a piece of a key (a
-  // digit group, an email's local part) and leave the rest of it in the log.
-  let result = textMayHoldKeys ? redactKeys(text) : text
+  // Private key blocks and provider keys go first, before the rules below:
+  // any of those can match a piece of a key (a digit group, an email's local
+  // part) and leave the rest of it in the log. The caller's patterns are
+  // matched both on the text as logged, where a match can take in a key and
+  // the text beside it (an access key id and its secret), and on the text
+  // with its keys masked, where a match can start beside a key. Everything
+  // any of them matches is masked.
+  let result = text
+  if (textMayHoldKeys) {
+    const { keys, masked } = maskKeys(text)
+    result = masked
+    if (keys.length > 0 && patterns !== undefined) {
+      const spans = [...keys]
+      for (const pattern of patterns) {
+        addMatchSpans(text, pattern, spans)
+        addMaskedMatchSpans(result, keys, pattern, spans)
+      }
+      result = maskSpans(text, bySpanStart(spans))
+    }
+  }
 
+  // With no key in the text this is the only run. After masking keys it runs
+  // once more, for a pattern that matches beside a marker.
   if (patterns !== undefined) {
     for (const pattern of patterns) {
       result = result.replaceAll(pattern, REDACTED_TEXT)

@@ -487,6 +487,67 @@ describe('redactString', () => {
   })
 })
 
+describe('a redactPatterns match that includes a key', () => {
+  /** Joined at runtime: a secret scanner reads a whole key id literal as a leaked key. */
+  const awsKeyId = ['AK', 'IA', 'Q7ZX2M9PLT4RW8YB'].join('')
+  const awsSecret = 'wJalr'.padEnd(40, 'Xq7/')
+  const githubToken = `${['gh', 'p_'].join('')}${'A1b2'.repeat(9)}`
+  const slackToken = [
+    'xoxb',
+    '123456789012',
+    '1234567890123',
+    'AbCdEfGhIjKlMnOpQrStUvWx'
+  ].join('-')
+
+  test('masks a key id and the secret a pattern pairs with it', () => {
+    expect(
+      redactString(`S3 sign failed for ${awsKeyId}:${awsSecret}`, [
+        /A[KS]IA[A-Z0-9]{16}[:/ ][A-Za-z0-9/+=]{40}/gu
+      ])
+    ).toBe('S3 sign failed for [REDACTED]')
+  })
+
+  test('masks a secret a pattern finds by looking behind at a key id', () => {
+    expect(
+      redactString(`S3 sign failed for ${awsKeyId}:${awsSecret}`, [
+        /(?<=A[KS]IA[A-Z0-9]{16}:)[A-Za-z0-9/+=]{40}/gu
+      ])
+    ).toBe('S3 sign failed for [REDACTED]:[REDACTED]')
+  })
+
+  test('masks a token a pattern matches from a key prefix to its end', () => {
+    expect(
+      redactString(`push rejected for ${githubToken}-internal-7731 by policy`, [
+        /ghp_\w+-internal-\w+/gu
+      ])
+    ).toBe('push rejected for [REDACTED] by policy')
+  })
+
+  test('masks a whole key when a pattern matches a piece inside it', () => {
+    expect(
+      redactString(`slack said: ${slackToken} is invalid`, [/\d{6,}/gu])
+    ).toBe('slack said: [REDACTED] is invalid')
+  })
+
+  test('masks a key and a pattern match elsewhere in the text', () => {
+    expect(
+      redactString(`${slackToken} rejected for cust_abc123`, [
+        /cust_[a-z0-9]+/gu
+      ])
+    ).toBe('[REDACTED] rejected for [REDACTED]')
+  })
+
+  test('applies the patterns alone to text without a key', () => {
+    const text = 'order 1234567 for cust_abc123 shipped'
+    const patterns = [/cust_[a-z0-9]+/gu, /\d{6,}/gu]
+    let expected = text
+    for (const pattern of patterns) {
+      expected = expected.replaceAll(pattern, '[REDACTED]')
+    }
+    expect(redactString(text, patterns)).toBe(expected)
+  })
+})
+
 const createHeaders = (): Headers =>
   new Headers({
     authorization: 'Bearer TEST_TOKEN',
