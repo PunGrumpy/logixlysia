@@ -241,6 +241,18 @@ logixlysia({
 })
 ```
 
+### Serverless delivery
+
+Destinations send in batches, so a serverless function that freezes after its response loses the batch. Pass the platform's `waitUntil` function, such as the one from `@vercel/functions`, as `config.waitUntil`. After each request or `runJob` job, the plugin flushes every transport and the file sink, bounded by `flushTimeoutMs`, and hands the promise to `waitUntil`, so the function stays alive until that request's logs are delivered. Leave it unset on a long-running server.
+
+```typescript
+import { waitUntil } from '@vercel/functions'
+import logixlysia from 'logixlysia'
+import { createAxiomTransport } from 'logixlysia/axiom'
+
+logixlysia({ config: { transports: [createAxiomTransport()], waitUntil } })
+```
+
 ---
 
 ## 8. Sampling
