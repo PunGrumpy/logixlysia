@@ -21,7 +21,7 @@ logixlysia({
 
 | Placeholder | Description |
 | --- | --- |
-| `{now}` | Current date and time as ISO 8601; local `HH:MM:ss.SSS` on a TTY when neither `customLogFormat` nor `timestamp` is set |
+| `{now}` | When the record was logged, as ISO 8601; local `HH:MM:ss.SSS` on a TTY when neither `customLogFormat` nor `timestamp` is set |
 | `{level}` | Log level (`DEBUG`, `INFO`, `WARNING`, `ERROR`); with colors, level-colored background chip |
 | `{duration}` | Request duration (e.g. `12ms`, `1.5s`); with colors, green / yellow / red based on `slowThreshold` and `verySlowThreshold` |
 | `{method}` | HTTP method, padded to seven characters in every format |
