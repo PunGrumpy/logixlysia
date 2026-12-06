@@ -16,7 +16,7 @@ const MAX_TRACESTATE_LENGTH = 512
 
 // version-trace_id-parent_id-flags, with an optional tail for versions > 00.
 const TRACEPARENT =
-  /^(?<version>[\da-f]{2})-(?<traceId>[\da-f]{32})-(?<spanId>[\da-f]{16})-(?<flags>[\da-f]{2})(?:-.+)?$/u
+  /^(?<version>[\da-f]{2})-(?<traceId>[\da-f]{32})-(?<parentSpanId>[\da-f]{16})-(?<flags>[\da-f]{2})(?:-.+)?$/u
 const ZERO_TRACE_ID = '0'.repeat(32)
 const ZERO_SPAN_ID = '0'.repeat(16)
 const INVALID_VERSION = 'ff'
@@ -45,7 +45,9 @@ export interface TraceparentEnricherOptions {
  * Use `logixlysia/otel` instead when you already run the SDK and want the ids
  * of the *active span* rather than the ids the caller propagated.
  *
- * Adds `trace_id`, `span_id`, `trace_flags`, and `trace_sampled`.
+ * Adds `trace_id`, `parent_span_id`, `trace_flags`, and `trace_sampled`. The
+ * header's span belongs to the caller, so it is recorded as the parent: this
+ * request has no span of its own unless a tracing SDK creates one.
  */
 export const traceparentEnricher = (
   options: TraceparentEnricherOptions = {}
@@ -65,19 +67,19 @@ export const traceparentEnricher = (
         return
       }
 
-      const [, version, traceId, spanId, flags] = match
+      const [, version, traceId, parentSpanId, flags] = match
 
       if (
         version === INVALID_VERSION ||
         traceId === ZERO_TRACE_ID ||
-        spanId === ZERO_SPAN_ID ||
+        parentSpanId === ZERO_SPAN_ID ||
         (version === CURRENT_VERSION && value.length !== VERSION_00_LENGTH)
       ) {
         return
       }
 
       const fields: Record<string, unknown> = {
-        span_id: spanId,
+        parent_span_id: parentSpanId,
         trace_flags: flags,
         trace_id: traceId,
         // `sampled` is the low bit of the flags byte, so an odd value is set.

@@ -335,6 +335,33 @@ describe('logixlysia/otlp', () => {
     }
   })
 
+  test('sets no spanId from context.parent_span_id', async () => {
+    const restoreEnv = stubEnv(CLEAR_ENV)
+    const stub = stubFetch()
+    try {
+      const transport = createOtlpTransport({
+        endpoint: 'http://collector:4318'
+      })
+      transport.log('INFO', 'hi', {
+        context: {
+          parent_span_id: 'b7ad6b7169203331',
+          trace_flags: '01',
+          trace_id: '0af7651916cd43dd8448eb211c80319c'
+        }
+      })
+      await transport.flush()
+
+      const payload = JSON.parse(stub.calls[0]?.body ?? '{}') as OtlpPayload
+      const record = payload.resourceLogs[0]?.scopeLogs[0]?.logRecords[0]
+      expect(record?.traceId).toBe('0af7651916cd43dd8448eb211c80319c')
+      expect(record?.flags).toBe(1)
+      expect(record && 'spanId' in record).toBe(false)
+    } finally {
+      stub.restore()
+      restoreEnv()
+    }
+  })
+
   test('leaves traceId unset for an invalid or all-zero id', async () => {
     const restoreEnv = stubEnv(CLEAR_ENV)
     const stub = stubFetch()
