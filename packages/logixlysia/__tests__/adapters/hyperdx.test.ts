@@ -29,6 +29,23 @@ interface OtlpPayload {
   }[]
 }
 
+const sentUrl = async (env: Record<string, string>, endpoint?: string) => {
+  const restoreEnv = stubEnv({ ...CLEAR_ENV, ...env })
+  const stub = stubFetch()
+  try {
+    const transport = createHyperDXTransport({
+      apiKey: 'hdx-key',
+      ...(endpoint && { endpoint })
+    })
+    transport.log('INFO', 'hi')
+    await transport.flush()
+    return stub.calls[0]?.url
+  } finally {
+    stub.restore()
+    restoreEnv()
+  }
+}
+
 describe('logixlysia/hyperdx', () => {
   test('throws without an API key', () => {
     const restoreEnv = stubEnv(CLEAR_ENV)
@@ -185,5 +202,18 @@ describe('logixlysia/hyperdx', () => {
       stub.restore()
       restoreEnv()
     }
+  })
+
+  test.each([
+    'http://collector:4318/v1/logs',
+    'http://collector:4318/v1/logs/'
+  ])('accepts a full logs URL as endpoint: %s', async endpoint => {
+    expect(await sentUrl({}, endpoint)).toBe('http://collector:4318/v1/logs')
+  })
+
+  test('accepts a full logs URL in HYPERDX_OTLP_ENDPOINT', async () => {
+    expect(
+      await sentUrl({ HYPERDX_OTLP_ENDPOINT: 'http://collector:4318/v1/logs' })
+    ).toBe('http://collector:4318/v1/logs')
   })
 })

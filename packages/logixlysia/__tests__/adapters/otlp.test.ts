@@ -55,6 +55,23 @@ const sentResource = async (
   }
 }
 
+const sentUrl = async (
+  env: Record<string, string>,
+  options: OtlpTransportOptions = {}
+) => {
+  const restoreEnv = stubEnv({ ...CLEAR_ENV, ...env })
+  const stub = stubFetch()
+  try {
+    const transport = createOtlpTransport(options)
+    transport.log('INFO', 'hi')
+    await transport.flush()
+    return stub.calls[0]?.url
+  } finally {
+    stub.restore()
+    restoreEnv()
+  }
+}
+
 const stringAttribute = (key: string, stringValue: string) => ({
   key,
   value: { stringValue }
@@ -101,6 +118,23 @@ describe('logixlysia/otlp', () => {
       stub.restore()
       restoreEnv()
     }
+  })
+
+  test.each([
+    ['http://collector:4318', 'http://collector:4318/v1/logs'],
+    ['http://collector:4318/v1/logs', 'http://collector:4318/v1/logs'],
+    ['http://collector:4318/v1/logs/', 'http://collector:4318/v1/logs'],
+    ['http://collector:4318/otlp', 'http://collector:4318/otlp/v1/logs']
+  ])('endpoint %s sends to %s', async (endpoint, expected) => {
+    expect(await sentUrl({}, { endpoint })).toBe(expected)
+  })
+
+  test('accepts a full logs URL in OTEL_EXPORTER_OTLP_ENDPOINT', async () => {
+    expect(
+      await sentUrl({
+        OTEL_EXPORTER_OTLP_ENDPOINT: 'http://collector:4318/v1/logs'
+      })
+    ).toBe('http://collector:4318/v1/logs')
   })
 
   test('puts OTEL_RESOURCE_ATTRIBUTES on the resource', async () => {

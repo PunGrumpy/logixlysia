@@ -5,6 +5,7 @@ import {
   getPath,
   isPlainObject,
   OTEL_SEVERITY,
+  stripTrailingSlashes,
   toUnixNanos
 } from './shared'
 import type {
@@ -111,6 +112,13 @@ const rejectedLogRecords = (response: unknown): RejectedEntries | undefined => {
     count: Number(count),
     detail: typeof errorMessage === 'string' ? errorMessage : undefined
   }
+}
+
+const LOGS_PATH = '/v1/logs'
+
+export const logsUrl = (baseUrl: string): string => {
+  const url = stripTrailingSlashes(baseUrl)
+  return url.endsWith(LOGS_PATH) ? url : `${url}${LOGS_PATH}`
 }
 
 export interface OtlpCoreInput {
