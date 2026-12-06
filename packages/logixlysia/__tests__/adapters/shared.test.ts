@@ -1,5 +1,6 @@
 import { describe, expect, mock, setSystemTime, test } from 'bun:test'
 import path from 'node:path'
+import { inspect } from 'node:util'
 import { spawnSync } from 'bun'
 import {
   createBatchQueue,
@@ -20,6 +21,7 @@ import type {
 } from '../../src/adapters/shared'
 import { spyConsole } from '../_helpers/console'
 import { sleep } from '../_helpers/sleep'
+import { waitFor } from '../_helpers/wait-for'
 import { stubFetch } from './helpers'
 
 const packageRoot = path.join(import.meta.dir, '..', '..')
@@ -411,6 +413,89 @@ describe('endpoint credentials', () => {
   })
 })
 
+describe('a failed send', () => {
+  const SECRET_URL = 'https://logs.example.test/ingest?api-key=PLAN197SECRET'
+
+  /** Logs one entry and waits for the interval flush to report its failure. */
+  const sendThatFails = async (
+    rejection: unknown,
+    reported: () => boolean,
+    onError?: (error: unknown) => void
+  ): Promise<void> => {
+    const stub = stubFetch([{ reject: rejection }])
+    try {
+      const transport = createHttpTransport({
+        body: entries => JSON.stringify(entries),
+        headers: {},
+        name: 'Test',
+        options: { flushIntervalMs: 5, onError, retries: 0 },
+        url: SECRET_URL
+      })
+      transport.log('INFO', 'hello')
+      await waitFor(reported)
+    } finally {
+      stub.restore()
+    }
+  }
+
+  test('a network failure under Bun reports the code without the endpoint URL', async () => {
+    const onError = mock((_error: unknown) => {})
+    await sendThatFails(
+      Object.assign(new TypeError('Unable to connect'), {
+        code: 'ECONNREFUSED',
+        path: SECRET_URL
+      }),
+      () => onError.mock.calls.length > 0,
+      onError
+    )
+
+    expect(onError).toHaveBeenCalledTimes(1)
+    const error = onError.mock.calls[0]?.[0] as Error
+    const inspected = inspect(error)
+    expect(inspected).not.toContain('PLAN197SECRET')
+    expect(inspected).not.toContain('logs.example.test')
+    expect(error.message).toStartWith('[logixlysia] Test transport:')
+    expect(error.message).toContain('ECONNREFUSED')
+  })
+
+  test('a network failure under Node reports the code from its cause', async () => {
+    const onError = mock((_error: unknown) => {})
+    await sendThatFails(
+      new TypeError('fetch failed', {
+        cause: Object.assign(new Error('connect'), { code: 'ECONNRESET' })
+      }),
+      () => onError.mock.calls.length > 0,
+      onError
+    )
+
+    expect(onError).toHaveBeenCalledTimes(1)
+    const error = onError.mock.calls[0]?.[0] as Error
+    expect(error.message).toContain('ECONNRESET')
+  })
+
+  test('without onError, stderr never shows the endpoint URL', async () => {
+    const console = spyConsole(['error'])
+    try {
+      await sendThatFails(
+        Object.assign(new TypeError('Unable to connect'), {
+          code: 'ECONNREFUSED',
+          path: SECRET_URL
+        }),
+        () => console.spies.error.mock.calls.length > 0
+      )
+
+      expect(console.spies.error).toHaveBeenCalled()
+      for (const call of console.spies.error.mock.calls) {
+        for (const argument of call) {
+          expect(inspect(argument)).not.toContain('PLAN197SECRET')
+        }
+      }
+    } finally {
+      console.restore()
+    }
+  })
+})
+
 describe('postWithRetry', () => {
   test('sends ingest requests with redirect: error', async () => {
     const stub = stubFetch([{ status: 200 }])
@@ -504,7 +589,7 @@ describe('postWithRetry', () => {
     }
   })
 
-  test('wraps a non-Error rejection with cause', async () => {
+  test('wraps a non-Error rejection in a transport error', async () => {
     const stub = stubFetch([{ reject: 'boom' }])
     try {
       await expect(
@@ -516,7 +601,7 @@ describe('postWithRetry', () => {
           timeout: 1000,
           url: 'https://example.com/ingest'
         })
-      ).rejects.toMatchObject({ cause: 'boom' })
+      ).rejects.toThrow('[logixlysia] Test transport: request failed')
       expect(stub.calls).toHaveLength(1)
     } finally {
       stub.restore()

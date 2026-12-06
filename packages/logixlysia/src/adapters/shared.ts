@@ -433,6 +433,21 @@ const readRejected = async (
     : { count }
 }
 
+/** A network failure's code: Bun's `code`, Node's `cause.code`, or the error name. */
+const failureCode = (fetchError: unknown): string | undefined => {
+  if (typeof fetchError !== 'object' || fetchError === null) {
+    return
+  }
+  const { cause, code, name } = fetchError as Record<string, unknown>
+  const causeCode =
+    typeof cause === 'object' && cause !== null
+      ? (cause as Record<string, unknown>).code
+      : undefined
+  return [code, causeCode, name].find(
+    (value): value is string => typeof value === 'string'
+  )
+}
+
 const attemptPost = async (
   input: PostWithRetryInput,
   attempt: number
@@ -460,12 +475,14 @@ const attemptPost = async (
       signal: input.signal ? AbortSignal.any([input.signal, timeout]) : timeout
     })
   } catch (fetchError) {
+    // The rejection and its cause can hold the full endpoint URL, query
+    // string included, so neither travels with the error.
+    const code = failureCode(fetchError)
     return retryOrRethrow(
-      fetchError instanceof Error
-        ? fetchError
-        : new Error(`[logixlysia] ${input.name} transport: request failed`, {
-            cause: fetchError
-          }),
+      transportError(
+        input.name,
+        code ? `request failed (${code})` : 'request failed'
+      ),
       resolveRetryDelay(undefined, attempt)
     )
   }
