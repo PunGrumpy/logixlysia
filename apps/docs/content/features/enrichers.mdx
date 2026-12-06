@@ -79,8 +79,6 @@ Both come from `content-length`, the only size available without buffering a bod
 Says which deploy served the request.
 
 ```ts
-import { deploymentEnricher } from 'logixlysia/enrichers'
-
 deploymentEnricher()
 // → deployment.environment, deployment.version, deployment.commit, deployment.region
 ```
