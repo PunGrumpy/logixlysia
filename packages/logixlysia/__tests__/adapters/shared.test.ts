@@ -19,6 +19,7 @@ import type {
   HttpTransportInput,
   LogEntry
 } from '../../src/adapters/shared'
+import type { LogDetails } from '../../src/interfaces'
 import { spyConsole } from '../_helpers/console'
 import { sleep } from '../_helpers/sleep'
 import { waitFor } from '../_helpers/wait-for'
@@ -349,6 +350,45 @@ const sendToEndpoint = async (
     stub.restore()
   }
 }
+
+const timestampSent = async (
+  details?: LogDetails
+): Promise<Date | undefined> => {
+  const stub = stubFetch()
+  let timestamp: Date | undefined
+  try {
+    const transport = createHttpTransport({
+      body: entries => {
+        timestamp = entries[0]?.timestamp
+        return '{}'
+      },
+      headers: {},
+      name: 'test',
+      options: { flushIntervalMs: 60_000, retries: 0 },
+      url: 'https://logs.example.com/ingest'
+    })
+    transport.log('INFO', 'x', {}, details)
+    await transport.flush()
+  } finally {
+    stub.restore()
+  }
+  return timestamp
+}
+
+describe('the entry timestamp', () => {
+  test('is the time the record was logged when the caller passes one', async () => {
+    const time = new Date('2020-01-02T03:04:05.000Z')
+    expect(await timestampSent({ time })).toEqual(time)
+  })
+
+  test('is the moment of the call when the caller passes none', async () => {
+    const timestamp = await timestampSent()
+    expect(timestamp).toBeInstanceOf(Date)
+    expect(Math.abs(Date.now() - (timestamp?.getTime() ?? 0))).toBeLessThan(
+      1000
+    )
+  })
+})
 
 describe('endpoint credentials', () => {
   test('sends URL credentials as Basic auth and not in the URL', async () => {

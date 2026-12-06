@@ -1,5 +1,5 @@
 import type { AdapterTransport } from './adapters/shared'
-import type { LogLevel, Transport } from './interfaces'
+import type { LogDetails, LogLevel, Transport } from './interfaces'
 
 const DEFAULT_MAX_DEPTH = 8
 const DEFAULT_MAX_QUEUE = 1000
@@ -450,9 +450,10 @@ export const withRedaction = (
   const deliver = (
     level: LogLevel,
     message: string,
-    meta?: Record<string, unknown>
+    meta: Record<string, unknown> | undefined,
+    time: Date
   ): void => {
-    const result = transport.log(level, message, meta)
+    const result = transport.log(level, message, meta, { time })
     if (result === undefined || result === null) {
       return
     }
@@ -496,12 +497,14 @@ export const withRedaction = (
   const log = (
     level: LogLevel,
     message: string,
-    meta?: Record<string, unknown>
+    meta?: Record<string, unknown>,
+    details?: LogDetails
   ): void => {
     if (closed) {
       notifyDropped('closed')
       return
     }
+    const time = details?.time ?? new Date()
     const accepted = queue.push(async () => {
       if (abandoned) {
         return
@@ -526,7 +529,7 @@ export const withRedaction = (
           return
         }
         try {
-          deliver(level, message, meta)
+          deliver(level, message, meta, time)
         } catch (deliveryError) {
           report(deliveryError)
         }
@@ -537,7 +540,7 @@ export const withRedaction = (
       }
 
       try {
-        deliver(level, redacted.message, redacted.meta)
+        deliver(level, redacted.message, redacted.meta, time)
       } catch (error) {
         report(error)
       }

@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import type { NeuralCallOptions, NeuralRedactor } from '../../src/desertant'
 import { withRedaction } from '../../src/desertant'
-import type { LogLevel, Transport } from '../../src/interfaces'
+import type { LogDetails, LogLevel, Transport } from '../../src/interfaces'
 import { normalizeLoggedError } from '../../src/utils/error'
 import { spyConsole } from '../_helpers/console'
 import { sleep } from '../_helpers/sleep'
@@ -421,6 +421,54 @@ describe('logixlysia/desertant', () => {
     await transport.flush()
 
     expect(sink.records[0]?.message).toBe('Anna Müller')
+  })
+
+  test('the wrapped transport receives the time a record was logged, not when redaction finished', async () => {
+    const received: { calledAt: number; time?: Date }[] = []
+    const transport = withRedaction(
+      {
+        log: (_level, _message, _meta, details?: LogDetails) => {
+          received.push({ calledAt: Date.now(), time: details?.time })
+        }
+      },
+      {
+        redaction: async text => {
+          await sleep(40)
+          return { redactedText: text }
+        }
+      }
+    )
+    const fixed = new Date('2020-01-02T03:04:05.000Z')
+
+    transport.log('INFO', 'no time given')
+    transport.log('INFO', 'time given', undefined, { time: fixed })
+    await transport.flush()
+
+    const [unstamped, stamped] = received
+    expect(unstamped?.time).toBeInstanceOf(Date)
+    expect(
+      (unstamped?.calledAt ?? 0) - (unstamped?.time?.getTime() ?? 0)
+    ).toBeGreaterThanOrEqual(30)
+    expect(stamped?.time).toEqual(fixed)
+  })
+
+  test('a forwarded record keeps the time it was logged', async () => {
+    const times: (Date | undefined)[] = []
+    const transport = withRedaction(
+      {
+        log: (_level, _message, _meta, details?: LogDetails) => {
+          times.push(details?.time)
+        }
+      },
+      { redaction: () => Promise.reject(new Error('model unavailable')) },
+      { onError: () => {}, onFailure: 'forward' }
+    )
+    const fixed = new Date('2020-01-02T03:04:05.000Z')
+
+    transport.log('INFO', 'Anna Müller', undefined, { time: fixed })
+    await transport.flush()
+
+    expect(times).toEqual([fixed])
   })
 
   test('reports delivery failures without retrying unredacted data', async () => {
