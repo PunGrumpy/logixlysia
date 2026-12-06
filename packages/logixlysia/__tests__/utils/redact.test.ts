@@ -11,6 +11,11 @@ import {
 const pemLine = (kind: 'BEGIN' | 'END', label: string): string =>
   `${'-'.repeat(5)}${kind} ${label}${'-'.repeat(5)}`
 
+const pemBlock = (label: string): string =>
+  [pemLine('BEGIN', label), 'MIIEow'.repeat(10), pemLine('END', label)].join(
+    '\n'
+  )
+
 /** Joined at runtime: a secret scanner reads a whole JWT literal as a leaked token. */
 const FAKE_JWT = [
   'eyJhbGciOiJIUzI1NiJ9',
@@ -545,6 +550,52 @@ describe('a redactPatterns match that includes a key', () => {
       expected = expected.replaceAll(pattern, '[REDACTED]')
     }
     expect(redactString(text, patterns)).toBe(expected)
+  })
+})
+
+describe('a private key block ends on a private key end line', () => {
+  const dashes = '-'.repeat(5)
+
+  test('runs past an end line of another label', () => {
+    const text = [
+      pemLine('BEGIN', 'PRIVATE KEY'),
+      'MIIEow'.repeat(10),
+      `${dashes}END sk-proj-abc${dashes}TAILSECRET0123456789abcdef`
+    ].join('\n')
+    expect(redactString(`key: ${text}`)).toBe('key: [REDACTED]')
+  })
+
+  test('runs past an end line that a later header closes', () => {
+    const text = [
+      pemLine('BEGIN', 'RSA PRIVATE KEY'),
+      'AAAA',
+      pemLine('END', 'RSA PRIVATE KEY').slice(0, -5),
+      pemLine('BEGIN', 'EC PRIVATE KEY'),
+      'ECSECRETBODY'.repeat(4),
+      pemLine('END', 'EC PRIVATE KEY')
+    ].join('\n')
+    expect(redactString(JSON.stringify({ key: text }))).toBe(
+      '{"key":"[REDACTED]"}'
+    )
+  })
+
+  test('keeps the text after a well-formed block', () => {
+    const block = [
+      pemLine('BEGIN', 'PRIVATE KEY'),
+      'MIIEow'.repeat(10),
+      pemLine('END', 'PRIVATE KEY')
+    ].join('\n')
+    expect(redactString(`${block}\nloaded from disk`)).toBe(
+      '[REDACTED]\nloaded from disk'
+    )
+  })
+
+  test('masks two well-formed blocks and keeps the text between them', () => {
+    expect(
+      redactString(
+        `${pemBlock('RSA PRIVATE KEY')}\nthen\n${pemBlock('EC PRIVATE KEY')}\nend`
+      )
+    ).toBe('[REDACTED]\nthen\n[REDACTED]\nend')
   })
 })
 

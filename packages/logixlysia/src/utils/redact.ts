@@ -83,7 +83,7 @@ const PROVIDER_KEY_RULES: readonly (readonly [readonly string[], RegExp])[] = [
 const PEM_BEGIN = '-----BEGIN '
 const PEM_END = '-----END '
 const PEM_DASHES = '-----'
-const PEM_PRIVATE_KEY_HEADER_END = 'PRIVATE KEY-----'
+const PEM_PRIVATE_KEY_LINE_END = 'PRIVATE KEY-----'
 /** No `i` flag, under which `[A-Z]` would match every lowercase letter too. */
 const INNER_CAPITAL_REGEX = /\w[A-Z]/u
 const looksLikeCredential = (token: string): boolean =>
@@ -426,11 +426,37 @@ const holdsLineBreak = (text: string): boolean =>
 type Span = readonly [start: number, end: number]
 
 /**
+ * Where a private key block whose header ends at `headerEnd` ends: after the
+ * first end line that closes on its line and ends in `PRIVATE KEY-----`. An
+ * end line that closes with another label, such as `-----` inside a key, is
+ * passed over. An end line that does not close on its line, or none at all,
+ * runs the block to the end of the text. Each end marker is looked at once.
+ */
+const privateKeyBlockEnd = (text: string, headerEnd: number): number => {
+  let end = text.indexOf(PEM_END, headerEnd)
+  while (end !== -1) {
+    const endClose = text.indexOf(PEM_DASHES, end + PEM_END.length)
+    if (endClose === -1) {
+      break
+    }
+    const lineEnd = endClose + PEM_DASHES.length
+    const line = text.slice(end, lineEnd)
+    if (holdsLineBreak(line)) {
+      break
+    }
+    if (line.endsWith(PEM_PRIVATE_KEY_LINE_END)) {
+      return lineEnd
+    }
+    end = text.indexOf(PEM_END, endClose)
+  }
+  return text.length
+}
+
+/**
  * A loop over `indexOf`, not a lazy pattern between the two markers: such a
  * pattern rescans to the end of the text from every begin line that has no
- * end line, which is quadratic. A header or end line is one line, so `-----`
- * on a later line does not close it: a header that does not close is not one,
- * and a block whose end line does not close runs to the end of the text.
+ * end line, which is quadratic. A header is one line, so `-----` on a later
+ * line does not close it, and a header that does not close is not one.
  */
 const privateKeyBlockSpans = (text: string): Span[] => {
   const spans: Span[] = []
@@ -442,19 +468,11 @@ const privateKeyBlockSpans = (text: string): Span[] => {
     }
     const headerEnd = headerClose + PEM_DASHES.length
     const header = text.slice(begin, headerEnd)
-    if (
-      !header.endsWith(PEM_PRIVATE_KEY_HEADER_END) ||
-      holdsLineBreak(header)
-    ) {
+    if (!header.endsWith(PEM_PRIVATE_KEY_LINE_END) || holdsLineBreak(header)) {
       begin = text.indexOf(PEM_BEGIN, headerClose)
       continue
     }
-    const end = text.indexOf(PEM_END, headerEnd)
-    const endClose =
-      end === -1 ? -1 : text.indexOf(PEM_DASHES, end + PEM_END.length)
-    const endLineCloses =
-      endClose !== -1 && !holdsLineBreak(text.slice(end, endClose))
-    const blockEnd = endLineCloses ? endClose + PEM_DASHES.length : text.length
+    const blockEnd = privateKeyBlockEnd(text, headerEnd)
     spans.push([begin, blockEnd])
     begin = text.indexOf(PEM_BEGIN, blockEnd)
   }
