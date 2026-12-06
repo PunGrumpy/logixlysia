@@ -53,4 +53,44 @@ describe('sanitizeLogText', () => {
   test('stringifies a number', () => {
     expect(sanitizeLogText(42)).toBe('42')
   })
+
+  test('escapes the line and paragraph separators', () => {
+    const input = `a${String.fromCodePoint(0x20_28)}b${String.fromCodePoint(0x20_29)}c`
+    expect(sanitizeLogText(input)).toBe(String.raw`a\u2028b\u2029c`)
+  })
+
+  test('escapes bidirectional controls', () => {
+    const codes = [
+      0x20_2a, 0x20_2b, 0x20_2c, 0x20_2d, 0x20_2e, 0x20_66, 0x20_67, 0x20_68,
+      0x20_69, 0x20_0e, 0x20_0f, 0x06_1c
+    ]
+    for (const code of codes) {
+      const hex = code.toString(16).padStart(4, '0')
+      expect(sanitizeLogText(`x${String.fromCodePoint(code)}y`)).toBe(
+        `x\\u${hex}y`
+      )
+    }
+  })
+
+  test('escapes the zero-width space, the word joiner and the byte order mark', () => {
+    const input = `a${String.fromCodePoint(0x20_0b)}b${String.fromCodePoint(0xfe_ff)}c${String.fromCodePoint(0x20_60)}d`
+    expect(sanitizeLogText(input)).toBe(String.raw`a\u200bb\ufeffc\u2060d`)
+  })
+
+  test('keeps joiners inside an emoji sequence and in text', () => {
+    const family = `${String.fromCodePoint(0x1_f4_68)}${String.fromCodePoint(0x20_0d)}${String.fromCodePoint(0x1_f4_69)}`
+    const word = `a${String.fromCodePoint(0x20_0c)}b`
+    expect(sanitizeLogText(family)).toBe(family)
+    expect(sanitizeLogText(word)).toBe(word)
+  })
+
+  test('does not cut a surrogate pair at the limit', () => {
+    const emoji = String.fromCodePoint(0x1_f6_00)
+    expect(sanitizeLogText(`${'a'.repeat(2047)}${emoji}`)).toBe(
+      `${'a'.repeat(2047)}…`
+    )
+    expect(sanitizeLogText(`ab${emoji}c`, 3)).toBe('ab…')
+    expect(sanitizeLogText(emoji, 1)).toBe('…')
+    expect(sanitizeLogText(`a${emoji}x`, 3)).toBe(`a${emoji}…`)
+  })
 })
