@@ -107,7 +107,13 @@ app.use(
       redactPatterns: [/cust_[a-z0-9]+/], // Extra value shapes to mask; needs autoRedact: true
 
       // AsyncLocalStorage integration
-      useAsyncLocalStorage: true
+      useAsyncLocalStorage: true,
+
+      // File output and delivery
+      logFilePath: './logs/app.log', // Turns the log file on; fileFormat and logRotation do nothing without it
+      fileFormat: 'json', // 'text' (default) | 'json': one JSON object per line in the log file
+      logRotation: { maxSize: '10m', maxFiles: '7d', compress: true }, // Rotate at 10 MB, keep 7 days, compress rotated files
+      flushTimeoutMs: 5000 // Default; how long a flush of transports and the file sink may take (section 17)
     }
   })
 )
@@ -519,3 +525,13 @@ test('logs the order id', async () => {
   })
 })
 ```
+
+---
+
+## 17. Shutdown and the flush timeout
+
+On a long-running server, batching transports send on their interval, and when the app stops the plugin flushes every transport and the file sink, waiting at most `flushTimeoutMs` (default `5000`). `0` starts the flush but does not wait. A shutdown flush that runs out of time is reported through `config.onError` with `sink: 'shutdown'`.
+
+With `waitUntil` (section 7, Serverless delivery), the same `flushTimeoutMs` bounds the flush after each request and each `runJob` job. The promise handed to `waitUntil` never rejects. With `flushTimeoutMs: 0` it settles at once, so the platform does not wait for delivery.
+
+`flushLogixlysia(options)` is for processes that stop without Elysia's `onStop`: scripts, workers and custom signal handlers. Await it before the process exits, as in section 15.
