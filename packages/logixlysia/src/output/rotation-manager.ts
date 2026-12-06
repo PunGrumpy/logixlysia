@@ -32,23 +32,25 @@ const gzipFile = async (
   }
 
   const source = await fs.open(sourcePath, 'r')
-  let target: FileHandle
+  let target: FileHandle | undefined
+  let archived = false
   try {
     target = await fs.open(archivePath, 'w', fileMode)
-  } catch (error) {
-    await source.close()
-    throw error
-  }
-
-  try {
     await pipeline(
       source.createReadStream(),
       createGzip(),
       target.createWriteStream()
     )
-  } catch (error) {
-    await fs.rm(archivePath, { force: true })
-    throw error
+    archived = true
+  } finally {
+    // The streams close their handles once the pipeline settles, and closing
+    // a closed handle does nothing. A stream that was never built, or that
+    // does not own its handle, leaves it to this.
+    await Promise.allSettled([source.close(), target?.close()])
+    if (target !== undefined && !archived) {
+      // Best effort: the failure being thrown is the one worth reporting.
+      await Promise.allSettled([fs.rm(archivePath, { force: true })])
+    }
   }
 }
 

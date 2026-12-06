@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test'
 import { promises as fs } from 'node:fs'
+import type { FileHandle } from 'node:fs/promises'
 import path from 'node:path'
+import { Readable } from 'node:stream'
 import { gunzipSync } from 'node:zlib'
 import {
   compressFile,
@@ -12,6 +14,13 @@ import { permBits } from '../_helpers/perm-bits'
 import { createTempDir, removeTempDir } from '../_helpers/tmp'
 
 const DAY_MS = 86_400_000
+
+// A read that gives one chunk and then fails, as a disk error mid-file would.
+const brokenRead = async function* brokenRead(): AsyncGenerator<Buffer> {
+  yield Buffer.from('first chunk')
+  await Promise.resolve()
+  throw new Error('EIO: i/o error, read')
+}
 
 describe('getRotatedFileName', () => {
   test('formats a fixed date deterministically', () => {
@@ -244,6 +253,48 @@ describe('performRotation compression', () => {
     const archiveStat = await fs.stat(archivePath)
     expect(archiveStat.isDirectory()).toBe(true)
     expect(await fs.readdir(archivePath)).toEqual([])
+  })
+
+  test('a compression that fails part-way removes the partial archive', async () => {
+    const rotatedPath = path.join(dir, 'rotated.log')
+    await fs.writeFile(rotatedPath, 'rotated content')
+
+    const opened: FileHandle[] = []
+    const originalOpen = fs.open.bind(fs)
+    const openSpy = spyOn(fs, 'open').mockImplementation(
+      async (target, ...args) => {
+        const handle = await originalOpen(target, ...args)
+        opened.push(handle)
+        return target === rotatedPath
+          ? Object.assign(handle, {
+              createReadStream: () => Readable.from(brokenRead())
+            })
+          : handle
+      }
+    )
+
+    const errors: unknown[] = []
+    try {
+      await compressFile(rotatedPath, error => errors.push(error))
+    } finally {
+      openSpy.mockRestore()
+    }
+
+    expect(errors).toHaveLength(1)
+    expect((errors[0] as Error).message).toContain('EIO')
+    expect(await fs.readFile(rotatedPath, 'utf-8')).toBe('rotated content')
+    expect(await fs.readdir(dir)).toEqual(['rotated.log'])
+    // The stand-in read stream does not own its handle, so only the
+    // compression itself can have closed it.
+    const states = await Promise.all(
+      opened.map(handle =>
+        handle.stat().then(
+          () => 'open',
+          () => 'closed'
+        )
+      )
+    )
+    expect(states).toEqual(['closed', 'closed'])
   })
 
   test('compresses a file larger than one stream chunk', async () => {
