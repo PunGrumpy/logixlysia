@@ -475,7 +475,11 @@ export const redactString = (
   text: string,
   patterns?: readonly RegExp[]
 ): string => {
-  let result = text
+  const textMayHoldSecret = mayHoldSecret(text)
+  // Private key blocks and provider keys go first, before the caller's
+  // patterns and the rules below: any of those can match a piece of a key (a
+  // digit group, an email's local part) and leave the rest of it in the log.
+  let result = textMayHoldSecret || mayHoldKey(text) ? redactKeys(text) : text
 
   if (patterns !== undefined) {
     for (const pattern of patterns) {
@@ -483,14 +487,10 @@ export const redactString = (
     }
   }
 
-  if (!(mayHoldSecret(result) || mayHoldKey(result))) {
+  if (result === text ? !textMayHoldSecret : !mayHoldSecret(result)) {
     return result
   }
 
-  // Private key blocks and provider keys go first: the rules below can match
-  // a piece of a key (a digit group, an email's local part) and leave the
-  // rest of it in the log.
-  result = redactKeys(result)
   // A pattern is skipped only when the text lacks what every match contains.
   // Every match contains `://`.
   if (result.includes('://')) {

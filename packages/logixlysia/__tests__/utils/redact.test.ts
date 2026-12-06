@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test'
+import { describe, expect, spyOn, test } from 'bun:test'
 import { HttpError } from '../../src/interfaces'
 import {
   buildPinoRedactPaths,
@@ -358,6 +358,38 @@ describe('redactString', () => {
     expect(redactString(`Authorization: Bearer ${key}/tail==`)).toBe(
       'Authorization: Bearer [REDACTED]'
     )
+  })
+
+  test('masks a whole key that a redactPatterns entry also matches', () => {
+    const token = [
+      'xoxb',
+      '123456789012',
+      '1234567890123',
+      'AbCdEfGhIjKlMnOpQrStUvWx'
+    ].join('-')
+    const patterns = [/\b\d{13}\b/gu]
+    expect(redactString(`slack said: ${token} is invalid`, patterns)).toBe(
+      'slack said: [REDACTED] is invalid'
+    )
+    expect(redactString(token, patterns)).toBe('[REDACTED]')
+  })
+
+  test('runs the value rules on what redactPatterns leave', () => {
+    expect(redactString('x4111111111111111', [/x/gu])).toBe(
+      '[REDACTED][REDACTED]'
+    )
+  })
+
+  test('returns a short clean string before any value rule runs', () => {
+    const includes = spyOn(String.prototype, 'includes')
+    try {
+      const uuid = '550e8400-e29b-41d4-a716-446655440000'
+      expect(redactString(uuid)).toBe(uuid)
+      expect(redactString(uuid, [/cust_[a-z0-9]+/gu])).toBe(uuid)
+      expect(includes).not.toHaveBeenCalled()
+    } finally {
+      includes.mockRestore()
+    }
   })
 
   test('masks a PEM private key block', () => {
