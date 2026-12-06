@@ -351,11 +351,17 @@ const sendToEndpoint = async (
   }
 }
 
-const timestampSent = async (
-  details?: LogDetails
-): Promise<Date | undefined> => {
+interface SentTimestamp {
+  after: number
+  before: number
+  timestamp: Date | undefined
+}
+
+const timestampSent = async (details?: LogDetails): Promise<SentTimestamp> => {
   const stub = stubFetch()
   let timestamp: Date | undefined
+  let before = 0
+  let after = 0
   try {
     const transport = createHttpTransport({
       body: entries => {
@@ -367,26 +373,28 @@ const timestampSent = async (
       options: { flushIntervalMs: 60_000, retries: 0 },
       url: 'https://logs.example.com/ingest'
     })
+    before = Date.now()
     transport.log('INFO', 'x', {}, details)
+    after = Date.now()
     await transport.flush()
   } finally {
     stub.restore()
   }
-  return timestamp
+  return { after, before, timestamp }
 }
 
 describe('the entry timestamp', () => {
   test('is the time the record was logged when the caller passes one', async () => {
     const time = new Date('2020-01-02T03:04:05.000Z')
-    expect(await timestampSent({ time })).toEqual(time)
+    const { timestamp } = await timestampSent({ time })
+    expect(timestamp).toEqual(time)
   })
 
   test('is the moment of the call when the caller passes none', async () => {
-    const timestamp = await timestampSent()
+    const { after, before, timestamp } = await timestampSent()
     expect(timestamp).toBeInstanceOf(Date)
-    expect(Math.abs(Date.now() - (timestamp?.getTime() ?? 0))).toBeLessThan(
-      1000
-    )
+    expect(timestamp?.getTime()).toBeGreaterThanOrEqual(before)
+    expect(timestamp?.getTime()).toBeLessThanOrEqual(after)
   })
 })
 
