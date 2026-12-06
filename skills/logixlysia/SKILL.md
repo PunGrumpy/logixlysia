@@ -102,7 +102,7 @@ app.use(
       showContextTree: true, // Show mergeContext properties as tree branches
       contextDepth: 2, // How deep to expand nested objects in the tree
 
-      // Auto-redaction of PII (emails, JWTs, card numbers)
+      // Auto-redaction of PII and secrets (emails, IPs, card numbers, JWTs, credentials, well-known API keys)
       autoRedact: true,
       redactPatterns: [/cust_[a-z0-9]+/], // Extra value shapes to mask; needs autoRedact: true
 
