@@ -19,6 +19,30 @@ const recordService = (entry: LogEntry): string | undefined => {
   return typeof service === 'string' && service !== '' ? service : undefined
 }
 
+const renderTags = (tags: Record<string, string> = {}): string => {
+  // Keyed by tag key so each later source wins per key and keeps the
+  // first source's position.
+  const merged = new Map<string, string>()
+  for (const piece of (envString('DD_TAGS') ?? '').split(/[\s,]+/u)) {
+    if (piece) {
+      const colon = piece.indexOf(':')
+      merged.set(colon === -1 ? piece : piece.slice(0, colon), piece)
+    }
+  }
+  const env = envString('DD_ENV')
+  if (env) {
+    merged.set('env', `env:${env}`)
+  }
+  const version = envString('DD_VERSION')
+  if (version) {
+    merged.set('version', `version:${version}`)
+  }
+  for (const [key, value] of Object.entries(tags)) {
+    merged.set(key, `${key}:${value}`)
+  }
+  return [...merged.values()].join(',')
+}
+
 export interface DatadogTransportOptions extends BatchTransportOptions {
   /**
    * Datadog API key, sent as the `DD-API-KEY` header.
@@ -45,7 +69,11 @@ export interface DatadogTransportOptions extends BatchTransportOptions {
   site?: string
   /** `ddsource` facet on each log. @default 'logixlysia' */
   source?: string
-  /** Tags rendered into `ddtags` as `key:value,key2:value2`. */
+  /**
+   * Tags rendered into `ddtags` as `key:value,key2:value2`.
+   * Merged over the tags from `DD_TAGS` (comma or space separated), `DD_ENV`
+   * (as `env`) and `DD_VERSION` (as `version`); this option wins per key.
+   */
   tags?: Record<string, string>
 }
 
@@ -54,8 +82,9 @@ export interface DatadogTransportOptions extends BatchTransportOptions {
  * The log level lands in the `status` attribute (Datadog's default status
  * remapper). Meta fields ride along as searchable attributes, except that
  * `ddsource`, `message`, `service`, `status` and `timestamp` are reserved.
- * `tags` overwrite `meta.ddtags`, `hostname` (or `DD_HOSTNAME`) overwrites
- * `meta.hostname`, and a numeric `meta.status` is moved to `http.status_code`,
+ * `tags` and the tags from `DD_TAGS`, `DD_ENV` and `DD_VERSION` overwrite
+ * `meta.ddtags`, `hostname` (or `DD_HOSTNAME`) overwrites `meta.hostname`,
+ * and a numeric `meta.status` is moved to `http.status_code`,
  * replacing `meta.http`.
  *
  * @throws {Error} When no API key is configured.
@@ -74,9 +103,7 @@ export const createDatadogTransport = (
   const configuredService = options.service ?? envString('DD_SERVICE')
   const hostname = options.hostname ?? envString('DD_HOSTNAME')
   const source = options.source ?? DEFAULT_SOURCE
-  const ddtags = Object.entries(options.tags ?? {})
-    .map(([key, value]) => `${key}:${value}`)
-    .join(',')
+  const ddtags = renderTags(options.tags)
 
   const toEvent = (entry: LogEntry): Record<string, unknown> => {
     const event: Record<string, unknown> = {
