@@ -7,6 +7,9 @@ import type { Options } from '../../src/interfaces'
 import { createTempDir, removeTempDir } from '../_helpers/tmp'
 
 const ISO = String.raw`\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z`
+const LINE_SEPARATOR = String.fromCodePoint(0x20_28)
+const PARAGRAPH_SEPARATOR = String.fromCodePoint(0x20_29)
+const SEPARATED = `a${LINE_SEPARATOR}b${PARAGRAPH_SEPARATOR}c`
 
 const routes = (options: Options) =>
   new Elysia()
@@ -18,6 +21,10 @@ const routes = (options: Options) =>
     })
     .get('/multiline', ({ log }) => {
       log.info('a\nb')
+      return 'ok'
+    })
+    .get('/separators', ({ log }) => {
+      log.info(SEPARATED)
       return 'ok'
     })
     .get('/boom', () => {
@@ -95,6 +102,15 @@ describe("fileFormat: 'json'", () => {
 
     expect(lines).toHaveLength(2)
     expect(parse(lines[0]).message).toBe('a\nb')
+  })
+
+  test('a Unicode line or paragraph separator is escaped and round-trips', async () => {
+    const { content, lines } = await fileAfter('/separators')
+
+    expect(content).not.toContain(LINE_SEPARATOR)
+    expect(content).not.toContain(PARAGRAPH_SEPARATOR)
+    const custom = lines.map(parse).find(record => record.message !== '')
+    expect(custom?.message).toBe(SEPARATED)
   })
 
   test('a thrown error is an ERROR line with status 500 and the error', async () => {
