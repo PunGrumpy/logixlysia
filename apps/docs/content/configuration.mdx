@@ -27,7 +27,9 @@ See [Presets](/docs/features/presets) for defaults per environment.
 Whether to display the startup message when the server starts.
 
 - **Type:** `boolean`
-- **Default:** `true`
+- **Default:** `true`, or `false` when `consoleFormat` is `'json'` or `useTransportsOnly` or `disableInternalLogger` is `true`
+
+Set it to `true` to print the message with those settings.
 
 ```ts
 showStartupMessage: true
