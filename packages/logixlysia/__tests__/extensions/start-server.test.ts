@@ -175,6 +175,18 @@ describe('startServer', () => {
     restore()
   })
 
+  test('prints nothing in the simple format when the console is JSON', () => {
+    const { spies, restore } = spyConsole(['log'])
+
+    startServer(server, {
+      config: { consoleFormat: 'json', startupMessageFormat: 'simple' }
+    })
+
+    expect(spies.log).not.toHaveBeenCalled()
+
+    restore()
+  })
+
   test('the dev preset keeps the banner with a JSON console', () => {
     const { spies, restore } = spyConsole(['log'])
 
