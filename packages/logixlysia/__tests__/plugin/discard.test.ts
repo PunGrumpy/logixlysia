@@ -6,6 +6,7 @@ import type { Options, RequestScopedLogger } from '../../src/interfaces'
 import { createMemoryTransport } from '../../src/testing'
 import type { MemoryRecord, MemoryTransport } from '../../src/testing'
 import { spyConsole } from '../_helpers/console'
+import { isElysia2 } from '../_helpers/elysia'
 import { sleep } from '../_helpers/sleep'
 import { waitFor } from '../_helpers/wait-for'
 
@@ -195,15 +196,18 @@ describe('log.discard() on the wrap path', () => {
     expect(recordsFor(memory, '/stream')).toHaveLength(0)
   })
 
-  test('discard() from a route afterHandle drops the line', async () => {
+  test('discard() from an afterHandle hook drops the line', async () => {
     const memory = createMemoryTransport()
     const app = new Elysia()
       .use(logixlysia(config(memory)))
-      .get('/late', () => 'ok', {
-        afterHandle: ({ log }) => {
-          log.discard()
-        }
-      })
+      .guard(
+        {
+          afterHandle: ({ log }) => {
+            log.discard()
+          }
+        },
+        late => late.get('/late', () => 'ok')
+      )
       .get('/control', () => 'ok')
 
     await send(app, '/late')
@@ -324,7 +328,9 @@ const hookLayouts: [string, string, (memory: MemoryTransport) => Handles][] = [
         .get('/later', later)
         .get('/boom', boom)
         .get('/stream', streamLate)
-        .get('/after', () => 'ok', { afterHandle: discardLate })
+        .guard({ afterHandle: discardLate }, late =>
+          late.get('/after', () => 'ok')
+        )
         .get('/control', () => 'ok')
   ],
   [
@@ -338,7 +344,9 @@ const hookLayouts: [string, string, (memory: MemoryTransport) => Handles][] = [
           .get('/later', later)
           .get('/boom', boom)
           .get('/stream', streamLate)
-          .get('/after', () => 'ok', { afterHandle: discardLate })
+          .guard({ afterHandle: discardLate }, late =>
+            late.get('/after', () => 'ok')
+          )
           .get('/control', () => 'ok')
       )
   ],
@@ -353,7 +361,9 @@ const hookLayouts: [string, string, (memory: MemoryTransport) => Handles][] = [
           .get('/later', later)
           .get('/boom', boom)
           .get('/stream', streamLate)
-          .get('/after', () => 'ok', { afterHandle: discardLate })
+          .guard({ afterHandle: discardLate }, late =>
+            late.get('/after', () => 'ok')
+          )
           .get('/control', () => 'ok')
       )
   ],
@@ -370,7 +380,9 @@ const hookLayouts: [string, string, (memory: MemoryTransport) => Handles][] = [
             .get('/later', later)
             .get('/boom', boom)
             .get('/stream', streamLate)
-            .get('/after', () => 'ok', { afterHandle: discardLate })
+            .guard({ afterHandle: discardLate }, late =>
+              late.get('/after', () => 'ok')
+            )
             .get('/control', () => 'ok')
         )
   ]
@@ -422,8 +434,15 @@ describe('log.discard() on the hook path', () => {
   )
 })
 
+// On Elysia 2 a late discard() still drops the line under `aot: false`,
+// group() and guard(), as it does on the wrap path. Only a sibling module
+// keeps the hook path's limit there.
+const lateLayouts = isElysia2
+  ? hookLayouts.filter(([name]) => name === 'sibling module')
+  : hookLayouts
+
 describe('log.discard() called too late on the hook path', () => {
-  test.each(hookLayouts)(
+  test.each(lateLayouts)(
     'discard() in a generator body keeps the line (%s)',
     async (_name, prefix, build) => {
       const memory = createMemoryTransport()
@@ -436,8 +455,8 @@ describe('log.discard() called too late on the hook path', () => {
     }
   )
 
-  test.each(hookLayouts)(
-    'discard() from a route afterHandle keeps the line (%s)',
+  test.each(lateLayouts)(
+    'discard() from an afterHandle hook keeps the line (%s)',
     async (_name, prefix, build) => {
       const memory = createMemoryTransport()
       const app = build(memory)
