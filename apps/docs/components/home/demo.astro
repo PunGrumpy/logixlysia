@@ -4,6 +4,7 @@
 // ({now} {service}{icon} {method} {pathname} {status} {duration} {message}{speed}),
 // including chalk colors, method padding, duration rounding, and the ⚡ slow badge.
 // The terminal is a dark panel in both themes, so each color is its dark-mode tone.
+import { getElysiaVersion, getLatestVersion } from '../../lib/version'
 import RouteButton from './route-button.astro'
 import RouteTemplate from './route-template.astro'
 import TermLine from './term-line.astro'
@@ -20,9 +21,10 @@ const c = {
   banner: 'text-panel-foreground/60',
   blue: 'text-[#a5d6ff]',
   bold: 'font-semibold',
+  cyan: 'text-[#a5f3fc]',
   fg: 'text-panel-foreground',
   foxError: 'rounded-sm bg-[#ff8080]/20',
-  foxInfo: 'rounded-sm bg-[#a5d6ff]/15',
+  foxInfo: 'rounded-sm bg-[#99ffe4]/20',
   foxWarn: 'rounded-sm bg-[#ffc799]/20',
   mint: 'text-[#99ffe4]',
   muted: 'text-panel-muted',
@@ -32,16 +34,35 @@ const c = {
 
 const blink = 'motion-safe:animate-[term-blink_1.1s_steps(1)_infinite]'
 
-const banner: TermPart[][] = [
-  [['', '┌─────────────────────────────┐']],
-  [['', '│                             │']],
-  [['', '│       Elysia v1.4.30        │']],
-  [['', '│                             │']],
-  [['', '│  🦊  http://localhost:3000  │']],
-  [['', '│       logixlysia v6.13.0    │']],
-  [['', '│                             │']],
-  [['', '└─────────────────────────────┘']]
-]
+const BANNER_URL_LINE = '🦊  http://localhost:3000'
+
+const bannerRows = (): string[] => {
+  const versionLine = `Elysia v${getElysiaVersion()}`
+  const logixlysiaLine = `     logixlysia v${getLatestVersion()}`
+  const width =
+    Math.max(
+      versionLine.length,
+      BANNER_URL_LINE.length,
+      logixlysiaLine.length
+    ) + 4
+  const empty = `│${' '.repeat(width)}│`
+  const before = Math.floor((width - versionLine.length) / 2)
+  const after = width - versionLine.length - before
+  const left = (text: string) =>
+    `│  ${text}${' '.repeat(Math.max(0, width - text.length - 4))}  │`
+  return [
+    `┌${'─'.repeat(width)}┐`,
+    empty,
+    `│${' '.repeat(before)}${versionLine}${' '.repeat(after)}│`,
+    empty,
+    left(BANNER_URL_LINE),
+    left(logixlysiaLine),
+    empty,
+    `└${'─'.repeat(width)}┘`
+  ]
+}
+
+const banner: TermPart[][] = bannerRows().map(text => [['', text]])
 
 const bannerLines: TermLineData[] = banner.map((parts, index) => ({
   cls: index === banner.length - 1 ? `${c.banner} mb-4` : c.banner,
@@ -51,7 +72,7 @@ const bannerLines: TermLineData[] = banner.map((parts, index) => ({
 
 const prefix = (time: string): TermPart => [
   c.muted,
-  `2026-07-21 10:24:${time} [api-server] `
+  `10:24:${time} [api-server] `
 ]
 
 const termLines: TermLineData[] = [
@@ -106,17 +127,8 @@ const termLines: TermLineData[] = [
   {
     delayMs: 90,
     parts: [
-      ['', '  ├─ '],
-      [c.mint, 'error'],
-      ['', '  '],
-      [c.fg, 'NOT_FOUND']
-    ]
-  },
-  {
-    delayMs: 90,
-    parts: [
       ['', '  └─ '],
-      [c.mint, 'error.code'],
+      [c.cyan, 'error.code'],
       ['', '  '],
       [c.fg, 'NOT_FOUND']
     ]
@@ -172,17 +184,8 @@ const termLines: TermLineData[] = [
   {
     delayMs: 90,
     parts: [
-      ['', '  ├─ '],
-      [c.mint, 'error'],
-      ['', '  '],
-      [c.fg, 'Route crashed']
-    ]
-  },
-  {
-    delayMs: 90,
-    parts: [
       ['', '  └─ '],
-      [c.mint, 'error.at'],
+      [c.cyan, 'error.at'],
       ['', '  '],
       [c.fg, 'src/index.ts:12:11']
     ]
@@ -283,14 +286,8 @@ const interactiveRoutes = [
         [c.fg, 'Route crashed']
       ],
       [
-        ['', '  ├─ '],
-        [c.mint, 'error'],
-        ['', '  '],
-        [c.fg, 'Route crashed']
-      ],
-      [
         ['', '  └─ '],
-        [c.mint, 'error.at'],
+        [c.cyan, 'error.at'],
         ['', '  '],
         [c.fg, 'src/index.ts:12:11']
       ]
@@ -536,7 +533,7 @@ const interactiveRoutes = [
   const pad = (value: number, length = 2) => String(value).padStart(length, '0')
   const timestamp = () => {
     const now = new Date()
-    return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}.${pad(now.getMilliseconds(), 3)} [api-server] `
+    return `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}.${pad(now.getMilliseconds(), 3)} [api-server] `
   }
 
   const enterInteractive = () => {
