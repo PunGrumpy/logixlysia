@@ -78,6 +78,12 @@ const STRINGS: [input: string, redacted: string][] = [
     'see https://user:[REDACTED]@host/path ok'
   ],
   ['x ://a:b@c', 'x ://a:b@c'],
+  [
+    `fetch failed https://bucket.example/o?X-Amz-Signature=${'ab'.repeat(32)}&token=zzzzzzzzzz rest`,
+    'fetch failed https://bucket.example/o?X-Amz-Signature=[REDACTED]&token=[REDACTED] rest'
+  ],
+  ['/cb?token=abc', '/cb?token=[REDACTED]'],
+  ['what? x=1', 'what? x=1'],
   ['héllo wörld 日本語', 'héllo wörld 日本語'],
   ['メール user@example.com です', 'メール [REDACTED] です'],
   ['emoji 🦊 10.0.0.1 🦊', 'emoji 🦊 [REDACTED] 🦊'],

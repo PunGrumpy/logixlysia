@@ -1,4 +1,4 @@
-import { describe, expect, spyOn, test } from 'bun:test'
+import { describe, expect, test } from 'bun:test'
 import { HttpError } from '../../src/interfaces'
 import {
   buildPinoRedactPaths,
@@ -401,16 +401,10 @@ describe('redactString', () => {
     )
   })
 
-  test('returns a short clean string before any value rule runs', () => {
-    const includes = spyOn(String.prototype, 'includes')
-    try {
-      const uuid = '550e8400-e29b-41d4-a716-446655440000'
-      expect(redactString(uuid)).toBe(uuid)
-      expect(redactString(uuid, [/cust_[a-z0-9]+/gu])).toBe(uuid)
-      expect(includes).not.toHaveBeenCalled()
-    } finally {
-      includes.mockRestore()
-    }
+  test('keeps a short clean string as written', () => {
+    const uuid = '550e8400-e29b-41d4-a716-446655440000'
+    expect(redactString(uuid)).toBe(uuid)
+    expect(redactString(uuid, [/cust_[a-z0-9]+/gu])).toBe(uuid)
   })
 
   test('masks a PEM private key block', () => {
@@ -489,6 +483,130 @@ describe('redactString', () => {
       redactString(input)
       expect(performance.now() - start).toBeLessThan(500)
     }
+  })
+})
+
+describe('redactString: query values by name', () => {
+  test('masks a signature and a token in a URL quoted in an error message', () => {
+    const signature = 'ab'.repeat(32)
+    expect(
+      redactString(
+        `fetch failed https://bucket.example/o?X-Amz-Signature=${signature}&token=zzzzzzzzzz rest`
+      )
+    ).toBe(
+      'fetch failed https://bucket.example/o?X-Amz-Signature=[REDACTED]&token=[REDACTED] rest'
+    )
+  })
+
+  test('masks a short path that holds nothing else to mask', () => {
+    expect(redactString('/cb?token=abc')).toBe('/cb?token=[REDACTED]')
+  })
+
+  test('keeps the closing quote of a URL inside JSON', () => {
+    expect(
+      redactString('{"url":"https://x.example/cb?api_key=PLAIN&page=2"}')
+    ).toBe('{"url":"https://x.example/cb?api_key=[REDACTED]&page=2"}')
+  })
+
+  test.each([
+    ['/cb?token=abc#done', '/cb?token=[REDACTED]#done'],
+    ['/a;jsessionid=XYZ?x=1', '/a;jsessionid=[REDACTED]'],
+    ['/cb?to%6Ben=abc', '/cb?to%6Ben=[REDACTED]'],
+    ['/cb?api%5Fkey=abc', '/cb?api%5Fkey=[REDACTED]']
+  ])('masks %s', (input, expected) => {
+    expect(redactString(input)).toBe(expected)
+  })
+
+  test.each([
+    [
+      'https://app.example/cb?next=https://target.example/?token=opaque',
+      'https://app.example/cb?next=https://target.example/?token=[REDACTED]'
+    ],
+    ['/login?next=/cb?token=SECRET1', '/login?next=/cb?token=[REDACTED]'],
+    [
+      'https://a.example/?q=1,https://b.example/?token=SECRET1',
+      'https://a.example/?q=1,https://b.example/?token=[REDACTED]'
+    ]
+  ])(
+    'masks a query value in a URL nested in another value: %s',
+    (input, expected) => {
+      expect(redactString(input)).toBe(expected)
+    }
+  )
+
+  test('masks a value that holds an apostrophe whole', () => {
+    expect(redactString("fetch failed https://h.example/?token=abc'def")).toBe(
+      'fetch failed https://h.example/?token=[REDACTED]'
+    )
+  })
+
+  test('masks a sensitive value that holds a ? as one value', () => {
+    expect(redactString('/cb?token=abc?def')).toBe('/cb?token=[REDACTED]')
+  })
+
+  test('masks a query name listed in redactKeys', () => {
+    expect(
+      redactString('/cb?customerRef=abc', undefined, ['customer-ref'])
+    ).toBe('/cb?customerRef=[REDACTED]')
+  })
+
+  test('masks a query name from the redact rules in a record and an error', () => {
+    const rules = { keys: ['customer-ref'] }
+    expect(redact({ note: 'GET /cb?customerRef=abc' }, rules)).toEqual({
+      note: 'GET /cb?customerRef=[REDACTED]'
+    })
+    expect(
+      (redact(new Error('GET /cb?customerRef=abc failed'), rules) as Error)
+        .message
+    ).toBe('GET /cb?customerRef=[REDACTED] failed')
+  })
+
+  test('masks a percent-encoded non-ASCII name listed in redactKeys', () => {
+    expect(
+      redactString('/cb?contrase%C3%B1a=abc', undefined, ['contraseña'])
+    ).toBe('/cb?contrase%C3%B1a=[REDACTED]')
+  })
+
+  test.each([
+    'what? x=1',
+    '/cb?page=2&sort=asc',
+    'a ? b = c',
+    '?token=',
+    'a=1 b=2',
+    'token=abc'
+  ])('keeps %p as written', input => {
+    expect(redactString(input)).toBe(input)
+  })
+
+  test('leaves a masked key as one marker', () => {
+    const key = `${['gh', 'p_'].join('')}${'A1b2'.repeat(9)}`
+    const out = redactString(`see /cb?token=${key}`)
+    expect(out).toBe('see /cb?token=[REDACTED]')
+    expect(out.split('[REDACTED]')).toHaveLength(2)
+  })
+
+  test('still applies a caller pattern that spans the name and the value', () => {
+    expect(
+      redactString('/cb?token=cust_ab12', [/token=cust_[a-z0-9]+/gu])
+    ).not.toContain('cust_ab12')
+  })
+
+  test.each([
+    ['Bearer', 'abcdef12345'],
+    ['Basic', 'dXNlcjpwYXNz']
+  ])('still masks a %s credential after a sensitive name', (scheme, value) => {
+    expect(redactString(`/cb?authorization=${scheme} ${value}`)).not.toContain(
+      value
+    )
+  })
+
+  test('masks query values in a record and in an error message', () => {
+    expect(
+      redact({ url: 'https://x.example/cb?api_key=PLAINVALUE123&sig=SIGVALUE' })
+    ).toEqual({ url: 'https://x.example/cb?api_key=[REDACTED]&sig=[REDACTED]' })
+    expect(
+      (redact(new Error('GET /o?token=abc failed')) as Error).message
+    ).toBe('GET /o?token=[REDACTED] failed')
   })
 })
 
@@ -1075,12 +1193,73 @@ describe('isSensitiveKey', () => {
   })
 })
 
+describe('isSensitiveKey: signatures and session ids', () => {
+  test.each([
+    'signature',
+    'sig',
+    'Signature',
+    'X-Amz-Signature',
+    'x-amz-signature',
+    'X-Goog-Signature',
+    'webhookSignature',
+    'webhook_signature',
+    'sessionid',
+    'SESSIONID',
+    'jsessionid',
+    'JSESSIONID',
+    'PHPSESSID',
+    'phpsessid'
+  ])('%s is sensitive', name => {
+    expect(isSensitiveKey(name)).toBe(true)
+  })
+
+  test.each([
+    'sid',
+    'signed',
+    'signatureVersion',
+    'signature-method',
+    'X-Amz-Credential',
+    'X-Amz-SignedHeaders',
+    'designation',
+    'sigma',
+    'session_count'
+  ])('%s is not sensitive', name => {
+    expect(isSensitiveKey(name)).toBe(false)
+  })
+
+  test('masks signature and session query values in a request URL', () => {
+    const signature = 'ab'.repeat(32)
+    const out = redactRequest(
+      new Request(
+        `https://api.example/download?X-Amz-Signature=${signature}&sig=S1&signature=S2&sessionid=S3&token=T`
+      )
+    )
+    expect(out.url).toBe(
+      'https://api.example/download?X-Amz-Signature=redacted&sig=redacted&signature=redacted&sessionid=redacted&token=redacted'
+    )
+  })
+})
+
 describe('buildPinoRedactPaths', () => {
   test('includes bare and nested paths for simple keys, bracket-quoted for hyphenated keys', () => {
     const paths = buildPinoRedactPaths()
     expect(paths).toContain('password')
     expect(paths).toContain('*.password')
     expect(paths).toContain('["x-api-key"]')
+  })
+
+  test('includes the signature and session cookie names', () => {
+    const paths = buildPinoRedactPaths()
+    for (const path of [
+      'sig',
+      '*.sig',
+      'signature',
+      'sessionid',
+      'jsessionid',
+      'phpsessid'
+    ]) {
+      expect(paths).toContain(path)
+    }
   })
 })
 
