@@ -9,6 +9,11 @@ export interface AIMetrics {
   cacheWriteTokens?: number
   calls?: number
   /**
+   * Estimated cost in US dollars, summed over the request's calls. The
+   * middleware sets it when its `prices` table has the call's model.
+   */
+  costUsd?: number
+  /**
    * Calls that failed: the call rejected, its stream failed or ended without
    * a finish, or its finish reason was `error` or `interrupted`.
    */
@@ -29,6 +34,7 @@ const COMBINE: Record<keyof AIMetrics, 'last' | 'sum'> = {
   cacheReadTokens: 'sum',
   cacheWriteTokens: 'sum',
   calls: 'sum',
+  costUsd: 'sum',
   errors: 'sum',
   finishReason: 'last',
   inputTokens: 'sum',
@@ -125,6 +131,7 @@ interface AIUsage {
   inputTokens: {
     cacheRead?: number | undefined
     cacheWrite?: number | undefined
+    noCache?: number | undefined
     total: number | undefined
   }
   outputTokens: { reasoning: number | undefined; total: number | undefined }
@@ -174,6 +181,7 @@ const isLineSettled = (log: object): boolean =>
 
 const recordCall = (
   log: AILog,
+  prices: Record<string, AIModelPrice> | undefined,
   model: AIModelRef,
   { finishReason, usage }: AIFinish,
   startedAt: number,
@@ -190,6 +198,7 @@ const recordCall = (
     mergeAIMetrics(log, {
       cacheReadTokens: positive(usage.inputTokens.cacheRead),
       cacheWriteTokens: positive(usage.inputTokens.cacheWrite),
+      costUsd: callCost(prices, model.modelId, usage),
       errors: failed ? 1 : undefined,
       finishReason: finishReason.unified,
       inputTokens,
@@ -256,21 +265,178 @@ const awaitRecordingFailure = async <T>(
   }
 }
 
-/**
- * Records every call of a wrapped AI SDK model on the request's log, streams
- * included: `wrapLanguageModel({ model, middleware: aiMiddleware(log) })`.
- *
- * Usage lands on the request's line. A call that finishes after that line was
- * written writes its own line.
- */
-export const aiMiddleware = (log: AILog): AIMiddleware => ({
+/** Rates in US dollars per one million tokens. */
+export interface AIModelPrice {
+  /** Input tokens read from the prompt cache. Defaults to `input`. */
+  cacheRead?: number
+  /** Input tokens written to the prompt cache. Defaults to `input`. */
+  cacheWrite?: number
+  /** Input tokens that were not read from or written to the cache. */
+  input: number
+  /** Output tokens, reasoning included. */
+  output: number
+}
+
+export interface AIMiddlewareOptions {
+  /**
+   * Rates per model id, the id the line shows as `ai.model`. A call whose
+   * model is not listed adds no cost.
+   */
+  prices?: Record<string, AIModelPrice>
+}
+
+const PRICE_RATES = ['input', 'output', 'cacheRead', 'cacheWrite'] as const
+
+type PriceRate = (typeof PRICE_RATES)[number]
+
+const isPriceRate = (key: string): key is PriceRate =>
+  (PRICE_RATES as readonly string[]).includes(key)
+
+const invalidAIConfig = (detail: string): never => {
+  throw new Error(`logixlysia: invalid aiMiddleware config — ${detail}`)
+}
+
+const describeType = (value: unknown): string => {
+  if (value === null) {
+    return 'null'
+  }
+  if (Array.isArray(value)) {
+    return 'array'
+  }
+  return typeof value
+}
+
+const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+
+const describeRate = (value: unknown): string =>
+  typeof value === 'string' ? `'${value}'` : String(value)
+
+const checkPrice = (modelId: string, entry: unknown): AIModelPrice => {
+  const label = `prices['${modelId}']`
+  if (!isPlainRecord(entry)) {
+    return invalidAIConfig(
+      `${label} must be an object, got ${describeType(entry)}`
+    )
+  }
+  for (const key of Object.keys(entry)) {
+    if (!isPriceRate(key)) {
+      invalidAIConfig(
+        `${label} has an unknown rate '${key}'; the rates are input, output, cacheRead and cacheWrite`
+      )
+    }
+  }
+  const price: Partial<Record<PriceRate, number>> = {}
+  for (const rate of PRICE_RATES) {
+    const value = entry[rate]
+    const required = rate === 'input' || rate === 'output'
+    if (value === undefined && !required) {
+      continue
+    }
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+      return invalidAIConfig(
+        `${label}.${rate} must be a finite number at or above 0, got ${describeRate(value)}`
+      )
+    }
+    price[rate] = value
+  }
+  return price as AIModelPrice
+}
+
+// The middleware is created once per request with the same table, so a table
+// is checked the first time it is seen.
+const checkedPrices = new WeakMap<object, Record<string, AIModelPrice>>()
+
+const checkPrices = (
+  prices: unknown
+): Record<string, AIModelPrice> | undefined => {
+  if (prices === undefined) {
+    return
+  }
+  if (!isPlainRecord(prices)) {
+    return invalidAIConfig(
+      `prices must be an object, got ${describeType(prices)}`
+    )
+  }
+  const known = checkedPrices.get(prices)
+  if (known) {
+    return known
+  }
+  const checked = Object.fromEntries(
+    Object.entries(prices).map(([modelId, entry]) => [
+      modelId,
+      checkPrice(modelId, entry)
+    ])
+  )
+  checkedPrices.set(prices, checked)
+  return checked
+}
+
+const TOKENS_PER_PRICE_UNIT = 1_000_000
+
+const tokenCount = (value: unknown): number | undefined =>
+  typeof value === 'number' && Number.isFinite(value) && value >= 0
+    ? value
+    : undefined
+
+const uncachedInput = (
+  usage: AIUsage,
+  cacheRead: number | undefined,
+  cacheWrite: number | undefined
+): number | undefined => {
+  const noCache = tokenCount(usage.inputTokens.noCache)
+  if (noCache !== undefined) {
+    return noCache
+  }
+  const total = tokenCount(usage.inputTokens.total)
+  if (total === undefined) {
+    return
+  }
+  return Math.max(total - (cacheRead ?? 0) - (cacheWrite ?? 0), 0)
+}
+
+const callCost = (
+  prices: Record<string, AIModelPrice> | undefined,
+  modelId: string,
+  usage: AIUsage
+): number | undefined => {
+  if (!(prices && Object.hasOwn(prices, modelId))) {
+    return
+  }
+  const price = prices[modelId]
+  const cacheRead = tokenCount(usage.inputTokens.cacheRead)
+  const cacheWrite = tokenCount(usage.inputTokens.cacheWrite)
+  const output = tokenCount(usage.outputTokens.total)
+  const uncached = uncachedInput(usage, cacheRead, cacheWrite)
+  if (
+    uncached === undefined &&
+    cacheRead === undefined &&
+    cacheWrite === undefined &&
+    output === undefined
+  ) {
+    return
+  }
+  const cost =
+    ((uncached ?? 0) * price.input +
+      (cacheRead ?? 0) * (price.cacheRead ?? price.input) +
+      (cacheWrite ?? 0) * (price.cacheWrite ?? price.input) +
+      (output ?? 0) * price.output) /
+    TOKENS_PER_PRICE_UNIT
+  // A product that overflows would be written as null in JSON.
+  return Number.isFinite(cost) ? cost : undefined
+}
+
+const middlewareFor = (
+  log: AILog,
+  prices: Record<string, AIModelPrice> | undefined
+): AIMiddleware => ({
   wrapGenerate: async ({ doGenerate, model }) => {
     const { result, startedAt } = await awaitRecordingFailure(
       log,
       model,
       doGenerate
     )
-    recordCall(log, model, result, startedAt)
+    recordCall(log, prices, model, result, startedAt)
     return result
   },
   wrapStream: async ({ doStream, model }) => {
@@ -289,7 +455,7 @@ export const aiMiddleware = (log: AILog): AIMiddleware => ({
       }
       settled = true
       if (finish) {
-        recordCall(log, model, finish, startedAt, msToFirstChunk)
+        recordCall(log, prices, model, finish, startedAt, msToFirstChunk)
       } else {
         recordFailure(log, model, startedAt)
       }
@@ -334,3 +500,16 @@ export const aiMiddleware = (log: AILog): AIMiddleware => ({
     return { ...result, stream }
   }
 })
+
+/**
+ * Records every call of a wrapped AI SDK model on the request's log, streams
+ * included: `wrapLanguageModel({ model, middleware: aiMiddleware(log) })`.
+ * Pass `{ prices }` to add each call's cost as `costUsd`.
+ *
+ * Usage lands on the request's line. A call that finishes after that line was
+ * written writes its own line.
+ */
+export const aiMiddleware = (
+  log: AILog,
+  options?: AIMiddlewareOptions
+): AIMiddleware => middlewareFor(log, checkPrices(options?.prices))

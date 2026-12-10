@@ -1,5 +1,6 @@
 import { describe, expect, mock, test } from 'bun:test'
 import { createHyperDXTransport } from '../../src/hyperdx'
+import type { HyperDXTransportOptions } from '../../src/hyperdx'
 import { stubEnv, stubFetch } from './helpers'
 
 const CLEAR_ENV = {
@@ -40,6 +41,31 @@ const sentUrl = async (env: Record<string, string>, endpoint?: string) => {
     transport.log('INFO', 'hi')
     await transport.flush()
     return stub.calls[0]?.url
+  } finally {
+    stub.restore()
+    restoreEnv()
+  }
+}
+
+const ACCESS_META = {
+  durationMs: 12.5,
+  request: { method: 'GET', url: 'https://api.example.com/users/42' },
+  status: 200
+}
+
+const sentRecord = async (options: HyperDXTransportOptions = {}) => {
+  const restoreEnv = stubEnv(CLEAR_ENV)
+  const stub = stubFetch()
+  try {
+    const transport = createHyperDXTransport({ apiKey: 'hdx-key', ...options })
+    transport.log('INFO', 'hi', ACCESS_META, { time: new Date(0) })
+    await transport.flush()
+    const body = stub.calls[0]?.body ?? '{}'
+    const payload = JSON.parse(body) as OtlpPayload
+    const keys = (
+      payload.resourceLogs[0]?.scopeLogs[0]?.logRecords[0]?.attributes ?? []
+    ).map(attribute => attribute.key)
+    return { body, keys }
   } finally {
     stub.restore()
     restoreEnv()
@@ -215,5 +241,41 @@ describe('logixlysia/hyperdx', () => {
     expect(
       await sentUrl({ HYPERDX_OTLP_ENDPOINT: 'http://collector:4318/v1/logs' })
     ).toBe('http://collector:4318/v1/logs')
+  })
+
+  test('semanticConventions adds the convention attributes', async () => {
+    const { keys } = await sentRecord({ semanticConventions: true })
+
+    expect(keys).toEqual(
+      expect.arrayContaining([
+        'http.request.method',
+        'url.path',
+        'http.response.status_code'
+      ])
+    )
+  })
+
+  test('the body is unchanged without semanticConventions', async () => {
+    const omitted = await sentRecord()
+    const off = await sentRecord({ semanticConventions: false })
+
+    expect(omitted.body).toBe(off.body)
+    expect(omitted.keys).not.toContain('http.request.method')
+  })
+
+  test('rejects a non-boolean semanticConventions', () => {
+    const restoreEnv = stubEnv(CLEAR_ENV)
+    try {
+      expect(() =>
+        createHyperDXTransport({
+          apiKey: 'hdx-key',
+          semanticConventions: 1
+        } as never)
+      ).toThrow(
+        '[logixlysia] HyperDX transport: semanticConventions must be true or false, got number'
+      )
+    } finally {
+      restoreEnv()
+    }
   })
 })

@@ -90,3 +90,25 @@ logixlysia({
 - An empty array is the same as leaving the key out.
 
 Only the access line is hidden. A handler's `log.*` lines still write and enrichers still run. Tail sampling does not bring a hidden access line back. The option has no effect on a `createLogger` instance used outside the plugin.
+
+### Dropping one request's line
+
+A handler can decide for itself that its request is not worth a line. Call `log.discard()`:
+
+```ts
+app.get('/poll', async ({ log }) => {
+  const jobs = await nextJobs()
+  if (jobs.length === 0) {
+    log.discard()
+  }
+  return jobs
+})
+
+async function nextJobs(): Promise<string[]> {
+  return []
+}
+```
+
+`log.discard()` hides the final line of the request it is called in, by the same rule as `accessLine`: an error line, and an access line whose status is `400` or above, are still written. Lines the handler logged with `log.info` and the other methods are kept, and tail sampling still replays a line it buffered.
+
+With `aot: false`, with the plugin mounted inside `group()` or `guard()`, or in a second module that mounts its own plugin, the line is written as soon as the handler returns. There, `log.discard()` called from inside a generator handler's body, or from a hook that runs after the plugin's own, comes too late and has no effect.

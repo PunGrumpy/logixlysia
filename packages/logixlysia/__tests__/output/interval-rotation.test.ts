@@ -3,7 +3,7 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import type { Options } from '../../src/interfaces'
 import { logToFile } from '../../src/output/file'
-import { resolveOpenedAt } from '../../src/output/file-sink'
+import { flushAllFileSinks, resolveOpenedAt } from '../../src/output/file-sink'
 import { precomputedFor } from '../_helpers/precomputed'
 import { createMockRequest } from '../_helpers/request'
 import { sleep } from '../_helpers/sleep'
@@ -460,6 +460,7 @@ describe('interval rotation', () => {
         store: { beforeTime: 0n }
       })
 
+      await flushAllFileSinks()
       const entries = await fs.readdir(logsDir)
       const rotated = entries.filter(name => name.startsWith('retain.log.'))
       expect(rotated).toEqual([])
@@ -503,6 +504,7 @@ describe('interval rotation', () => {
         store: { beforeTime: 0n }
       })
 
+      await flushAllFileSinks()
       const entries = await fs.readdir(logsDir)
       const rotated = entries.filter(name => name.startsWith('retain.log.'))
       expect(rotated).toHaveLength(1)

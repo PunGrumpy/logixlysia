@@ -7,7 +7,6 @@ interface Props {
   duration: string
   durationCls: string
   errorRow?: boolean
-  ip: string
   method: string
   methodCls: string
   path: string
@@ -16,7 +15,7 @@ interface Props {
   time: string
 }
 
-const { errorRow, ip, time, ...cells } = Astro.props
+const { errorRow, time, ...cells } = Astro.props
 ---
 
 <tr
@@ -32,9 +31,4 @@ const { errorRow, ip, time, ...cells } = Astro.props
     {time}
   </td>
   <LogCells {...cells} />
-  <td
-    class="whitespace-nowrap py-2 text-[#0550AE] tabular-nums dark:text-[#a5d6ff]"
-  >
-    {ip}
-  </td>
 </tr>

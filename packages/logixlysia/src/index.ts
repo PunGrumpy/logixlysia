@@ -60,6 +60,7 @@ export interface EmptyElysiaSlot {
 }
 
 const DEFAULT_STATUS = 200
+const SWITCHING_PROTOCOLS_STATUS = 101
 const CLIENT_ERROR_STATUS = 400
 const SERVER_ERROR_STATUS = 500
 const reportWaitUntilError = createErrorReporter('shutdown', 'waitUntil failed')
@@ -103,11 +104,51 @@ const resolveHandledStatus = (
 const requestStarts = new WeakMap<Request, bigint>()
 
 /**
+ * What `log.discard()` was called for: a dispatch, keyed like `lineOwners`
+ * below so a Request forwarded to another app's `handle()` keeps its line
+ * there, or the Request itself for a job and for a call made before the
+ * dispatch is known. Shared by every instance: the instance that writes the
+ * line is not always the one whose `log` the handler held.
+ */
+const discarded = new WeakSet<object>()
+
+/**
  * The instance that writes a dispatch's line, keyed like `chosenRequestIds`
  * below: a Request forwarded to another app's `handle()` gets a line there
  * and keeps its own here.
  */
 const lineOwners = new WeakMap<object, symbol>()
+
+const upgradedRequests = new WeakSet<Request>()
+const patchedServers = new WeakSet<object>()
+
+/**
+ * Records each request the server upgrades to a WebSocket. After an upgrade
+ * Elysia hands Bun a placeholder response that carries 200, while the client
+ * got 101.
+ */
+const trackUpgrades = (server: unknown): void => {
+  if (typeof server !== 'object' || server === null) {
+    return
+  }
+  const original: unknown = Reflect.get(server, 'upgrade')
+  if (typeof original !== 'function' || patchedServers.has(server)) {
+    return
+  }
+  patchedServers.add(server)
+  Reflect.set(
+    server,
+    'upgrade',
+    function upgrade(this: unknown, ...args: unknown[]): unknown {
+      const upgraded: unknown = Reflect.apply(original, this, args)
+      const [request] = args
+      if (upgraded === true && request instanceof Request) {
+        upgradedRequests.add(request)
+      }
+      return upgraded
+    }
+  )
+}
 
 interface ChosenRequestId {
   /** The header key, as the instance that chose the id spelled it. */
@@ -508,9 +549,17 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
   }
   const logFilter = options.config?.logFilter
   const hidesAccessLinePath = resolveAccessLineFilter(logFilter?.accessLine)
-  const hidesAccessLine = (request: Request, status: number): boolean =>
+  const isDiscarded = (request: Request, record: RequestRecord): boolean =>
+    discarded.has(request) ||
+    (record.setHeaders !== undefined && discarded.has(record.setHeaders))
+  const hidesAccessLine = (
+    request: Request,
+    record: RequestRecord,
+    status: number
+  ): boolean =>
     status < CLIENT_ERROR_STATUS &&
-    hidesAccessLinePath?.(parseRequestUrlOnce(request).pathname) === true
+    (isDiscarded(request, record) ||
+      hidesAccessLinePath?.(parseRequestUrlOnce(request).pathname) === true)
   const isExcluded = (request: Request): boolean =>
     isExcludedRequest(sinks, request)
 
@@ -580,6 +629,9 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     const log: RequestScopedLogger = {
       debug: (message, context) =>
         emitCustomLog('DEBUG', request, message, context),
+      discard: () => {
+        discarded.add(records.get(request)?.setHeaders ?? request)
+      },
       error: (error, context) => {
         if (typeof error === 'string') {
           emitCustomLog('ERROR', request, error, context)
@@ -664,7 +716,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     error?: unknown
   ): StoreData => {
     if (requestIdConfig) {
-      const id = contextStore.getContext(request).requestId as
+      const id = contextStore.peekContext(request).requestId as
         | string
         | undefined
       if (id) {
@@ -709,13 +761,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     status: number,
     store: StoreData
   ): void => {
-    const accumulated = contextStore.getContext(request)
-    const data: Record<string, unknown> = { status }
-    if (Object.keys(accumulated).length > 0) {
-      data.context = { ...accumulated }
-    }
-
-    logger.log(levelForStatus(status), request, data, store)
+    logger.log(levelForStatus(status), request, { status }, store)
   }
 
   /**
@@ -731,12 +777,15 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
   const finishRequest = (
     request: Request,
     record: RequestRecord,
-    status: number,
+    givenStatus: number,
     responseHeaders?: Headers
   ): void => {
     if (record.phase === 'closed') {
       return
     }
+    const status = upgradedRequests.has(request)
+      ? SWITCHING_PROTOCOLS_STATUS
+      : givenStatus
     record.phase = 'closed'
     const answered = threwAnswer(record.error)
     const error = answered ? undefined : record.error
@@ -775,7 +824,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
           : record.error !== undefined
         if (thrownLine) {
           logger.handleHttpError(request, record.error, { ...store, status })
-        } else if (!hidesAccessLine(request, status)) {
+        } else if (!hidesAccessLine(request, record, status)) {
           emitAccessLine(request, status, store)
         }
       }
@@ -905,7 +954,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       const store = closeRequest(request, {}, status, undefined, error)
       if (status >= CLIENT_ERROR_STATUS) {
         logger.handleHttpError(request, error, { ...store, status })
-      } else if (successLine) {
+      } else if (successLine && !isDiscarded(request, record)) {
         emitAccessLine(request, status, store)
       }
     } catch (failure) {
@@ -1023,6 +1072,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       return { log: getRequestScopedLogger(request) }
     })
     .onStart(({ server }): void => {
+      trackUpgrades(server)
       startServer(server ?? undefined, options)
     })
     .onStop(async () => {
@@ -1160,8 +1210,21 @@ export const flushLogixlysia = (
 
 export { resolveOptions } from './config/resolve-options'
 export { useLogger } from './context/storage'
-export type { HttpErrorInit, HttpErrorPayload } from './errors'
-export { HttpError, isHttpErrorPayload } from './errors'
+export type {
+  ErrorCatalog,
+  ErrorDefinition,
+  ErrorFactory,
+  ErrorFactoryInit,
+  ErrorListEntry,
+  HttpErrorInit,
+  HttpErrorPayload
+} from './errors'
+export {
+  defineErrors,
+  HttpError,
+  isHttpErrorPayload,
+  listErrors
+} from './errors'
 export type {
   DeepPartial,
   Enricher,

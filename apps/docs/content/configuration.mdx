@@ -20,6 +20,8 @@ logixlysia({
 
 See [Presets](/docs/features/presets) for defaults per environment.
 
+Options are checked when the plugin is created. A value of the wrong type throws an error that names the option. Values are not coerced: the string `'false'` read from an environment variable is not read as `false`, so `logQueryParams: 'false'` throws. The one exception is a file mode: `logFileMode` and `logDirMode` read a string of octal digits such as `'0640'` as octal. A `null` value counts as unset and gets the default, except `requestId: null`, which throws. The [`pino`](#pino) object is passed to pino unchecked.
+
 ## Startup Options
 
 ### `showStartupMessage`
@@ -27,7 +29,9 @@ See [Presets](/docs/features/presets) for defaults per environment.
 Whether to display the startup message when the server starts.
 
 - **Type:** `boolean`
-- **Default:** `true`
+- **Default:** `true`, or `false` when `consoleFormat` is `'json'` or `useTransportsOnly` or `disableInternalLogger` is `true`
+
+Set it to `true` to print the message with those settings. `preset: 'dev'` sets it to `true`.
 
 ```ts
 showStartupMessage: true
@@ -84,16 +88,16 @@ These headers are typically set by reverse proxies (nginx, Caddy, Cloudflare, et
 
 Automatically redacts sensitive data from log messages, context objects, errors, and request headers before they are outputted. Redaction runs in three ways:
 
-1. **By key/header name** — a built-in, case-insensitive denylist (`authorization`, `cookie`, `x-api-key`, `password`, `secret`, `token`, `session`, and more) wholly redacts the value of any matching object key or request header, regardless of what the value looks like. `-`, `_`, and camelCase variants (`x-api-key`, `x_api_key`, `xApiKey`) all match.
+1. **By key/header name** — a built-in, case-insensitive denylist (`authorization`, `cookie`, `x-api-key`, `password`, `secret`, `token`, `signature`, `sig`, `session`, the session cookie names `sessionid`, `jsessionid` and `phpsessid`, and more) wholly redacts the value of any matching object key or request header, regardless of what the value looks like. `-`, `_`, and camelCase variants (`x-api-key`, `x_api_key`, `xApiKey`) all match.
 
    Keys ending in `api-key`, `access-key`, `private-key`, or `signing-key` under any prefix are always masked. For example, `x-goog-api-key`, `stripeApiKey`, and `accessKey` match. Keys containing an `authorization` or `jwt` part are also always masked. A bare `key` part is not sensitive, so `cache-key` and `idempotency-key` keep their values.
 
-2. **By value pattern** — emails, IP addresses, Luhn-valid payment card numbers, JWTs, the password part of a URL, `Bearer`/`Basic` credentials, API keys with a well-known prefix (GitHub, npm, Anthropic, OpenAI project keys, Stripe live keys, Slack tokens that start with `xoxa-`, `xoxb-`, `xoxp-` or `xapp-`, AWS access key ids) and PEM private key blocks are redacted wherever they appear in strings, even in fields not covered by the key denylist. A value after `Bearer` or `Basic`, capitalized or in lower case, is masked when it is at least eight characters long and holds a digit, one of `-`, `.`, `~`, `+` and `/`, or a capital letter after its first character; a plain word, as in `bearer authentication`, is left alone, and so is a value after any other scheme word. A private key header with no end line masks the rest of the string.
+2. **By value pattern** — emails, IP addresses, Luhn-valid payment card numbers, JWTs, the password part of a URL, `Bearer`/`Basic` credentials, API keys with a well-known prefix (GitHub, npm, Anthropic, OpenAI project keys, Stripe live keys, Slack tokens that start with `xoxa-`, `xoxb-`, `xoxp-` or `xapp-`, AWS access key ids) and PEM private key blocks are redacted wherever they appear in strings, even in fields not covered by the key denylist. A value after `Bearer` or `Basic`, capitalized or in lower case, is masked when it is at least eight characters long and holds a digit, one of `-`, `.`, `~`, `+` and `/`, or a capital letter after its first character; a plain word, as in `bearer authentication`, is left alone, and so is a value after any other scheme word. A private key header with no end line masks the rest of the string. In a string that holds a `?`, such as an upstream error message that quotes the URL it fetched, the value of each `name=` pair after `?`, `&` or `;` is masked when the name is sensitive, by the names in point 1 and `redactKeys`. This includes a URL nested in another parameter's value, as in `/login?next=/cb?token=abc`.
 3. **Through `toJSON`** — a value with a `toJSON` method (Bun's `CookieMap`, your own classes) is redacted as what it serializes to. Errors keep their class.
 
 Redaction also applies inside `Headers`, `URL`, `URLSearchParams`, `Map`, and `Set` values, not only plain objects and arrays.
 
-The query of a URL in a `referer`, `location` or `content-location` header is checked by key like a request URL. This applies to a relative URL such as `/callback?token=abc` as well as an absolute one. Values nested deeper than 64 levels are replaced by `"[Depth]"`, and a value whose `toJSON` throws by `"[Unserializable]"`.
+The query of a URL in a `referer`, `location` or `content-location` header is checked by key like a request URL. This applies to a relative URL such as `/callback?token=abc` as well as an absolute one. The same check runs on a query string in any other logged string that holds a `?`: in `GET /o?token=abc failed`, the value of each sensitive name after `?`, `&` or `;` becomes `[REDACTED]`. Values nested deeper than 64 levels are replaced by `"[Depth]"`, and a value whose `toJSON` throws by `"[Unserializable]"`.
 
 Value-pattern redaction is best-effort — it only catches values matching those specific shapes. Always prefer key-based redaction (`redactKeys`) for known sensitive fields instead of relying on their value happening to match a pattern. For free-text PII that has no fixed shape — names, street addresses, phone numbers, national IDs — see [neural PII redaction](/docs/integrations/desertant), which runs an on-device model over records on their way to a transport.
 
@@ -112,7 +116,7 @@ autoRedact: true
 
 Additional key/header names to redact when `autoRedact` is enabled, extending the built-in denylist. Matching is case-insensitive and normalizes `-`, `_`, and camelCase variants. The same key-name matching also applies to query-string parameter names. Transports receive the request URL without its query string unless [`logQueryParams`](#logqueryparams) is `true`. When it is, sensitive query parameters in `request.url` are masked by name.
 
-Keys containing the whole word `password`, `passwd`, or `secret`, or ending in `token`, are always sensitive, whether written in camelCase, `snake_case`, or `kebab-case`. For example, `newPassword` and `X-CSRF-Token` match. `tokenizer` and `maxTokens` don't.
+Keys containing the whole word `password`, `passwd`, or `secret`, or ending in `token` or `signature`, are always sensitive, whether written in camelCase, `snake_case`, or `kebab-case`. For example, `newPassword`, `X-CSRF-Token` and `X-Amz-Signature` match. `tokenizer` and `maxTokens` don't.
 
 - **Type:** `string[]`
 - **Default:** `undefined`
@@ -308,7 +312,9 @@ How many levels of nested objects to expand in the context tree. At the default,
 contextDepth: 3
 ```
 
-On a TTY, a string value longer than 200 characters is cut to 200 and ends in `… (<length> chars)`. Piped stdout, files and transports always get the whole string.
+It must be a non-negative integer or `Infinity`; a negative or fractional number or `NaN` throws at startup. `0` hides the context rows but keeps the error rows. An object that contains itself renders the repeat as `[Circular]`.
+
+On a TTY, a string value longer than 200 characters is cut to 200 and ends in `… (<length> chars)`. On piped stdout, a value longer than 2048 characters is cut to 2048 and ends in `…`. A text line cuts its message at 2048 characters too, on any console and in the file, but a text file line keeps its context whole. JSON lines and transports keep the whole string.
 
 ## Output Options
 
@@ -454,7 +460,7 @@ requestId: true
 
 `requestId.header` must be a valid HTTP header name: letters, digits, and ``!#$%&'*+.^_`|~-``, with no spaces. A value such as `'X Request Id'` makes the plugin throw `logixlysia: invalid requestId config` when you construct it. An empty or blank header falls back to `X-Request-Id`.
 
-A `requestId.generator` that is not a function throws at startup. If a custom `requestId.generator` throws or returns an id that does not match `^[A-Za-z0-9._-]{1,128}$`, the plugin uses a random UUID for that request instead. It reports the failure through `onError` with `sink: 'enricher'`. Without `onError`, it writes the failure to stderr at most once every 5 seconds.
+A value that is neither a boolean nor an object, such as `null` or the string `'yes'`, throws at startup, and so does a `requestId.enabled` that is not a boolean. A `requestId.generator` that is not a function throws at startup. If a custom `requestId.generator` throws or returns an id that does not match `^[A-Za-z0-9._-]{1,128}$`, the plugin uses a random UUID for that request instead. It reports the failure through `onError` with `sink: 'enricher'`. Without `onError`, it writes the failure to stderr at most once every 5 seconds.
 
 ### `useAsyncLocalStorage`
 
@@ -557,6 +563,8 @@ Mode for the directories the file sink creates.
 logDirMode: 0o750
 ```
 
+The value must be an integer from `0` to `0o7777`; any other value throws at startup. A string of octal digits such as `'0750'`, as an environment variable gives, is read as octal.
+
 ### `logFileMode`
 
 Mode for the log files the sink creates. Compressed rotation archives use it too.
@@ -567,6 +575,8 @@ Mode for the log files the sink creates. Compressed rotation archives use it too
 ```ts
 logFileMode: 0o640
 ```
+
+The value must be an integer from `0` to `0o7777`; any other value throws at startup. A string of octal digits such as `'0640'`, as an environment variable gives, is read as octal.
 
 ### `logRotation`
 

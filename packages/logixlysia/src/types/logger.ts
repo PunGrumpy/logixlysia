@@ -95,6 +95,11 @@ export type DeepPartial<T> = T extends
 export interface RequestScopedLogger<TFields extends object = LogFields> {
   debug: (message: string, context?: DeepPartial<TFields>) => void
   /**
+   * Drops this request's final line when its status is below 400, or a job's
+   * success line. Error lines and lines already logged are kept.
+   */
+  discard: () => void
+  /**
    * Logs at `ERROR`. Pass a message, or whatever you caught: a non-string is
    * serialized like a thrown error, with its name, `HttpError` fields and
    * cause. Like any custom line, it is written before the response exists and

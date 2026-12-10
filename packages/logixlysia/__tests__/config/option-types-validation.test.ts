@@ -1,6 +1,9 @@
 import { describe, expect, test } from 'bun:test'
+import { Elysia } from 'elysia'
 import { logixlysia } from '../../src'
+import { resolveOptions } from '../../src/config/resolve-options'
 import type { Options } from '../../src/interfaces'
+import { spyConsole } from '../_helpers/console'
 
 const expectTypeError = (options: Options, message: string): void => {
   const create = () => logixlysia(options)
@@ -8,11 +11,44 @@ const expectTypeError = (options: Options, message: string): void => {
   expect(create).toThrow(message)
 }
 
+const expectRangeError = (options: Options, message: string): void => {
+  const create = () => logixlysia(options)
+  expect(create).toThrow(RangeError)
+  expect(create).toThrow(message)
+}
+
+const BOOLEAN_OPTIONS = [
+  'disableFileLogging',
+  'disableInternalLogger',
+  'disableWebSocketLogging',
+  'ip',
+  'logErrorPayload',
+  'logQueryParams',
+  'showContextTree',
+  'showStartupMessage',
+  'useColors',
+  'useTransportsOnly'
+] as const
+
+const withBoolean = (
+  option: (typeof BOOLEAN_OPTIONS)[number],
+  value: unknown
+): Options => ({
+  config: {
+    [option]: value as never,
+    ...(option === 'useTransportsOnly'
+      ? { transports: [{ log: () => {} }] }
+      : {})
+  }
+})
+
+const MODE_MESSAGE =
+  'must be an integer from 0 to 0o7777 or a string of octal digits'
+
 describe('option types checked when the plugin is created', () => {
   test.each([
     ['true', 'string'],
-    [1, 'number'],
-    [null, 'null']
+    [1, 'number']
   ])('rejects autoRedact %p', (value, type) => {
     expectTypeError(
       { config: { autoRedact: value as never } },
@@ -112,7 +148,220 @@ describe('option types checked when the plugin is created', () => {
     ).not.toThrow()
   })
 
-  test.each(['prod', 'json'] as const)('accepts preset %p', preset => {
+  test.each(['dev', 'json', 'prod'] as const)('accepts preset %p', preset => {
     expect(() => logixlysia({ preset })).not.toThrow()
+  })
+
+  test.each(BOOLEAN_OPTIONS)('rejects the string "false" for %s', option => {
+    expectTypeError(
+      withBoolean(option, 'false'),
+      `logixlysia: invalid ${option} config — must be a boolean, got string`
+    )
+  })
+
+  test.each([
+    'autoRedact',
+    'contextDepth',
+    'disableFileLogging',
+    'disableInternalLogger',
+    'disableWebSocketLogging',
+    'ip',
+    'logDirMode',
+    'logErrorPayload',
+    'logFileMode',
+    'logFilePath',
+    'logQueryParams',
+    'onError',
+    'service',
+    'showContextTree',
+    'showStartupMessage',
+    'startupMessageFormat',
+    'useAsyncLocalStorage',
+    'useColors',
+    'useTransportsOnly'
+  ] as const)('treats %s: null as unset and still logs', async option => {
+    const { restore, spies } = spyConsole()
+    try {
+      const app = new Elysia()
+        .use(logixlysia({ config: { [option]: null as never } }))
+        .get('/null', () => 'ok')
+
+      const res = await app.handle(new Request('http://localhost/null'))
+
+      expect(res.status).toBe(200)
+      const lines = Object.values(spies).flatMap(spy =>
+        spy.mock.calls.map(call => String(call[0]))
+      )
+      expect(lines.some(line => line.includes('/null'))).toBe(true)
+    } finally {
+      restore()
+    }
+  })
+
+  test('rejects a service that is not a string', () => {
+    expectTypeError(
+      { config: { service: 123 as never } },
+      'logixlysia: invalid service config — must be a string, got number'
+    )
+  })
+
+  test('rejects a startupMessageFormat that is not a known format', () => {
+    expectRangeError(
+      { config: { startupMessageFormat: 'big' as never } },
+      `logixlysia: invalid startupMessageFormat config — must be 'simple' or 'banner', got "big"`
+    )
+    expectTypeError(
+      { config: { startupMessageFormat: 1 as never } },
+      `logixlysia: invalid startupMessageFormat config — must be 'simple' or 'banner', got number`
+    )
+  })
+
+  test('rejects a contextDepth that is not a number', () => {
+    expectTypeError(
+      { config: { contextDepth: '3' as never } },
+      'logixlysia: invalid contextDepth config — must be a non-negative integer or Infinity, got string'
+    )
+  })
+
+  test.each([
+    [-1, '-1'],
+    [1.5, '1.5'],
+    [Number.NaN, 'NaN'],
+    [Number.NEGATIVE_INFINITY, '-Infinity']
+  ])('rejects contextDepth %p', (value, shown) => {
+    expectRangeError(
+      { config: { contextDepth: value } },
+      `logixlysia: invalid contextDepth config — must be a non-negative integer or Infinity, got ${shown}`
+    )
+  })
+
+  test.each(['logFileMode', 'logDirMode'] as const)(
+    'rejects a boolean %s',
+    option => {
+      expectTypeError(
+        { config: { [option]: true as never } },
+        `logixlysia: invalid ${option} config — ${MODE_MESSAGE}, got boolean`
+      )
+    }
+  )
+
+  test.each([
+    ['logFileMode', -1, '-1'],
+    ['logFileMode', 0o1_0000, '4096'],
+    ['logFileMode', 1.5, '1.5'],
+    ['logFileMode', '0o600', '"0o600"'],
+    ['logFileMode', 'rw', '"rw"'],
+    ['logFileMode', '08', '"08"'],
+    ['logDirMode', -1, '-1'],
+    ['logDirMode', 0o1_0000, '4096'],
+    ['logDirMode', 1.5, '1.5'],
+    ['logDirMode', '0o600', '"0o600"'],
+    ['logDirMode', 'rw', '"rw"'],
+    ['logDirMode', '08', '"08"']
+  ] as const)('rejects %s %p', (option, value, shown) => {
+    expectRangeError(
+      { config: { [option]: value as never } },
+      `logixlysia: invalid ${option} config — ${MODE_MESSAGE}, got ${shown}`
+    )
+  })
+
+  test.each([
+    [null, 'null'],
+    ['yes', 'string']
+  ])('rejects requestId %p', (value, type) => {
+    expectTypeError(
+      { config: { requestId: value as never } },
+      `logixlysia: invalid requestId config — must be a boolean or an object, got ${type}`
+    )
+  })
+
+  test('rejects a requestId.enabled that is not a boolean', () => {
+    expectTypeError(
+      { config: { requestId: { enabled: 'false' as never } } },
+      'logixlysia: invalid requestId config — enabled must be a boolean, got string'
+    )
+  })
+
+  test.each(BOOLEAN_OPTIONS)('accepts true and false for %s', option => {
+    expect(() => logixlysia(withBoolean(option, true))).not.toThrow()
+    expect(() => logixlysia(withBoolean(option, false))).not.toThrow()
+  })
+
+  test('accepts an empty service and the simple startup format', () => {
+    expect(() =>
+      logixlysia({ config: { service: '', startupMessageFormat: 'simple' } })
+    ).not.toThrow()
+  })
+
+  test.each([0, 2, 8, 12, Number.POSITIVE_INFINITY])(
+    'accepts contextDepth %p',
+    contextDepth => {
+      expect(() => logixlysia({ config: { contextDepth } })).not.toThrow()
+    }
+  )
+
+  test('accepts numeric file and directory modes', () => {
+    expect(() =>
+      logixlysia({ config: { logDirMode: 0o750, logFileMode: 0o640 } })
+    ).not.toThrow()
+  })
+
+  test.each([true, false, {}, { enabled: false }])(
+    'accepts requestId %p',
+    requestId => {
+      expect(() => logixlysia({ config: { requestId } })).not.toThrow()
+    }
+  )
+
+  test('accepts every newly checked option left undefined', () => {
+    expect(() =>
+      logixlysia({
+        config: {
+          contextDepth: undefined,
+          disableFileLogging: undefined,
+          disableInternalLogger: undefined,
+          disableWebSocketLogging: undefined,
+          ip: undefined,
+          logDirMode: undefined,
+          logErrorPayload: undefined,
+          logFileMode: undefined,
+          logQueryParams: undefined,
+          requestId: undefined,
+          service: undefined,
+          showContextTree: undefined,
+          showStartupMessage: undefined,
+          startupMessageFormat: undefined,
+          useColors: undefined,
+          useTransportsOnly: undefined
+        }
+      })
+    ).not.toThrow()
+  })
+
+  test('reads a string file or directory mode as octal', () => {
+    const { config } = resolveOptions({
+      config: { logDirMode: '750' as never, logFileMode: '0640' as never }
+    })
+    expect(config?.logFileMode).toBe(0o640)
+    expect(config?.logDirMode).toBe(0o750)
+  })
+
+  test.each(['00600', '000640'])(
+    'reads %p with extra leading zeros as octal',
+    mode => {
+      const { config } = resolveOptions({
+        config: { logDirMode: mode as never, logFileMode: mode as never }
+      })
+      const expected = Number.parseInt(mode, 8)
+      expect(config?.logFileMode).toBe(expected)
+      expect(config?.logDirMode).toBe(expected)
+    }
+  )
+
+  test('rejects logQueryParams read as the string "false" from the environment', () => {
+    expectTypeError(
+      { config: { logQueryParams: 'false' as never } },
+      'logixlysia: invalid logQueryParams config — must be a boolean, got string'
+    )
   })
 })

@@ -113,8 +113,8 @@ await memory.waitFor(record => record.message === 'order loaded')
 ## `✨` Features
 
 - **Request context**: accumulate fields with `mergeContext` into a context tree. [Docs](https://logixlysia.vercel.app/docs/features/request-context)
-- **Presets**: `dev`, `prod`, and `json` output. [Docs](https://logixlysia.vercel.app/docs/configuration)
-- **File logging**: writes to disk with rotation by size, age, or count. [Docs](https://logixlysia.vercel.app/docs/features/file-logging)
+- **Presets**: `dev`, `prod`, and `json` output. [Docs](https://logixlysia.vercel.app/docs/features/presets)
+- **File logging**: writes to disk, rotates by size or age, and keeps rotated files by count or age. [Docs](https://logixlysia.vercel.app/docs/features/file-logging)
 - **Adapters**: nine built-in destinations, Axiom, Better Stack, ClickHouse, Datadog, HyperDX, Loki, OTLP, PostHog, and Sentry. [Docs](https://logixlysia.vercel.app/docs/adapters/overview)
 - **Serverless**: `waitUntil` keeps a function alive until each request's logs are delivered. [Docs](https://logixlysia.vercel.app/docs/configuration#waituntil)
 - **Sampling**: head and tail sampling controls log volume. [Docs](https://logixlysia.vercel.app/docs/features/sampling)

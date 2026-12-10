@@ -468,6 +468,7 @@ describe('aiMiddleware', () => {
   test('fits LanguageModelMiddleware, whatever fields the log is typed with', () => {
     const log: RequestScopedLogger<{ cartId: string }> = {
       debug: mock(),
+      discard: mock(),
       error: mock(),
       info: mock(),
       mergeContext: mock(),

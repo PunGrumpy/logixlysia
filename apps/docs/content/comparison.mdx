@@ -20,7 +20,7 @@ description: How Logixlysia compares to evlog and other Elysia loggers
 | Built-in destinations | 9 adapters: Axiom, Better Stack, ClickHouse, Datadog, HyperDX, Loki, OTLP, PostHog (events or Logs), Sentry (`logixlysia/<name>`) | 13 drain adapters: Axiom, OTLP, Datadog, PostHog (Logs or events), Sentry, Better Stack, HyperDX, Sazabi, Grafana Loki, ClickHouse, File system (NDJSON), Memory, Browser to server (subpaths such as `evlog/axiom` and `evlog/fs`) | Manual |
 | Head + tail sampling | Yes | Yes | No |
 | Enrichers | Built-in (`logixlysia/enrichers`) + custom | Yes | Manual |
-| Structured errors (`why` / `fix`) | `HttpError` | `createError` | No |
+| Structured errors (`why` / `fix`) | `HttpError`, `defineErrors` catalogs | `createError` | No |
 | Neural PII redaction | `logixlysia/desertant` | Not built in | Not built in |
 
 ## When to choose Logixlysia
@@ -33,7 +33,7 @@ description: How Logixlysia compares to evlog and other Elysia loggers
 
 - You need a logger that spans more than Elysia: evlog also covers Nuxt, Next.js, SvelteKit, Nitro, TanStack Start, React Router, NestJS, Express, Hono, Fastify, oRPC, Effect and Cloudflare Workers.
 - You want the `evlog` CLI, which scores what each entry point of your app can tell you. The executable runs the separate `@evlog/cli` package, or fetches it when it is not installed.
-- You want evlog's error catalog, client/browser logging and audit logs.
+- You want evlog's client/browser logging and audit logs.
 - You want the options of evlog's AI SDK middleware (`evlog/ai`), such as recording tool inputs.
 
 ## Benchmarks

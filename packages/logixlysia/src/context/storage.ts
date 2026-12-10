@@ -4,16 +4,17 @@ import type { LogFields, RequestScopedLogger } from '../interfaces'
 export const loggerStorage: AsyncLocalStorage<RequestScopedLogger> =
   new AsyncLocalStorage<RequestScopedLogger>()
 
-const discard = (): void => {
+const writeNothing = (): void => {
   // Outside a request there is no log to write into.
 }
 
 export const noopRequestLogger: RequestScopedLogger = {
-  debug: discard,
-  error: discard,
-  info: discard,
-  mergeContext: discard,
-  warn: discard
+  debug: writeNothing,
+  discard: writeNothing,
+  error: writeNothing,
+  info: writeNothing,
+  mergeContext: writeNothing,
+  warn: writeNothing
 }
 
 let storageEnabled = false

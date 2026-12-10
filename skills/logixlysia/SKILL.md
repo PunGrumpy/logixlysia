@@ -204,6 +204,10 @@ logixlysia({
 
 The available destinations: `logixlysia/axiom`, `logixlysia/better-stack`, `logixlysia/clickhouse`, `logixlysia/datadog`, `logixlysia/hyperdx`, `logixlysia/loki`, `logixlysia/otlp`, `logixlysia/posthog`, `logixlysia/sentry`.
 
+`createOtlpTransport` and `createHyperDXTransport` take `semanticConventions: true` to also send OpenTelemetry semantic-convention names (`http.request.method`, `http.response.status_code`, `exception.*`, `gen_ai.*`) next to the usual attributes. Nothing is renamed, and the `gen_ai.*` names are still in development upstream.
+
+`createClickHouseTransport({ asyncInsert: true })` uses ClickHouse's asynchronous inserts and still waits for the write by default, so failed inserts are reported; add `waitForAsyncInsert: false` to answer as soon as the data is queued, without that report.
+
 `logixlysia/http` exports `createHttpTransport`, the batching, retrying core the built-in destinations share. For a backend that takes an HTTP POST, describe the request body and it gives you batching, retry with backoff, a bounded queue, `onDropped`, `flush` and `close`. A `log` you write yourself gets none of that.
 
 ```typescript
@@ -349,7 +353,35 @@ throw new HttpError(402, 'Card declined', {
 
 A bare `new HttpError(404, 'Not found')` still responds with the plain message.
 
-`logixlysia/errors` exports `HttpError` and `isHttpErrorPayload` without pulling in Elysia or pino; use it in shared or client code.
+When a failure is thrown from more than one place, declare it once with `defineErrors`. Each entry becomes a factory that builds an `HttpError` with the code `prefix + key`; a function `message` makes the factory take typed params, and the call site may add only `cause` and `internal`.
+
+```typescript
+import { defineErrors } from 'logixlysia'
+
+const PaymentErrors = defineErrors(
+  {
+    CARD_DECLINED: { message: 'Card declined', status: 402 },
+    INSUFFICIENT_FUNDS: {
+      message: (params: { required: number }) =>
+        `This order needs ${params.required} credits`,
+      status: 402
+    }
+  },
+  { prefix: 'PAYMENT_' }
+)
+
+try {
+  throw PaymentErrors.INSUFFICIENT_FUNDS({ required: 10 })
+} catch (error) {
+  if (PaymentErrors.CARD_DECLINED.is(error)) {
+    // error is an HttpError with code 'PAYMENT_CARD_DECLINED'
+  }
+}
+```
+
+`listErrors(PaymentErrors)` returns each code with its status and client-facing fields as plain data, for a docs page.
+
+`logixlysia/errors` exports `HttpError`, `isHttpErrorPayload`, `defineErrors` and `listErrors` without pulling in Elysia or pino; use it in shared or client code.
 
 ---
 
@@ -432,6 +464,28 @@ app.post('/chat', ({ request, store }) => {
 })
 ```
 
+`aiMiddleware(log)` from `logixlysia/ai` records every AI SDK call on the request's line. `aiMiddleware(log, { prices })` also adds `ai.costUsd` from a table of US dollars per million tokens keyed by model id (`{ input, output, cacheRead?, cacheWrite? }`), each call at its own model's rate, summed per request. A model missing from the table adds nothing.
+
+```typescript
+import { gateway, generateText, wrapLanguageModel } from 'ai'
+import { aiMiddleware } from 'logixlysia/ai'
+
+const prices = {
+  'anthropic/claude-sonnet-4.5': { input: 3, output: 15, cacheRead: 0.3 }
+}
+
+app.post('/summary', async ({ log }) => {
+  const { text } = await generateText({
+    model: wrapLanguageModel({
+      model: gateway('anthropic/claude-sonnet-4.5'),
+      middleware: aiMiddleware(log, { prices })
+    }),
+    prompt: 'Summarise this'
+  })
+  return text
+})
+```
+
 ---
 
 ## 14. Choosing what is logged
@@ -461,11 +515,13 @@ logixlysia({
 })
 ```
 
+`log.discard()` (also on `useLogger()`) lets a handler hide its own request's final line at run time, by the same rule: an error line and a status of `400` or above are still written, and lines it already logged are kept. With `aot: false`, inside `group()` or `guard()`, or in a second module with its own plugin, the line is written when the handler returns, so a call from a generator body or a later hook has no effect.
+
 ---
 
 ## 15. Background jobs
 
-`runJob` lives on the plugin instance: `plugin.runJob(name, fn)`. It runs `fn` outside a request and writes one final line for it the way a request gets its access line: through transports, the file sink and redaction, and subject to `logFilter.level` and sampling. The line is labelled `JOB` with the job name as its path, with status `200` when `fn` returns and `500` when it throws. A thrown error is logged and then rethrown. Inside `fn`, `useLogger()` returns the job's logger without `useAsyncLocalStorage`. A third argument `{ successLine: false }` writes no final line for a job that returns, so a job that runs often reports failures only; a job that throws still gets its error line.
+`runJob` lives on the plugin instance: `plugin.runJob(name, fn)`. It runs `fn` outside a request and writes one final line for it the way a request gets its access line: through transports, the file sink and redaction, and subject to `logFilter.level` and sampling. The line is labelled `JOB` with the job name as its path, with status `200` when `fn` returns and `500` when it throws. A thrown error is logged and then rethrown. Inside `fn`, `useLogger()` returns the job's logger without `useAsyncLocalStorage`. A third argument `{ successLine: false }` writes no final line for a job that returns, so a job that runs often reports failures only, and `log.discard()` inside `fn` does the same for one run; a job that throws still gets its error line.
 
 ```typescript
 import { flushLogixlysia, logixlysia } from 'logixlysia'

@@ -16,8 +16,25 @@ interface SentryLogItem {
   attributes: Record<string, { type: string; value: unknown }>
   body: string
   level: string
+  span_id?: string
   timestamp: number
   trace_id: string
+}
+
+const sentItem = async (
+  meta: Record<string, unknown>
+): Promise<SentryLogItem | undefined> => {
+  const restoreEnv = stubEnv(CLEAR_ENV)
+  const stub = stubFetch()
+  try {
+    const transport = createSentryTransport({ dsn: DSN })
+    transport.log('INFO', 'traced', meta)
+    await transport.flush()
+    return parseEnvelope(stub.calls[0]?.body ?? '').items[0]
+  } finally {
+    stub.restore()
+    restoreEnv()
+  }
 }
 
 const parseEnvelope = (
@@ -99,6 +116,7 @@ describe('logixlysia/sentry', () => {
       expect(item?.body).toBe('boom')
       expect(item?.level).toBe('error')
       expect(item?.trace_id).toMatch(TRACE_ID_HEX)
+      expect(item).not.toHaveProperty('span_id')
       expect(item?.attributes['sentry.environment']).toEqual({
         type: 'string',
         value: 'production'
@@ -246,6 +264,65 @@ describe('logixlysia/sentry', () => {
       stub.restore()
       restoreEnv()
     }
+  })
+
+  test('sends the span id from the request context with its trace id', async () => {
+    const traceId = 'aB'.repeat(16)
+    const spanId = 'Cd'.repeat(8)
+    const item = await sentItem({
+      context: { span_id: spanId, trace_id: traceId }
+    })
+    expect(item?.trace_id).toBe(traceId.toLowerCase())
+    expect(item?.span_id).toBe(spanId.toLowerCase())
+  })
+
+  test('sends no span id when the context has only a trace id', async () => {
+    const traceId = 'ab'.repeat(16)
+    const item = await sentItem({ context: { trace_id: traceId } })
+    expect(item?.trace_id).toBe(traceId)
+    expect(item).not.toHaveProperty('span_id')
+  })
+
+  test('replaces an all-zero trace id and drops the span id with it', async () => {
+    const zero = '0'.repeat(32)
+    const item = await sentItem({
+      context: { span_id: 'cd'.repeat(8), trace_id: zero }
+    })
+    expect(item?.trace_id).toMatch(TRACE_ID_HEX)
+    expect(item?.trace_id).not.toBe(zero)
+    expect(item).not.toHaveProperty('span_id')
+  })
+
+  test('sends no span id when the span id is all zero', async () => {
+    const traceId = 'ab'.repeat(16)
+    const item = await sentItem({
+      context: { span_id: '0'.repeat(16), trace_id: traceId }
+    })
+    expect(item?.trace_id).toBe(traceId)
+    expect(item).not.toHaveProperty('span_id')
+  })
+
+  test('types only safe integers as integer', async () => {
+    const item = await sentItem({
+      big: 1e21,
+      edge: 2 ** 53,
+      huge: 2 ** 63,
+      neg: -(2 ** 53 - 1),
+      ok: 42,
+      safe: 2 ** 53 - 1
+    })
+    expect(item?.attributes.big).toEqual({ type: 'double', value: 1e21 })
+    expect(item?.attributes.edge).toEqual({ type: 'double', value: 2 ** 53 })
+    expect(item?.attributes.huge).toEqual({ type: 'double', value: 2 ** 63 })
+    expect(item?.attributes.neg).toEqual({
+      type: 'integer',
+      value: -(2 ** 53 - 1)
+    })
+    expect(item?.attributes.ok).toEqual({ type: 'integer', value: 42 })
+    expect(item?.attributes.safe).toEqual({
+      type: 'integer',
+      value: 2 ** 53 - 1
+    })
   })
 
   test('a throwing getter in the meta does not reject the flush', async () => {

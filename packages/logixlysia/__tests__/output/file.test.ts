@@ -7,6 +7,7 @@ import type {
   SinkErrorContext
 } from '../../src/interfaces'
 import { logToFile } from '../../src/output/file'
+import { flushAllFileSinks } from '../../src/output/file-sink'
 import { spyConsole } from '../_helpers/console'
 import { permBits } from '../_helpers/perm-bits'
 import { precomputedFor } from '../_helpers/precomputed'
@@ -61,6 +62,7 @@ describe('logToFile', () => {
         store: { beforeTime: 0n }
       })
 
+      await flushAllFileSinks()
       const files = await fs.readdir(path.join(dir, 'logs'))
       const hasGz = files.some(
         name => name.startsWith('rotate.log.') && name.endsWith('.gz')
@@ -471,6 +473,7 @@ describe('logToFile', () => {
         store: { beforeTime: 0n }
       })
 
+      await flushAllFileSinks()
       const files = await fs.readdir(path.join(dir, 'logs'))
       const archives = files.filter(
         name => name.startsWith('archive-mode.log.') && name.endsWith('.gz')

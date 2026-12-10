@@ -83,7 +83,7 @@ function createLogger(options?: Options): Logger
 
 ### `resolveOptions`
 
-Applies a preset's defaults under the explicit `config` and validates the result, the same way the plugin does with the options you pass it. It throws where the plugin would: an unknown preset, or an invalid rotation, sampling, threshold, `logFilter`, `redactKeys`, `customLogFormat` or output setting.
+Applies a preset's defaults under the explicit `config` and validates the result, the same way the plugin does with the options you pass it. It throws where the plugin would: an unknown preset; an invalid rotation, sampling, `customLogFormat`, `timestamp`, `consoleFormat`, `fileFormat`, threshold, `logFilter`, transport, `flushTimeoutMs`, `waitUntil`, enricher, `requestId`, `redactKeys` or `redactPatterns` setting; `useTransportsOnly` with no transport; a `contextDepth`, `logDirMode`, `logFileMode` or `startupMessageFormat` outside its allowed values; or an option of the wrong type, such as a flag that is not a boolean, a `service` or `logFilePath` that is not a string, or an `onError` that is not a function.
 
 ```ts check=skip
 function resolveOptions(options?: Options): Options
@@ -242,8 +242,11 @@ type RequestScopedLogger<TFields extends object = LogFields> = {
   warn: (message: string, context?: DeepPartial<TFields>) => void
   error: (error: unknown, context?: DeepPartial<TFields>) => void
   mergeContext: (partial: DeepPartial<TFields>) => void
+  discard: () => void
 }
 ```
+
+`discard()` drops the request's final line when its status is below `400`, or a job's success line; error lines and lines already logged are kept. See [Dropping one request's line](/docs/features/filtering#dropping-one-requests-line).
 
 ### `LogLevel`
 
@@ -414,7 +417,9 @@ Response body:
 
 The log line carries the same fields **plus** `internal`, rendered in the context tree as `error.code`, `error.why`, `error.fix`, `error.link`, and `error.internal`.
 
-An error with no client-facing fields keeps its previous behaviour exactly — `throw new HttpError(404, 'User not found')` still responds with the bare message, not JSON. Only an error carrying at least one of `code`, `why`, `fix`, or `link` responds as JSON.
+For a status from 200 to 599, an error with no client-facing fields keeps its previous behaviour — `throw new HttpError(404, 'User not found')` still responds with the bare message, not JSON. Only an error carrying at least one of `code`, `why`, `fix`, or `link` responds as JSON.
+
+Any other status, such as `0`, `101`, `700` or `404.2`, is stored as 500: the error's `status`, the response, the log line and what your `onError` sees all say 500.
 
 #### `isHttpErrorPayload`
 
@@ -439,6 +444,93 @@ if (isHttpErrorPayload(body)) {
 A bare `HttpError` with no client-facing field answers with its message as plain text, so read the body as text first.
 
 True when `message` is a string, `status` a number, and each of `code`, `why`, `fix` and `link` is absent or a string.
+
+#### `defineErrors`
+
+Declares each error once and returns one factory per entry.
+
+```ts check=skip
+function defineErrors(
+  definitions: Record<string, ErrorDefinition>,
+  options?: { prefix?: string }
+): ErrorCatalog
+
+interface ErrorDefinition {
+  status: number
+  message: string | ((params: P) => string)
+  why?: string
+  fix?: string
+  link?: string
+}
+```
+
+```ts
+import { defineErrors } from 'logixlysia'
+
+export const PaymentErrors = defineErrors(
+  {
+    CARD_DECLINED: {
+      fix: 'Try a different card, or contact your bank.',
+      link: 'https://docs.example.com/errors/card-declined',
+      message: 'Card declined',
+      status: 402,
+      why: 'The issuing bank rejected the charge.'
+    },
+    INSUFFICIENT_FUNDS: {
+      message: (params: { available: number; required: number }) =>
+        `This order needs ${params.required} credits, you have ${params.available}`,
+      status: 402
+    }
+  },
+  { prefix: 'PAYMENT_' }
+)
+
+app.post('/pay', () => {
+  try {
+    return charge()
+  } catch (error) {
+    if (PaymentErrors.CARD_DECLINED.is(error)) {
+      log.warn('declined', { code: error.code })
+    }
+    throw PaymentErrors.INSUFFICIENT_FUNDS(
+      { available: 3, required: 10 },
+      { cause: error, internal: { userId } }
+    )
+  }
+})
+```
+
+- Each factory builds an `HttpError` whose `code` is `prefix + key`, here `PAYMENT_CARD_DECLINED`. The factory also has `code`, `status` and `is(error)`, which is true for an `HttpError` with that `code`.
+- A factory takes `params` exactly when its `message` is a function; TypeScript requires them then and rejects them otherwise.
+- The call site may add only `cause` and `internal`, both log-only. It cannot change the `code`, `status`, `message`, `why`, `fix` or `link`.
+- Every factory error has a `code`, so it answers with the JSON body shown under [`HttpError`](#httperror).
+- `defineErrors` throws when it runs if a `status` is not an integer from 400 to 599, a `message` is not a string or a function, `why`, `fix` or `link` is not a string, or an entry has a field other than these five.
+
+#### `listErrors`
+
+```ts check=skip
+function listErrors(catalog: ErrorCatalog): ErrorListEntry[]
+```
+
+Returns the codes of a `defineErrors` catalog with their client-facing fields, in definition order, as plain data for a docs page. `listErrors(PaymentErrors)` returns:
+
+```json
+[
+  {
+    "code": "PAYMENT_CARD_DECLINED",
+    "fix": "Try a different card, or contact your bank.",
+    "link": "https://docs.example.com/errors/card-declined",
+    "message": "Card declined",
+    "status": 402,
+    "why": "The issuing bank rejected the charge."
+  },
+  { "code": "PAYMENT_INSUFFICIENT_FUNDS", "status": 402 }
+]
+```
+
+An entry whose `message` is a function has no `message`, since its text depends on the params. Unset fields are left out, and `internal` is never included.
+
+Both `defineErrors` and `listErrors` are also exported from the dependency-free `logixlysia/errors`.
 
 ## Usage Examples
 

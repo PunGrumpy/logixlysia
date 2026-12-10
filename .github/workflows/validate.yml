@@ -129,7 +129,7 @@ jobs:
         working-directory: packages/logixlysia
         env:
           CI: true
-        run: bun test
+        run: bun run test
 
   demo-smoke:
     name: Playground smoke
