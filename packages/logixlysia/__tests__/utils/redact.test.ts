@@ -1075,12 +1075,73 @@ describe('isSensitiveKey', () => {
   })
 })
 
+describe('isSensitiveKey: signatures and session ids', () => {
+  test.each([
+    'signature',
+    'sig',
+    'Signature',
+    'X-Amz-Signature',
+    'x-amz-signature',
+    'X-Goog-Signature',
+    'webhookSignature',
+    'webhook_signature',
+    'sessionid',
+    'SESSIONID',
+    'jsessionid',
+    'JSESSIONID',
+    'PHPSESSID',
+    'phpsessid'
+  ])('%s is sensitive', name => {
+    expect(isSensitiveKey(name)).toBe(true)
+  })
+
+  test.each([
+    'sid',
+    'signed',
+    'signatureVersion',
+    'signature-method',
+    'X-Amz-Credential',
+    'X-Amz-SignedHeaders',
+    'designation',
+    'sigma',
+    'session_count'
+  ])('%s is not sensitive', name => {
+    expect(isSensitiveKey(name)).toBe(false)
+  })
+
+  test('masks signature and session query values in a request URL', () => {
+    const signature = 'ab'.repeat(32)
+    const out = redactRequest(
+      new Request(
+        `https://api.example/download?X-Amz-Signature=${signature}&sig=S1&signature=S2&sessionid=S3&token=T`
+      )
+    )
+    expect(out.url).toBe(
+      'https://api.example/download?X-Amz-Signature=redacted&sig=redacted&signature=redacted&sessionid=redacted&token=redacted'
+    )
+  })
+})
+
 describe('buildPinoRedactPaths', () => {
   test('includes bare and nested paths for simple keys, bracket-quoted for hyphenated keys', () => {
     const paths = buildPinoRedactPaths()
     expect(paths).toContain('password')
     expect(paths).toContain('*.password')
     expect(paths).toContain('["x-api-key"]')
+  })
+
+  test('includes the signature and session cookie names', () => {
+    const paths = buildPinoRedactPaths()
+    for (const path of [
+      'sig',
+      '*.sig',
+      'signature',
+      'sessionid',
+      'jsessionid',
+      'phpsessid'
+    ]) {
+      expect(paths).toContain(path)
+    }
   })
 })
 

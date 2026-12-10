@@ -166,12 +166,17 @@ export const DEFAULT_REDACT_KEYS: readonly string[] = [
   'passwd',
   'secret',
   'client-secret',
+  'signature',
+  'sig',
   'token',
   'access-token',
   'refresh-token',
   'id-token',
   'session',
   'session-id',
+  'sessionid',
+  'jsessionid',
+  'phpsessid',
   'private-key',
   'credit-card',
   'card-number',
@@ -194,7 +199,10 @@ const SENSITIVE_KEY_PARTS: ReadonlySet<string> = new Set([
   'password',
   'secret'
 ])
-const SENSITIVE_LAST_KEY_PART = 'token'
+const SENSITIVE_LAST_KEY_PARTS: ReadonlySet<string> = new Set([
+  'signature',
+  'token'
+])
 const KEY_PART = 'key'
 const SENSITIVE_KEY_QUALIFIERS: ReadonlySet<string> = new Set([
   'access',
@@ -217,7 +225,7 @@ const isSensitiveByDefault = (key: string): boolean => {
     SENSITIVE_KEY_QUALIFIERS.has(qualifier)
   return (
     parts.some(part => SENSITIVE_KEY_PARTS.has(part)) ||
-    lastPart === SENSITIVE_LAST_KEY_PART ||
+    (lastPart !== undefined && SENSITIVE_LAST_KEY_PARTS.has(lastPart)) ||
     endsInQualifiedKey
   )
 }
