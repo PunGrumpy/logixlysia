@@ -296,3 +296,100 @@ describe('HttpError logging', () => {
     expect(output).toContain('error.internal')
   })
 })
+
+const createBareApp = () => {
+  const events: { level: string; meta: Record<string, unknown> }[] = []
+  const app = new Elysia()
+    .use(
+      logixlysia({
+        config: {
+          disableFileLogging: true,
+          disableInternalLogger: true,
+          transports: [
+            {
+              log: (
+                level: string,
+                _message: string,
+                meta?: Record<string, unknown>
+              ) => {
+                events.push({ level, meta: meta ?? {} })
+              }
+            }
+          ]
+        }
+      })
+    )
+    .get('/bare/:status', ({ params }) => {
+      throw new HttpError(Number(params.status), 'boom')
+    })
+
+  return { app, events }
+}
+
+describe('a bare HttpError with a status no response can carry', () => {
+  test.each([700, 0, 99, 600, 101, 1.5])(
+    'status %p answers 500 with the message',
+    async status => {
+      const { app, events } = createBareApp()
+
+      const response = await app.handle(
+        new Request(`http://localhost/bare/${status}`)
+      )
+
+      expect(response.status).toBe(500)
+      expect(await response.text()).toBe('boom')
+      expect(events).toHaveLength(1)
+      expect(events[0]?.level).toBe('ERROR')
+      expect(events[0]?.meta.status).toBe(500)
+    }
+  )
+
+  test.each([404, 418, 503])('status %p keeps its status', async status => {
+    const { app } = createBareApp()
+
+    const response = await app.handle(
+      new Request(`http://localhost/bare/${status}`)
+    )
+
+    expect(response.status).toBe(status)
+    expect(await response.text()).toBe('boom')
+  })
+
+  test('a bare 204 keeps its status', async () => {
+    const { app } = createBareApp()
+
+    const response = await app.handle(new Request('http://localhost/bare/204'))
+
+    expect(response.status).toBe(204)
+  })
+
+  test('the error keeps the status it was given', () => {
+    const error = new HttpError(700, 'boom')
+
+    expect(error.status).toBe(700)
+    expect(error.toJSON().status).toBe(700)
+  })
+
+  test('a bare error with a valid status still has no toResponse', () => {
+    expect(new HttpError(404, 'nf').toResponse).toBeUndefined()
+  })
+
+  test('a running server answers 500 with the message, not an HTML page', async () => {
+    const { app } = createBareApp()
+    app.listen(0)
+
+    try {
+      const response = await fetch(
+        `http://localhost:${app.server?.port}/bare/700`
+      )
+
+      expect(response.status).toBe(500)
+      expect(await response.text()).toBe('boom')
+      expect(response.headers.get('content-type') ?? '').not.toStartWith(
+        'text/html'
+      )
+    } finally {
+      await app.stop()
+    }
+  })
+})
