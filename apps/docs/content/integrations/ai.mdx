@@ -32,11 +32,12 @@ The fields land in the line's `context.ai`.
 | `inputTokens`, `outputTokens`, `reasoningTokens` | Tokens the provider reported |
 | `cacheReadTokens`, `cacheWriteTokens` | The part of `inputTokens` read from, and written to, the provider's prompt cache. Each appears when at least one call reported a number above zero |
 | `totalTokens` | Input plus output tokens |
+| `costUsd` | Estimated cost in US dollars, when the middleware has a `prices` table with the call's model; see [Cost](#cost) |
 | `msToFinish` | Time from the call to its last chunk |
 | `msToFirstChunk` | Streams only: the last call's time to its first text |
 | `tokensPerSecond` | Streams only: the last call's output tokens over the time from first text to finish |
 
-Several calls in one request are summed: `calls`, `errors`, the token counts and `msToFinish` add up, while the other fields keep the last call's values. A field the provider did not report is left out. An SDK retry is its own call, so a request that retried and succeeded still carries `errors`.
+Several calls in one request are summed: `calls`, `errors`, the token counts, `costUsd` and `msToFinish` add up, while the other fields keep the last call's values. A field the provider did not report is left out. An SDK retry is its own call, so a request that retried and succeeded still carries `errors`.
 
 ## Which line carries them
 
@@ -50,6 +51,50 @@ Several calls in one request are summed: `calls`, `errors`, the token counts and
 A returned `Response` writes its access line before the stream ends. The usage arrives too late for that line, so the middleware writes its own at `INFO`. Each late call writes one, carrying the request's totals so far.
 
 A failed call that lands after the line writes `ai call failed` at `WARNING` instead.
+
+## Cost
+
+Pass a price table and each line also carries `costUsd`:
+
+```ts
+import { gateway, generateText, wrapLanguageModel } from 'ai'
+import { aiMiddleware } from 'logixlysia/ai'
+
+// Example rates; use your provider's current prices.
+const prices = {
+  'anthropic/claude-sonnet-4.5': {
+    input: 3,
+    output: 15,
+    cacheRead: 0.3,
+    cacheWrite: 3.75
+  }
+}
+
+app.post('/summary', async ({ log }) => {
+  const { text } = await generateText({
+    model: wrapLanguageModel({
+      model: gateway('anthropic/claude-sonnet-4.5'),
+      middleware: aiMiddleware(log, { prices })
+    }),
+    prompt: 'Summarise this'
+  })
+  return text
+})
+```
+
+Rates are US dollars per one million tokens. Each key is a model id exactly as the line shows it in `ai.model`.
+
+Uncached input tokens are priced at `input`, cache reads at `cacheRead` and cache writes at `cacheWrite`; a cache rate you leave out falls back to `input`. Output tokens, reasoning included, are priced at `output`.
+
+Each call is priced at its own model's rate and the request's calls are summed. A request that calls two models is priced correctly, even though `ai.model` shows only the last one. A model missing from the table, a call that rejects, a stream that ends without a finish and a call with no token counts add nothing. A call that finishes with a token count is priced even when its finish reason is `error` or `interrupted`, since those tokens were used.
+
+`costUsd` is an estimate from your table, not the provider's bill: it knows nothing of tiered or long-context prices, batch discounts or a cache write billed at another rate. It is an unrounded floating-point sum, so round it when you display it.
+
+A request that writes more than one line with `ai` carries its total so far on each, as [the table above](#which-line-carries-them) shows. To total the cost of many requests, take each request's last line; adding up every line counts the earlier calls twice.
+
+The table is checked each time `aiMiddleware` is called, which happens inside a handler, so a bad table fails that request with a `logixlysia: invalid aiMiddleware config` error. Define the table once, outside the handler; a test that calls one route that uses it catches a mistake.
+
+For an SDK the middleware does not cover, compute the cost yourself and pass it as `mergeAIMetrics(log, { costUsd })`; see [Other SDKs](#other-sdks).
 
 ## Limits
 
