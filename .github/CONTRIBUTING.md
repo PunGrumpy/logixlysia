@@ -106,7 +106,7 @@ From the root directory:
 
 From a specific package (e.g., `packages/logixlysia`):
 
-- `bun test` - Run tests for that package only (build first)
+- `bun test` - Run tests for that package only, or one file or folder of them (build first). `bun run test` runs them with the coverage gate CI applies.
 - `bun run build` - Build that package only
 - `bun dev` - Start development server for that package
 
