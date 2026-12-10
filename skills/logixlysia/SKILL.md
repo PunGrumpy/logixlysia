@@ -9,6 +9,30 @@ Keep this file in sync with `packages/logixlysia/package.json#exports`.
 
 Logixlysia is an opinionated, high-performance logger plugin for **Elysia.js** applications. It provides request-scoped logging, structured logging via **Pino**, context propagation, automatic PII redaction, and WebSocket tracing.
 
+## Exports by subpath
+
+Import each name from the subpath in its row.
+
+| Import from | Exports | What they are for |
+| --- | --- | --- |
+| `logixlysia` | `logixlysia` (also the default export), `createLogger`, `flushLogixlysia`, `HttpError`, `isHttpErrorPayload`, `defineErrors`, `listErrors`, `resolveOptions`, `useLogger` | The plugin, the current request's logger, a logger outside the plugin, flushing before exit, structured HTTP errors and error catalogs, and option validation |
+| `logixlysia/errors` | `HttpError`, `isHttpErrorPayload`, `defineErrors`, `listErrors` | The structured errors and error catalogs alone, without the plugin |
+| `logixlysia/ai` | `aiMiddleware`, `mergeAIMetrics` | AI SDK middleware that records usage on the request's log, or a manual merge of the metrics |
+| `logixlysia/otel` | `otelEnricher`, `injectTraceContext` | The active OpenTelemetry span's ids on every request, as an enricher or a call in `onRequest` |
+| `logixlysia/enrichers` | `traceparentEnricher`, `userAgentEnricher`, `geoEnricher`, `sizeEnricher`, `deploymentEnricher` | Fields added to every request |
+| `logixlysia/axiom` | `createAxiomTransport` | Axiom |
+| `logixlysia/better-stack` | `createBetterStackTransport` | Better Stack |
+| `logixlysia/clickhouse` | `createClickHouseTransport` | ClickHouse |
+| `logixlysia/datadog` | `createDatadogTransport` | Datadog |
+| `logixlysia/hyperdx` | `createHyperDXTransport` | HyperDX |
+| `logixlysia/loki` | `createLokiTransport` | Grafana Loki |
+| `logixlysia/otlp` | `createOtlpTransport` | Any OpenTelemetry backend over OTLP/HTTP |
+| `logixlysia/posthog` | `createPostHogLogsTransport`, `createPostHogTransport` | PostHog Logs, or PostHog events |
+| `logixlysia/sentry` | `createSentryTransport` | Sentry |
+| `logixlysia/http` | `createHttpTransport`, `entryText` | The batching, retrying core of the adapters, for a backend of your own. `entryText` gives a record's one-line text: its message, or `METHOD /path` for an access line |
+| `logixlysia/desertant` | `withRedaction` | Neural redaction in front of a transport |
+| `logixlysia/testing` | `createMemoryTransport` | Records in memory, for asserting on logs in tests |
+
 ---
 
 ## 1. Installation and Basic Setup
@@ -254,7 +278,7 @@ logixlysia({
 
 ### Serverless delivery
 
-Destinations send in batches, so a serverless function that freezes after its response loses the batch. Pass the platform's `waitUntil` function, such as the one from `@vercel/functions`, as `config.waitUntil`. After each request or `runJob` job, the plugin flushes every transport and the file sink, bounded by `flushTimeoutMs`, and hands the promise to `waitUntil`, so the function stays alive until that request's logs are delivered. Leave it unset on a long-running server.
+Destinations send in batches, so a serverless function that freezes after its response loses the batch. Pass the platform's `waitUntil` function, such as the one from `@vercel/functions`, as `config.waitUntil`. After each request or `runJob` job, the plugin flushes every transport and the file sink, bounded by `flushTimeoutMs`, and hands the promise to `waitUntil`, so the function stays alive until that request's logs are delivered. A `log.fork()` hands `waitUntil` its promise as soon as it starts. Leave it unset on a long-running server.
 
 ```typescript
 import { waitUntil } from '@vercel/functions'
@@ -540,6 +564,18 @@ await flushLogixlysia(options)
 ```
 
 To give up on a backend that does not answer, pass `{ close: true, timeoutMs }`: the call returns within `timeoutMs`, and each adapter reports what it dropped through its `onDropped`.
+
+From a handler, `log.fork(label, fn)` runs work the handler does not wait for as a job (`JOB /<label>`, one final line). Its lines carry `parentRequestId` when request ids are on, and `parentRequest` (`method`, `path` without the query) otherwise. Inside `fn`, `useLogger()` returns the fork's logger. The returned promise resolves once the fork's line is written and never rejects, so `void` it or `await` it. `config.waitUntil` is called as soon as the fork starts.
+
+```typescript
+app.post('/signup', ({ log }) => {
+  void log.fork('welcome-email', async child => {
+    await sendToService('welcome')
+    child.mergeContext({ sent: true })
+  })
+  return 'ok'
+})
+```
 
 ---
 

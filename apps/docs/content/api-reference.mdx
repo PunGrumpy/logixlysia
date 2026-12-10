@@ -243,10 +243,16 @@ type RequestScopedLogger<TFields extends object = LogFields> = {
   error: (error: unknown, context?: DeepPartial<TFields>) => void
   mergeContext: (partial: DeepPartial<TFields>) => void
   discard: () => void
+  fork: (
+    label: string,
+    fn: (log: RequestScopedLogger<TFields>) => unknown
+  ) => Promise<void>
 }
 ```
 
 `discard()` drops the request's final line when its status is below `400`, or a job's success line; error lines and lines already logged are kept. See [Dropping one request's line](/docs/features/filtering#dropping-one-requests-line).
+
+`fork(label, fn)` runs `fn` as a job whose lines carry `parentRequestId`, or `parentRequest` when request ids are off, and resolves once its line is written; it never rejects. See [From a request](/docs/features/background-jobs#from-a-request).
 
 ### `LogLevel`
 

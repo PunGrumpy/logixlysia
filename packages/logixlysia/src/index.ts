@@ -9,6 +9,7 @@ import { LINE_SETTLED } from './context/line-settled'
 import { createRequestContextStore } from './context/request-context'
 import { REQUEST_LOGGER } from './context/request-logger'
 import {
+  assertForkArguments,
   loggerStorage,
   noopRequestLogger,
   recordStorageMode
@@ -653,6 +654,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
           normalized.error
         )
       },
+      fork: (label, fn) => forkJob(request, label, fn),
       info: (message, context) =>
         emitCustomLog('INFO', request, message, context),
       mergeContext: partial => contextStore.mergeContext(request, partial),
@@ -947,7 +949,8 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     record: RequestRecord,
     status: number,
     error?: unknown,
-    successLine = true
+    successLine = true,
+    handOff = true
   ): void => {
     record.phase = 'closed'
     try {
@@ -960,7 +963,9 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     } catch (failure) {
       reportFormatError(failure, onSinkError)
     }
-    handOffFlush()
+    if (handOff) {
+      handOffFlush()
+    }
   }
 
   const runJob = async <T>(
@@ -998,6 +1003,66 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     }
     finishJob(request, record, DEFAULT_STATUS, undefined, successLine)
     return value
+  }
+
+  const parentLink = (parent: Request): Record<string, unknown> => {
+    const { requestId } = contextStore.peekContext(parent)
+    return typeof requestId === 'string'
+      ? { parentRequestId: requestId }
+      : {
+          parentRequest: {
+            method: parent.method,
+            path: parseRequestUrlOnce(parent).pathname
+          }
+        }
+  }
+
+  const runForked = async (
+    request: Request,
+    record: RequestRecord,
+    fn: (log: RequestScopedLogger) => unknown
+  ): Promise<void> => {
+    const log = getRequestScopedLogger(request)
+    try {
+      await loggerStorage.run(log, () => fn(log))
+    } catch (error) {
+      finishJob(request, record, SERVER_ERROR_STATUS, error, true, false)
+      return
+    }
+    finishJob(request, record, DEFAULT_STATUS, undefined, true, false)
+  }
+
+  const flushAfter = async (lifetime: Promise<void>): Promise<void> => {
+    await lifetime
+    await flushWithinDeadline(
+      options.config?.flushTimeoutMs ?? DEFAULT_FLUSH_TIMEOUT_MS
+    )
+  }
+
+  const forkJob = (
+    parent: Request,
+    label: string,
+    fn: (log: RequestScopedLogger) => unknown
+  ): Promise<void> => {
+    assertForkArguments(label, fn)
+    const request = syntheticRequest('JOB', label)
+    const record = openRecord(request)
+    try {
+      openRequestScope(request, record, {})
+    } catch (failure) {
+      reportFormatError(failure, onSinkError)
+    }
+    contextStore.pinContext(request, parentLink(parent))
+    const lifetime = runForked(request, record, fn)
+    const waitUntil = options.config?.waitUntil
+    if (waitUntil) {
+      try {
+        waitUntil(flushAfter(lifetime))
+      } catch (error) {
+        reportWaitUntilError(error, onSinkError)
+      }
+    }
+    return lifetime
   }
 
   const wrapFetch =
