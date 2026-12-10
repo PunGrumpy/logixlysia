@@ -523,6 +523,27 @@ describe('redactString: query values by name', () => {
     expect(redactString(input)).toBe(expected)
   })
 
+  test.each([
+    [
+      'https://app.example/cb?next=https://target.example/?token=opaque',
+      'https://app.example/cb?next=https://target.example/?token=[REDACTED]'
+    ],
+    ['/login?next=/cb?token=SECRET1', '/login?next=/cb?token=[REDACTED]'],
+    [
+      'https://a.example/?q=1,https://b.example/?token=SECRET1',
+      'https://a.example/?q=1,https://b.example/?token=[REDACTED]'
+    ]
+  ])(
+    'masks a query value in a URL nested in another value: %s',
+    (input, expected) => {
+      expect(redactString(input)).toBe(expected)
+    }
+  )
+
+  test('masks a sensitive value that holds a ? as one value', () => {
+    expect(redactString('/cb?token=abc?def')).toBe('/cb?token=[REDACTED]')
+  })
+
   test('masks a query name listed in redactKeys', () => {
     expect(
       redactString('/cb?customerRef=abc', undefined, ['customer-ref'])

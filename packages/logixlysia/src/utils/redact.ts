@@ -41,12 +41,18 @@ const JWT_REGEX = new RegExp(
   'gu'
 )
 /**
- * A `name=value` pair after `?`, `&` or `;`. Each class stops at the next
- * separator, so every character is scanned a bounded number of times. The
- * value leaves out quotes and angle brackets, which a URL never holds
- * unescaped, so a URL quoted in JSON or HTML keeps its closing quote.
+ * `name=` after `?`, `&` or `;`. The value is left out of the match: a
+ * harmless value can hold a whole URL with its own query
+ * (`?next=/cb?token=…`), so the scan goes on right after `=`.
  */
-const QUERY_PAIR_REGEX = /[?&;][^\s=&;#?"'<>]+=[^\s&;#"'<>]*/gu
+const QUERY_NAME_REGEX = /[?&;](?<name>[^\s=&;#?"'<>]+)=/gu
+/**
+ * A sensitive value, read from right after its `=` up to the next separator.
+ * It keeps `?`, so `?token=abc?def` is masked whole. It leaves out quotes and
+ * angle brackets, which a URL never holds unescaped, so a URL quoted in JSON
+ * or HTML keeps its closing quote.
+ */
+const QUERY_VALUE_REGEX = /[^\s&;#"'<>]*/uy
 const QUERY_MARK_REGEX = /\?/u
 /**
  * `://user:password@` in free text (the user part may be empty, as in a Redis
@@ -667,14 +673,26 @@ const isSensitiveQueryName = (
 const replaceSensitiveQueryValues = (
   text: string,
   keys?: readonly string[]
-): string =>
-  text.replaceAll(QUERY_PAIR_REGEX, pair => {
-    const equals = pair.indexOf('=')
-    return equals < pair.length - 1 &&
-      isSensitiveQueryName(pair.slice(1, equals), keys)
-      ? `${pair.slice(0, equals + 1)}${REDACTED_TEXT}`
-      : pair
-  })
+): string => {
+  let result = ''
+  let copied = 0
+  for (const match of text.matchAll(QUERY_NAME_REGEX)) {
+    // A match that starts before `copied` lies inside a value already masked.
+    if (
+      match.index >= copied &&
+      isSensitiveQueryName(match.groups?.name ?? '', keys)
+    ) {
+      const valueStart = match.index + match[0].length
+      QUERY_VALUE_REGEX.lastIndex = valueStart
+      QUERY_VALUE_REGEX.test(text)
+      if (QUERY_VALUE_REGEX.lastIndex > valueStart) {
+        result += `${text.slice(copied, valueStart)}${REDACTED_TEXT}`
+        copied = QUERY_VALUE_REGEX.lastIndex
+      }
+    }
+  }
+  return copied === 0 ? text : `${result}${text.slice(copied)}`
+}
 
 // Only text with a `?` and an `=` holds a query.
 const maskSensitiveQueryValues = (
