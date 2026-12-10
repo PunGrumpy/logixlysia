@@ -1,6 +1,62 @@
 import { describe, expect, test } from 'bun:test'
 import { sanitizeLogText } from '../../src/utils/sanitize'
 
+const LAST_SINGLE_UNIT_CODE_POINT = 0xff_ff
+
+const isReferenceControl = (code: number): boolean =>
+  code <= 8 || (code >= 11 && code <= 31) || (code >= 127 && code <= 159)
+
+const REFERENCE_INVISIBLE = new Set([
+  0x06_1c, 0x20_0b, 0x20_0e, 0x20_0f, 0x20_28, 0x20_29, 0x20_2a, 0x20_2b,
+  0x20_2c, 0x20_2d, 0x20_2e, 0x20_60, 0x20_66, 0x20_67, 0x20_68, 0x20_69,
+  0xfe_ff
+])
+
+const referenceSanitize = (value: string, maxLength = 2048): string => {
+  const escaped = value
+    .replaceAll('\r', String.raw`\r`)
+    .replaceAll('\n', String.raw`\n`)
+    .replaceAll('\t', String.raw`\t`)
+
+  let out = ''
+  for (const char of escaped) {
+    const code = char.codePointAt(0) ?? 0
+    if (REFERENCE_INVISIBLE.has(code)) {
+      out += `\\u${code.toString(16).padStart(4, '0')}`
+    } else if (!isReferenceControl(code)) {
+      out += char
+    }
+  }
+
+  if (out.length > maxLength) {
+    const splitsPair =
+      (out.codePointAt(maxLength - 1) ?? 0) > LAST_SINGLE_UNIT_CODE_POINT
+    out = `${out.slice(0, splitsPair ? maxLength - 1 : maxLength)}…`
+  }
+  return out
+}
+
+const range = (first: number, last: number): string[] =>
+  Array.from({ length: last - first + 1 }, (_, index) =>
+    String.fromCodePoint(first + index)
+  )
+
+const RANDOM_POOL = [
+  ...'abcXYZ019 /:',
+  '\r',
+  '\n',
+  '\t',
+  ...range(0x00, 0x1f),
+  ...range(0x7f, 0x9f),
+  ...[...REFERENCE_INVISIBLE].map(code => String.fromCodePoint(code)),
+  String.fromCodePoint(0x1_f6_00),
+  String.fromCodePoint(0xd8_00),
+  String.fromCodePoint(0xdc_00),
+  '…'
+]
+
+const RANDOM_LIMITS = [0, 1, 2, 5, 6, 7, 64, 2048, Number.POSITIVE_INFINITY]
+
 describe('sanitizeLogText', () => {
   test('leaves clean text unchanged', () => {
     expect(sanitizeLogText('hello world')).toBe('hello world')
@@ -92,5 +148,44 @@ describe('sanitizeLogText', () => {
     expect(sanitizeLogText(`ab${emoji}c`, 3)).toBe('ab…')
     expect(sanitizeLogText(emoji, 1)).toBe('…')
     expect(sanitizeLogText(`a${emoji}x`, 3)).toBe(`a${emoji}…`)
+  })
+
+  test('cuts at the limit whatever follows it', () => {
+    const nul = String.fromCodePoint(0)
+    expect(sanitizeLogText(`${'x'.repeat(10_000)}${nul}\n`)).toBe(
+      `${'x'.repeat(2048)}…`
+    )
+  })
+
+  test('escapes before cutting, so an escape counts toward the limit', () => {
+    const zeroWidthSpace = String.fromCodePoint(0x20_0b)
+    expect(sanitizeLogText('a\nb', 2)).toBe('a\\…')
+    expect(sanitizeLogText(`${zeroWidthSpace}x`, 3)).toBe('\\u2…')
+  })
+
+  test('keeps a lone surrogate', () => {
+    const input = `a${String.fromCodePoint(0xd8_00)}b`
+    expect(sanitizeLogText(input)).toBe(input)
+  })
+
+  test('matches the character-by-character definition on random text', () => {
+    let seed = 0x5e_ed
+    const pick = (bound: number): number => {
+      seed = (seed * 48_271) % 2_147_483_647
+      return seed % bound
+    }
+    const mismatches: string[] = []
+    for (let round = 0; round < 20_000; round += 1) {
+      const length = pick(301)
+      let input = ''
+      for (let index = 0; index < length; index += 1) {
+        input += RANDOM_POOL[pick(RANDOM_POOL.length)]
+      }
+      const limit = RANDOM_LIMITS[pick(RANDOM_LIMITS.length)]
+      if (sanitizeLogText(input, limit) !== referenceSanitize(input, limit)) {
+        mismatches.push(JSON.stringify({ input, limit }))
+      }
+    }
+    expect(mismatches).toEqual([])
   })
 })

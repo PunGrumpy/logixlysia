@@ -1,5 +1,9 @@
 import { stringifyForLog } from './json'
 
+/** Every code point `sanitizeLogText` drops or escapes. */
+const NEEDS_ESCAPE_REGEX =
+  /[\p{Cc}\u061C\u200B\u200E\u200F\u2028-\u202E\u2060\u2066-\u2069\uFEFF]/u
+
 const isControlCodePoint = (code: number): boolean =>
   code <= 8 || (code >= 11 && code <= 31) || (code >= 127 && code <= 159)
 
@@ -45,26 +49,45 @@ export const toText = (value: unknown): string => {
   return String(value)
 }
 
+const cutToLimit = (text: string, maxLength: number): string => {
+  if (text.length <= maxLength) {
+    return text
+  }
+  const splitsPair =
+    (text.codePointAt(maxLength - 1) ?? 0) > LAST_SINGLE_UNIT_CODE_POINT
+  return `${text.slice(0, splitsPair ? maxLength - 1 : maxLength)}…`
+}
+
+const LINE_FEED = 0x0a
+const CARRIAGE_RETURN = 0x0d
+const TAB = 0x09
+
 export const sanitizeLogText = (value: unknown, maxLength = 2048): string => {
-  const escaped = toText(value)
-    .replaceAll('\r', String.raw`\r`)
-    .replaceAll('\n', String.raw`\n`)
-    .replaceAll('\t', String.raw`\t`)
+  const text = toText(value)
+  // A clean prefix one unit past the limit already decides the whole output.
+  const head = text.length > maxLength ? text.slice(0, maxLength + 1) : text
+  if (!NEEDS_ESCAPE_REGEX.test(head)) {
+    return cutToLimit(head, maxLength)
+  }
 
   let out = ''
-  for (const char of escaped) {
+  for (const char of text) {
     const code = char.codePointAt(0) ?? 0
-    if (isInvisibleCodePoint(code)) {
+    if (code === CARRIAGE_RETURN) {
+      out += String.raw`\r`
+    } else if (code === LINE_FEED) {
+      out += String.raw`\n`
+    } else if (code === TAB) {
+      out += String.raw`\t`
+    } else if (isInvisibleCodePoint(code)) {
       out += escapeCodePoint(code)
     } else if (!isControlCodePoint(code)) {
       out += char
     }
+    // One unit past the limit lets cutToLimit see a surrogate pair at the cut.
+    if (out.length > maxLength) {
+      break
+    }
   }
-
-  if (out.length > maxLength) {
-    const splitsPair =
-      (out.codePointAt(maxLength - 1) ?? 0) > LAST_SINGLE_UNIT_CODE_POINT
-    out = `${out.slice(0, splitsPair ? maxLength - 1 : maxLength)}…`
-  }
-  return out
+  return cutToLimit(out, maxLength)
 }
