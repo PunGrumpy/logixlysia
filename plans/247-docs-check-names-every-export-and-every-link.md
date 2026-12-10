@@ -39,6 +39,7 @@ Line numbers are at commit `8d8c7fa`.
   ```
 
   `$TURBO_DEFAULT$` is every git-tracked file inside `apps/docs`, so the `.astro` components under `apps/docs/components` and `apps/docs/pages` are inputs already. Two inputs the new check reads are missing: the API surface snapshot, which lives outside `apps/docs`, and `packages/logixlysia/README.md`. The root `README.md` is a symbolic link to `packages/logixlysia/README.md` (`git ls-files -s README.md` shows mode `120000`); git hashes a link by its target path, not the target's content, so an edit to the README may not change the task's hash.
+
 - `packages/logixlysia/__tests__/api/__snapshots__/surface.test.ts.snap`: the published API surface, written by `__tests__/api/surface.test.ts`. Format (lines 3-77): one JSON-like object, each key a subpath with two-space indent and each export name a string with four-space indent and a trailing comma:
 
   ```
@@ -56,7 +57,8 @@ Line numbers are at commit `8d8c7fa`.
   ```
 
   It has 17 subpaths and 35 distinct names besides `default`.
-- `skills/logixlysia/SKILL.md:8`: `Keep this file in sync with \`packages/logixlysia/package.json#exports\`.` Lines 10-12 are the intro paragraph and a `---` rule, then `## 1. Installation and Basic Setup` at line 14. Line 205 lists the destination subpaths without their factory names. Section 13 (lines 405-433) shows only `injectTraceContext` and the three-argument `mergeAIMetrics`.
+
+- `skills/logixlysia/SKILL.md:8`: `Keep this file in sync with \`packages/logixlysia/package.json#exports\`.`Lines 10-12 are the intro paragraph and a`---`rule, then`## 1. Installation and Basic Setup`at line 14. Line 205 lists the destination subpaths without their factory names. Section 13 (lines 405-433) shows only`injectTraceContext`and the three-argument`mergeAIMetrics`.
 - `apps/docs/content/api-reference.mdx:92`: "**Also exported:** `createPluginLogger`, `createWsHandlerWrapper`, `getOrCreateRequestId`, `resolveRequestIdConfig` and `resolveSampling` are the building blocks the plugin is assembled from. They may change between minor versions." These five are the only names that are internal by intent.
 - Docs routes: `apps/docs/content/<page>.mdx` is served at `/docs/<page>` (for example `features/presets.mdx` at `/docs/features/presets`). Anchors are heading ids made by `github-slugger` (Blume depends on it). No page pins a custom anchor and no page uses a relative link at this commit.
 - Link forms in use: Markdown `[text](/docs/page#anchor)` and `[text](#anchor)` in `.mdx`; `[text](https://logixlysia.vercel.app/docs/page#anchor)` in the README; `href="/docs/..."` and `href: '/docs/...'` in `.astro` components (`features.astro:249`, `adapters.astro:34`, `footer.astro:11-45`). `footer.astro` also links `/` and `/changelog`, which are not under `/docs` and are not checked.
@@ -146,11 +148,16 @@ Create `apps/docs/scripts/check-exports-and-links.ts`. Open it with a comment of
    // between minor versions, so the skill does not teach them. A docs page
    // must still name each one.
    const NOT_IN_SKILL: Record<string, string> = {
-     createPluginLogger: 'building block of the plugin; may change between minor versions',
-     createWsHandlerWrapper: 'building block of the plugin; may change between minor versions',
-     getOrCreateRequestId: 'building block of the plugin; may change between minor versions',
-     resolveRequestIdConfig: 'building block of the plugin; may change between minor versions',
-     resolveSampling: 'building block of the plugin; may change between minor versions'
+     createPluginLogger:
+       'building block of the plugin; may change between minor versions',
+     createWsHandlerWrapper:
+       'building block of the plugin; may change between minor versions',
+     getOrCreateRequestId:
+       'building block of the plugin; may change between minor versions',
+     resolveRequestIdConfig:
+       'building block of the plugin; may change between minor versions',
+     resolveSampling:
+       'building block of the plugin; may change between minor versions'
    }
    ```
 
@@ -205,6 +212,7 @@ Each test breaks one thing, runs the check, and reverts. None is committed.
    ```
 
    Revert: `git checkout -- apps/docs/components/home/footer.astro`.
+
 2. Broken anchor. In `packages/logixlysia/README.md:119`, change `configuration#waituntil` to `configuration#waituntilx`. Run `bun apps/docs/scripts/check-exports-and-links.ts | grep -E "waituntilx|^links:"`. Expected:
 
    ```

@@ -316,10 +316,12 @@ In `src/ai.ts`:
    ```
 
    If lint rejects a nested ternary or the shape, restructure it with early returns; keep the arithmetic.
+
 3. Change the factory to `export const aiMiddleware = (log: AILog, options?: AIMiddlewareOptions): AIMiddleware => {`, validate once at the top (`const prices = checkPrices(options?.prices)`), and pass `prices` down to `recordCall` (add a parameter; `recordFailure` is unchanged). In `recordCall`, add `costUsd: callCost(prices, model.modelId, usage)` to the object passed to `mergeAIMetrics`. Keep the whole computation inside the existing `try`: a pricing bug must not fail the model call.
 4. Update the JSDoc of `aiMiddleware` with one sentence: pass `{ prices }` to add `costUsd`.
 
 **Verify**:
+
 - `cd packages/logixlysia && bun test __tests__/ai` → all pass (the new file and the two existing ones).
 - `bun run typecheck` → exit 0.
 - `grep -n "from 'ai'\|@ai-sdk" packages/logixlysia/src/ai.ts` → no output.
@@ -344,7 +346,7 @@ Run `bun run format`, then commit `src/ai.ts`, `__tests__/ai/cost.test.ts` and t
 ### Step 5: Docs
 
 1. `apps/docs/content/integrations/ai.mdx`:
-   - Add a table row after `totalTokens` (line 34): `` | `costUsd` | Estimated cost in US dollars, when the middleware has a `prices` table with the call's model; see [Cost](#cost) | ``.
+   - Add a table row after `totalTokens` (line 34): ``| `costUsd` | Estimated cost in US dollars, when the middleware has a `prices` table with the call's model; see [Cost](#cost) |``.
    - In the sentence at line 39, add `costUsd` to the fields that add up.
    - Add a section `## Cost` after "Which line carries them" (before `## Limits`) with this example and these facts:
 

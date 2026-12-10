@@ -27,42 +27,42 @@ Paths that start with `src/` or `__tests__/` are relative to `packages/logixlysi
 
 ```ts
 // src/index.ts:509-515
-  const logFilter = options.config?.logFilter
-  const hidesAccessLinePath = resolveAccessLineFilter(logFilter?.accessLine)
-  const hidesAccessLine = (request: Request, status: number): boolean =>
-    status < CLIENT_ERROR_STATUS &&
-    hidesAccessLinePath?.(parseRequestUrlOnce(request).pathname) === true
-  const isExcluded = (request: Request): boolean =>
-    isExcludedRequest(sinks, request)
+const logFilter = options.config?.logFilter
+const hidesAccessLinePath = resolveAccessLineFilter(logFilter?.accessLine)
+const hidesAccessLine = (request: Request, status: number): boolean =>
+  status < CLIENT_ERROR_STATUS &&
+  hidesAccessLinePath?.(parseRequestUrlOnce(request).pathname) === true
+const isExcluded = (request: Request): boolean =>
+  isExcludedRequest(sinks, request)
 ```
 
 `hidesAccessLine` has one caller, in `finishRequest` (`src/index.ts:731-786`), which writes the final line of every HTTP request on every path the plugin takes. A thrown error goes to `handleHttpError` before the access-line branch, so an error line is never hidden:
 
 ```ts
 // src/index.ts:762-785
-    try {
-      const store = closeRequest(
-        request,
-        record.setHeaders ?? {},
-        status,
-        responseHeaders,
-        error
-      )
-      if (!isExcluded(request)) {
-        // ...
-        const thrownLine = answered
-          ? status >= 400 && !(record.error instanceof Response)
-          : record.error !== undefined
-        if (thrownLine) {
-          logger.handleHttpError(request, record.error, { ...store, status })
-        } else if (!hidesAccessLine(request, status)) {
-          emitAccessLine(request, status, store)
-        }
-      }
-    } catch (failure) {
-      reportFormatError(failure, onSinkError)
+try {
+  const store = closeRequest(
+    request,
+    record.setHeaders ?? {},
+    status,
+    responseHeaders,
+    error
+  )
+  if (!isExcluded(request)) {
+    // ...
+    const thrownLine = answered
+      ? status >= 400 && !(record.error instanceof Response)
+      : record.error !== undefined
+    if (thrownLine) {
+      logger.handleHttpError(request, record.error, { ...store, status })
+    } else if (!hidesAccessLine(request, status)) {
+      emitAccessLine(request, status, store)
     }
-    handOffFlush()
+  }
+} catch (failure) {
+  reportFormatError(failure, onSinkError)
+}
+handOffFlush()
 ```
 
 `closeRequest` (`src/index.ts:659-696`) runs `logger.finalizeRequest`, which settles tail sampling and replays buffered lines when a tail rule matches. It runs before the access-line decision, so hiding the line does not change sampling.
@@ -71,44 +71,43 @@ Paths that start with `src/` or `__tests__/` are relative to `packages/logixlysi
 
 ```ts
 // src/index.ts:896-915
-  const finishJob = (
-    request: Request,
-    record: RequestRecord,
-    status: number,
-    error?: unknown,
-    successLine = true
-  ): void => {
-    record.phase = 'closed'
-    try {
-      const store = closeRequest(request, {}, status, undefined, error)
-      if (status >= CLIENT_ERROR_STATUS) {
-        logger.handleHttpError(request, error, { ...store, status })
-      } else if (successLine) {
-        emitAccessLine(request, status, store)
-      }
-    } catch (failure) {
-      reportFormatError(failure, onSinkError)
+const finishJob = (
+  request: Request,
+  record: RequestRecord,
+  status: number,
+  error?: unknown,
+  successLine = true
+): void => {
+  record.phase = 'closed'
+  try {
+    const store = closeRequest(request, {}, status, undefined, error)
+    if (status >= CLIENT_ERROR_STATUS) {
+      logger.handleHttpError(request, error, { ...store, status })
+    } else if (successLine) {
+      emitAccessLine(request, status, store)
     }
-    handOffFlush()
+  } catch (failure) {
+    reportFormatError(failure, onSinkError)
   }
+  handOffFlush()
+}
 ```
 
 **The request-scoped logger.** One object per request per plugin instance, built in `getRequestScopedLogger` (`src/index.ts:573-616`). The `log` in handlers, the logger `useLogger()` returns, and the logger `runJob` passes to `fn` all come from it:
 
 ```ts
 // src/index.ts:580-609
-    const log: RequestScopedLogger = {
-      debug: (message, context) =>
-        emitCustomLog('DEBUG', request, message, context),
-      error: (error, context) => {
-        // ... (normalises a non-string, then emitCustomLog('ERROR', ...))
-      },
-      info: (message, context) =>
-        emitCustomLog('INFO', request, message, context),
-      mergeContext: partial => contextStore.mergeContext(request, partial),
-      warn: (message, context) =>
-        emitCustomLog('WARNING', request, message, context)
-    }
+const log: RequestScopedLogger = {
+  debug: (message, context) =>
+    emitCustomLog('DEBUG', request, message, context),
+  error: (error, context) => {
+    // ... (normalises a non-string, then emitCustomLog('ERROR', ...))
+  },
+  info: (message, context) => emitCustomLog('INFO', request, message, context),
+  mergeContext: partial => contextStore.mergeContext(request, partial),
+  warn: (message, context) =>
+    emitCustomLog('WARNING', request, message, context)
+}
 ```
 
 **Several plugin instances share one request.** An app built from sibling modules can mount one plugin per module. The instance that writes a request's line is not always the instance whose `log` the handler holds. Module-level maps shared by every instance already exist for this reason, next to each other near the top of `src/index.ts`:
@@ -166,8 +165,8 @@ No other file in the repo builds a `RequestScopedLogger` literal (checked with `
 
 **When the line is written, per path (this decides where `discard()` works).** Observed with a prototype of this plan at `8d8c7fa` (Bun 1.4.5, Elysia 1.4.32):
 
-- *Wrap path* (the default: `aot` on, plugin mounted on the app or a module of it, first instance): the line is written after the response, or when a streamed body ends. `discard()` worked from a plain handler, an async handler after an `await`, a generator handler before and after its first `yield`, a route-local `afterHandle`, and `useLogger().discard()`.
-- *Hook path* (`new Elysia({ aot: false })`, the plugin mounted inside `group()` or `guard()`, or the plugin of a second sibling module): the plugin's `onAfterHandle` writes the line as soon as the handler returns. `discard()` worked from a plain or async handler. From inside a generator handler's body, or from a route-local `afterHandle` (any hook that runs after the plugin's `onAfterHandle`), it had **no effect**: the `INFO 200` line was already written. Making it work there would mean moving when the hook path writes its line, which this plan does not do. The plan documents this limit and does not pin it with a test.
+- _Wrap path_ (the default: `aot` on, plugin mounted on the app or a module of it, first instance): the line is written after the response, or when a streamed body ends. `discard()` worked from a plain handler, an async handler after an `await`, a generator handler before and after its first `yield`, a route-local `afterHandle`, and `useLogger().discard()`.
+- _Hook path_ (`new Elysia({ aot: false })`, the plugin mounted inside `group()` or `guard()`, or the plugin of a second sibling module): the plugin's `onAfterHandle` writes the line as soon as the handler returns. `discard()` worked from a plain or async handler. From inside a generator handler's body, or from a route-local `afterHandle` (any hook that runs after the plugin's `onAfterHandle`), it had **no effect**: the `INFO 200` line was already written. Making it work there would mean moving when the hook path writes its line, which this plan does not do. The plan documents this limit and does not pin it with a test.
 - On every path, after `discard()`: a thrown error gave `ERROR 500`; `set.status = 500` gave `ERROR 500`; `return status(503, ...)` gave `ERROR 503`; `return status(302, ...)` gave no line (below 400). A line written with `log.info` before `discard()` was kept.
 - Jobs: `discard()` in a job that returns wrote no line; a job that logged `log.info('did work')` and discarded kept that line and lost only the success line; a job that discarded and then threw kept its `ERROR` line.
 - Tail sampling (`sampling: { head: { INFO: 0 }, tail: { durationMs: 0 } }`): a `log.info` line buffered by head sampling was replayed by the tail rule, and the final line was still dropped.
@@ -235,7 +234,10 @@ Run from the repository root unless a `cd` is shown. A fresh worktree has no `no
 Create `__tests__/plugin/discard.test.ts`. Build apps with `createMemoryTransport()` from `../../src/testing` and this config (as the other plugin tests do):
 
 ```ts
-const config = (memory: MemoryTransport, extra: Partial<NonNullable<Options['config']>> = {}) => ({
+const config = (
+  memory: MemoryTransport,
+  extra: Partial<NonNullable<Options['config']>> = {}
+) => ({
   config: {
     disableFileLogging: true,
     disableInternalLogger: true,
@@ -380,6 +382,7 @@ Write in this repo's own terms; do not describe or name another library.
   ```
 
   and two or three sentences: `log.discard()` hides the final line of the request it is called in, with the same rule as `accessLine` (an error line, and an access line whose status is `400` or above, are kept; lines the handler wrote are kept; tail sampling still replays a buffered line). Then the limit: with `aot: false`, with the plugin inside `group()` or `guard()`, or in a second module that mounts its own plugin, the line is written when the handler returns, so `discard()` from inside a generator handler's body or from a hook that runs after the plugin's own has no effect.
+
 - `apps/docs/content/features/request-context.mdx`, section "### 1. Handler Context (`log`)" (line 77): one sentence listing `log.discard()` with a link to `/docs/features/filtering#dropping-one-requests-line`.
 - `apps/docs/content/features/background-jobs.mdx`, section "## Failures only" (line 41): one sentence: calling `log.discard()` inside `fn` drops the success line of that run only, decided while the job runs; a run that throws still writes its error line.
 - `apps/docs/content/api-reference.mdx:239-245`: add `discard: () => void` to the `RequestScopedLogger` block, and one sentence under it.

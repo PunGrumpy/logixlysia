@@ -81,6 +81,7 @@ Paths that start with `src/` or `__tests__/` are relative to `packages/logixlysi
   ```
 
   `FlatValue` is `boolean | number | string` (`src/adapters/shared.ts:1176`). `flattenMeta` (`shared.ts:1248`) joins nested keys with `.`; `tryParseUrl` (`shared.ts:204`) returns a `URL` or `undefined`; `transportError(adapter, detail)` (`shared.ts:176`) builds `[logixlysia] <adapter> transport: <detail>`, the message every adapter uses for a bad option.
+
 - `src/otlp.ts:29-57` `OtlpTransportOptions extends BatchTransportOptions` (`endpoint`, `headers`, `resourceAttributes`, `serviceName`); `src/hyperdx.ts:7-33` `HyperDXTransportOptions` (`apiKey`, `endpoint`, `resourceAttributes`, `serviceName`). Neither has a boolean option yet, and no adapter checks a boolean option today; the shared numeric checks are in `createAdapterTransport` (`shared.ts:1046-1089`), for example `` `${name} must be a positive integer, got ${value}` ``.
 - What is on the wire today. A probe at `8d8c7fa` ran the real plugin (`logixlysia({ config: { transports: [createOtlpTransport({ endpoint })], useTransportsOnly: true } })`) with `fetch` stubbed, and printed each record's attribute keys and values:
 
@@ -233,11 +234,15 @@ In `src/adapters/otlp-core.ts`:
    - finish reason: `flat['context.ai.finishReason']` a string → `gen_ai.response.finish_reasons` = `{ arrayValue: { values: [{ stringValue }] } }`.
    - Use `Object.hasOwn(flat, target)` for "already present".
    - The exact order of the appended attributes is not part of the contract; keep the table's order so the output is stable.
+
 4. In `createOtlpCore`: check the option once, at creation, before anything else:
 
    ```ts
    const { semanticConventions } = input
-   if (semanticConventions !== undefined && typeof semanticConventions !== 'boolean') {
+   if (
+     semanticConventions !== undefined &&
+     typeof semanticConventions !== 'boolean'
+   ) {
      throw transportError(
        input.name,
        `semanticConventions must be true or false, got ${semanticConventions === null ? 'null' : typeof semanticConventions}`
@@ -266,10 +271,12 @@ In `src/adapters/otlp-core.ts`:
   ```
 
   and pass `semanticConventions: options.semanticConventions` to `createOtlpCore`.
+
 - `src/hyperdx.ts`: the same field and JSDoc on `HyperDXTransportOptions`, passed the same way.
 - Do not pass it from `src/posthog.ts`.
 
 **Verify**:
+
 - `cd packages/logixlysia && bun test __tests__/adapters` → all pass, including `posthog.test.ts` unchanged.
 - `bun run typecheck` → exit 0.
 - `git diff --quiet origin/main -- packages/logixlysia/src/posthog.ts packages/logixlysia/__tests__/adapters/posthog.test.ts; echo $?` → `0`.
@@ -293,7 +300,7 @@ Run `bun run format`, then commit the source, the two test files and the changes
 
 ### Step 5: Docs
 
-1. `apps/docs/content/adapters/otlp.mdx`: add a row to the options table (after line 69): `` | `semanticConventions` | `boolean` | `false` | Also send OpenTelemetry semantic-convention attributes; see [Semantic conventions](#semantic-conventions) | ``. Add a section `## Semantic conventions` after "## Payload" (before "## Vendor Examples") with a short compiled example (`createOtlpTransport({ semanticConventions: true })`), the mapping table from "Current state" (target, source, stability), and these sentences: the attributes are added next to the usual ones and nothing is renamed; a key the record already has is never overwritten; `url.*` come from the record's `request.url`, so `url.query` appears only with [`logQueryParams`](/docs/configuration) and is the redacted query when `autoRedact` is on; `http.response.status_code` and the token counts are sent as integers; the `gen_ai.*` names are in development in the OpenTelemetry GenAI conventions and may be renamed upstream; `context.ai` holds the request's totals and the last call's model, provider and finish reason, while the conventions describe one model call; `gen_ai.provider.name` is the AI SDK's provider string, such as `openai.chat`, which may differ from the conventions' well-known values.
+1. `apps/docs/content/adapters/otlp.mdx`: add a row to the options table (after line 69): ``| `semanticConventions` | `boolean` | `false` | Also send OpenTelemetry semantic-convention attributes; see [Semantic conventions](#semantic-conventions) |``. Add a section `## Semantic conventions` after "## Payload" (before "## Vendor Examples") with a short compiled example (`createOtlpTransport({ semanticConventions: true })`), the mapping table from "Current state" (target, source, stability), and these sentences: the attributes are added next to the usual ones and nothing is renamed; a key the record already has is never overwritten; `url.*` come from the record's `request.url`, so `url.query` appears only with [`logQueryParams`](/docs/configuration) and is the redacted query when `autoRedact` is on; `http.response.status_code` and the token counts are sent as integers; the `gen_ai.*` names are in development in the OpenTelemetry GenAI conventions and may be renamed upstream; `context.ai` holds the request's totals and the last call's model, provider and finish reason, while the conventions describe one model call; `gen_ai.provider.name` is the AI SDK's provider string, such as `openai.chat`, which may differ from the conventions' well-known values.
 2. `apps/docs/content/adapters/hyperdx.mdx`: the same options row (after line 61) and, at the end of "## Payload" (line 77), one paragraph: `semanticConventions: true` adds the same attributes as the OTLP adapter, linking to `/docs/adapters/otlp#semantic-conventions`.
 3. `skills/logixlysia/SKILL.md` section 7, after the destinations list (line 205): one or two sentences that `createOtlpTransport` and `createHyperDXTransport` take `semanticConventions: true` to add OpenTelemetry convention names (`http.request.method`, `http.response.status_code`, `exception.*`, `gen_ai.*`) next to the usual attributes, nothing renamed, the `gen_ai.*` names still in development upstream.
 4. Migration page `apps/docs/content/migration-from-*.mdx`, the OTLP row of the drains table (line 131): extend the right cell with: the drain's `semanticConventions` option maps to the option of the same name; Logixlysia adds the convention names next to its own attributes and does not add a `deployment.environment.name` resource attribute (pass it in `resourceAttributes`). Keep the row on one line.

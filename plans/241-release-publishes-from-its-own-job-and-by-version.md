@@ -18,10 +18,12 @@
 npm publishing uses trusted publishing (OIDC). Any step of a job that has `id-token: write` can mint a token that publishes `logixlysia`. Today one job does everything with that permission: it installs every workspace's dependencies (about 1,465 packages, among them the docs site, the video package and the benchmarks), runs lint, typecheck and the full suite, builds, and publishes. Code from any of those packages runs while the publish identity is available.
 
 Second, the job decides to publish by reading the head commit message. A publish runs only when the message starts with `Version Packages`. That has lost releases twice over:
+
 - 6.13.0 is in the changelog and was never published, because its release pull request was merged as a merge commit.
 - The workflow's concurrency group cancels a pending run when a newer push arrives. 14 of the last 100 release runs were cancelled before any job started (for example run `47663908504`). If the cancelled run was the `Version Packages` merge, the release is skipped without a failure.
 
 After this plan:
+
 - A read-only `verify` job runs the checks.
 - A `publish` job installs only the release tooling and the package's build dependencies, and alone holds the write scopes.
 - The publish decision comes from state: the version in `packages/logixlysia/package.json` is published when npm does not have it and its git tag does not exist.
@@ -227,10 +229,11 @@ Run from the repository root.
 Rewrite the `release` job as two jobs. In this commit the publish rule stays the commit-message gate, so the change is reviewable on its own.
 
 `verify`:
+
 - `name: 🔍 Verify`. Move the `if:` (ci skip) line from today's job here.
 - `runs-on: ubuntu-latest`, `permissions:` with `contents: read` only.
 - Steps:
-  1. Checkout with `persist-credentials: false` and `fetch-depth: 0`. Keep the comment `# The changeset check in \`bun run lint\` diffs against main.` as in `validate.yml:42`. This replaces the `git fetch --unshallow --tags` step.
+  1. Checkout with `persist-credentials: false` and `fetch-depth: 0`. Keep the comment `# The changeset check in \`bun run lint\` diffs against main.`as in`validate.yml:42`. This replaces the `git fetch --unshallow --tags` step.
   2. Setup Node `'24'` with `package-manager-cache: false`, no `registry-url`. The suite runs `node` for one test, so Node stays.
   3. Setup Bun.
   4. The existing `🌵 Cache Bun` step unchanged.
@@ -238,6 +241,7 @@ Rewrite the `release` job as two jobs. In this commit the publish rule stays the
   6. The existing lint, typecheck and test step unchanged.
 
 `publish`:
+
 - `name: 🏎️ Release`, `needs: verify`, `runs-on: ubuntu-latest`.
 - `permissions:` exactly as today's job: `contents: write`, `id-token: write`, `issues: write`, `pull-requests: write`.
 - `outputs: published: ${{ steps.changesets.outputs.published }}`.
@@ -254,6 +258,7 @@ No `🌵 Cache Bun` step in `publish`.
 `deploy-docs`: change `needs: release` to `needs: publish`, and the `if:` to `needs.publish.outputs.published == 'true'`. Nothing else.
 
 **Verify**:
+
 - `python3 -c "import yaml; d = yaml.safe_load(open('.github/workflows/release.yml')); print(sorted(d['jobs']))"` → `['deploy-docs', 'publish', 'verify']`.
 - Permissions:
 
@@ -262,6 +267,7 @@ No `🌵 Cache Bun` step in `publish`.
   ```
 
   → `{} {'verify': {'contents': 'read'}, 'publish': {'contents': 'write', 'id-token': 'write', 'issues': 'write', 'pull-requests': 'write'}, 'deploy-docs': {'contents': 'read'}}`.
+
 - `grep -c "id-token" .github/workflows/release.yml` → `1`.
 - `grep -c "actions/cache@" .github/workflows/release.yml` → `1` (only in `verify`).
 - If `command -v actionlint` prints a path: `actionlint .github/workflows/release.yml` → no output, exit 0.
@@ -309,13 +315,16 @@ const isOnNpm = async (version: string): Promise<boolean> => {
   if (response.status === 404) {
     return false
   }
-  throw new Error(`npm registry answered ${response.status} for ${PACKAGE_NAME}@${version}`)
+  throw new Error(
+    `npm registry answered ${response.status} for ${PACKAGE_NAME}@${version}`
+  )
 }
 ```
 
 Put a short comment on the tag check saying why it exists. npm keeps a just-published version staged and answers 404 for a few minutes, so the registry alone would publish twice and fail with E409; the tag is pushed in the same step as the publish.
 
 **Verify** (real registry, real origin, nothing is published):
+
 - `bun scripts/should-publish.ts; echo "exit=$?"` → `logixlysia@6.16.0: on npm true, tag on origin true, publish false` and `exit=0`. A newer version means plan 240 or a release merged; the line must still say `publish false` for a version that is on npm.
 - `RELEASE_CHECK_VERSION=99.0.0 bun scripts/should-publish.ts` → `logixlysia@99.0.0: on npm false, tag on origin false, publish true`.
 - `OUT="$(mktemp)"; GITHUB_OUTPUT="$OUT" RELEASE_CHECK_VERSION=99.0.0 bun scripts/should-publish.ts > /dev/null; cat "$OUT"` → two lines, `publish=true` and `version=99.0.0`.
@@ -330,35 +339,35 @@ In the `publish` job:
 3. Delete both changesets action steps and the comment above them. In their place add, in this order:
 
 ```yaml
-      - name: 🎟️ Publish to npm
-        id: npm
-        if: steps.decide.outputs.publish == 'true'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VERSION: ${{ steps.decide.outputs.version }}
-        run: |
-          set -euo pipefail
-          bun run changeset publish
-          tag="logixlysia@${VERSION}"
-          if ! git rev-parse -q --verify "refs/tags/${tag}" > /dev/null; then
-            echo "::warning::changeset publish created no tag ${tag}; nothing was published"
-            exit 0
-          fi
-          git push origin "refs/tags/${tag}"
-          awk -v v="$VERSION" '$0 == "## " v {found=1; next} /^## / && found {exit} found' \
-            packages/logixlysia/CHANGELOG.md > "$RUNNER_TEMP/release-notes.md"
-          prerelease=()
-          if [[ "$VERSION" == *-* ]]; then
-            prerelease=(--prerelease)
-          fi
-          gh release create "$tag" --verify-tag --title "$tag" \
-            --notes-file "$RUNNER_TEMP/release-notes.md" "${prerelease[@]}"
-          echo "published=true" >> "$GITHUB_OUTPUT"
-      - name: 🎟️ Create or update the release PR
-        uses: changesets/action@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
-        with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          version-script: bun run changeset:version
+- name: 🎟️ Publish to npm
+  id: npm
+  if: steps.decide.outputs.publish == 'true'
+  env:
+    GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    VERSION: ${{ steps.decide.outputs.version }}
+  run: |
+    set -euo pipefail
+    bun run changeset publish
+    tag="logixlysia@${VERSION}"
+    if ! git rev-parse -q --verify "refs/tags/${tag}" > /dev/null; then
+      echo "::warning::changeset publish created no tag ${tag}; nothing was published"
+      exit 0
+    fi
+    git push origin "refs/tags/${tag}"
+    awk -v v="$VERSION" '$0 == "## " v {found=1; next} /^## / && found {exit} found' \
+      packages/logixlysia/CHANGELOG.md > "$RUNNER_TEMP/release-notes.md"
+    prerelease=()
+    if [[ "$VERSION" == *-* ]]; then
+      prerelease=(--prerelease)
+    fi
+    gh release create "$tag" --verify-tag --title "$tag" \
+      --notes-file "$RUNNER_TEMP/release-notes.md" "${prerelease[@]}"
+    echo "published=true" >> "$GITHUB_OUTPUT"
+- name: 🎟️ Create or update the release PR
+  uses: changesets/action@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
+  with:
+    github-token: ${{ secrets.GITHUB_TOKEN }}
+    version-script: bun run changeset:version
 ```
 
 4. Change the job's `outputs` to `published: ${{ steps.npm.outputs.published }}`.
@@ -366,6 +375,7 @@ In the `publish` job:
 The release-PR step now runs on every push. After a publish with no pending changesets it logs that there is nothing to do. With pending changesets it opens or refreshes the `Version Packages` pull request, as today.
 
 **Verify**:
+
 - `grep -c "head_commit.message, 'Version Packages'" .github/workflows/release.yml` → `0`.
 - `grep -c "startsWith(github.event.head_commit.message" .github/workflows/release.yml` → `0`. The ci-skip line uses `contains`, not `startsWith`.
 - `grep -n "steps.decide.outputs.publish == 'true'" .github/workflows/release.yml` → two lines (Build, Publish).
@@ -450,6 +460,7 @@ If the first publish fails at the OIDC exchange, compare the job's permissions w
   3. Add `environment: npm-publish` to the `publish` job in the same change.
 
   Until all three match, publishing fails. That is the reason this plan leaves them out. Today npm accepts a token from `release.yml` on any branch, so anyone who can push a branch with an edited `release.yml` can publish.
+
 - Set the repository's default workflow permissions to read (Settings → Actions → General). The API reports `"default_workflow_permissions":"write"`. Every workflow here declares its own permissions, so this only guards future workflows.
 - Consider npm's "Require two-factor authentication and disallow tokens" for the package, now that publishing needs no token.
 

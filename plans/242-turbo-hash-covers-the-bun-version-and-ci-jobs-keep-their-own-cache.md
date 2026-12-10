@@ -48,17 +48,17 @@ After this plan the Bun version and `bunfig.toml` are part of every task hash. E
 
   ```yaml
   # .github/workflows/validate.yml:48-58
-        - name: 🌵 Cache Bun
-          id: bun-cache
-          uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-          with:
-            path: |
-              ~/.bun/install/cache
-              .turbo
-            key: ${{ runner.os }}-bun-${{ hashFiles('**/bun.lock') }}-${{ github.sha }}
-            restore-keys: |
-              ${{ runner.os }}-bun-${{ hashFiles('**/bun.lock') }}-
-              ${{ runner.os }}-bun-
+  - name: 🌵 Cache Bun
+    id: bun-cache
+    uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+    with:
+      path: |
+        ~/.bun/install/cache
+        .turbo
+      key: ${{ runner.os }}-bun-${{ hashFiles('**/bun.lock') }}-${{ github.sha }}
+      restore-keys: |
+        ${{ runner.os }}-bun-${{ hashFiles('**/bun.lock') }}-
+        ${{ runner.os }}-bun-
   ```
 
   The other four copies are identical except that they have no `id:`. Nothing reads `steps.bun-cache`: `grep -rn "steps.bun-cache" .github` prints nothing. `release.yml:39-47` (out of scope) has `id: bun-cache` too, unused.
@@ -170,23 +170,23 @@ Both `build=` and `test=` differ between C and D, and between C and E. `git stat
 Replace each of the five `🌵 Cache Bun` steps with these two steps. Keep `id: bun-cache` on the first one in `validate.yml`'s `code-quality` job only, where it is today. Keep each file's indentation.
 
 ```yaml
-      - name: 🌵 Cache Bun
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.bun/install/cache
-          key: ${{ runner.os }}-bun-${{ hashFiles('**/bun.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-bun-
-      - name: 🌵 Cache Turbo
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .turbo
-          # One entry per job: jobs run different tasks, and a shared key is
-          # saved by whichever job finishes first.
-          key: ${{ runner.os }}-turbo-${{ github.job }}-${{ strategy.job-index }}-${{ github.sha }}
-          restore-keys: |
-            ${{ runner.os }}-turbo-${{ github.job }}-${{ strategy.job-index }}-
+- name: 🌵 Cache Bun
+  uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+  with:
+    path: |
+      ~/.bun/install/cache
+    key: ${{ runner.os }}-bun-${{ hashFiles('**/bun.lock') }}
+    restore-keys: |
+      ${{ runner.os }}-bun-
+- name: 🌵 Cache Turbo
+  uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+  with:
+    path: .turbo
+    # One entry per job: jobs run different tasks, and a shared key is
+    # saved by whichever job finishes first.
+    key: ${{ runner.os }}-turbo-${{ github.job }}-${{ strategy.job-index }}-${{ github.sha }}
+    restore-keys: |
+      ${{ runner.os }}-turbo-${{ github.job }}-${{ strategy.job-index }}-
 ```
 
 Put the comment only on the first `🌵 Cache Turbo` step of each file. `strategy.job-index` is 0 for a job without a matrix and tells the matrix entries apart (`Lint & Format`, `Typecheck` and `Test`; `next` and `rc`). The job ids (`code-quality`, `elysia-2`, `demo-smoke`, `record`, `publish`) do not repeat across these three files.
@@ -194,6 +194,7 @@ Put the comment only on the first `🌵 Cache Turbo` step of each file. `strateg
 Commit: `ci: give each job its own turbo cache and share one package cache`.
 
 **Verify**:
+
 - `for f in validate terminal-recording preview-release; do python3 -c "import yaml; yaml.safe_load(open('.github/workflows/$f.yml'))" && echo "$f ok"; done` → three `ok` lines.
 - `grep -c 'turbo-${{ github.job }}-${{ strategy.job-index }}-${{ github.sha }}' .github/workflows/validate.yml .github/workflows/terminal-recording.yml .github/workflows/preview-release.yml` → `3`, `1`, `1`.
 - `grep -rn "bun.lock') }}-\${{ github.sha }}" .github/workflows` → no output.

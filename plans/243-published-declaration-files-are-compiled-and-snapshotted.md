@@ -157,6 +157,7 @@ Create `packages/logixlysia/__tests__/api/declarations.test.ts`:
 **Verify**: `cd packages/logixlysia && bun test __tests__/api/declarations.test.ts` → `3 pass`, `0 fail`. The run writes `__tests__/api/__snapshots__/declarations.test.ts.snap`.
 
 Check the snapshot content:
+
 - `grep -c '"LogixlysiaConfig",' __tests__/api/__snapshots__/declarations.test.ts.snap` → `2` (once per mode).
 - `grep -c '"RunJobOptions",' __tests__/api/__snapshots__/declarations.test.ts.snap` → `2`.
 - `grep -c '<unresolved>' __tests__/api/__snapshots__/declarations.test.ts.snap` → `0`.

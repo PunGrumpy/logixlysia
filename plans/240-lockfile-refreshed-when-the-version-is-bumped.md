@@ -45,20 +45,20 @@
 
   ```yaml
   # .github/workflows/release.yml:63-76
-        - name: 🎟️ Create or update the release PR
-          if: ${{ !startsWith(github.event.head_commit.message, 'Version Packages') }}
-          uses: changesets/action@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
-          with:
-            github-token: ${{ secrets.GITHUB_TOKEN }}
-            version-script: bun run changeset version
-        - name: 🎟️ Publish to NPM
-          id: changesets
-          if: ${{ startsWith(github.event.head_commit.message, 'Version Packages') }}
-          uses: changesets/action@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
-          with:
-            github-token: ${{ secrets.GITHUB_TOKEN }}
-            version-script: bun run changeset version
-            publish-script: bun run changeset publish
+  - name: 🎟️ Create or update the release PR
+    if: ${{ !startsWith(github.event.head_commit.message, 'Version Packages') }}
+    uses: changesets/action@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
+    with:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+      version-script: bun run changeset version
+  - name: 🎟️ Publish to NPM
+    id: changesets
+    if: ${{ startsWith(github.event.head_commit.message, 'Version Packages') }}
+    uses: changesets/action@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
+    with:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+      version-script: bun run changeset version
+      publish-script: bun run changeset publish
   ```
 
   The action splits `version-script` on whitespace and runs it without a shell, so `&&` cannot go there. Put the chain in a root `package.json` script and call that. After running the script, the action commits every changed file (`git add .`) to the release branch, so a `bun.lock` the script changes lands in the release pull request.
@@ -146,6 +146,7 @@ Keep the file's bytes identical apart from the replaced versions; do not parse a
 Run `bun scripts/sync-lockfile-versions.ts`.
 
 **Verify**:
+
 - `git diff --stat bun.lock` → `1 file changed, 1 insertion(+), 1 deletion(-)`.
 - `sed -n 62p bun.lock` → `      "version": "6.16.0",`.
 - `bun scripts/sync-lockfile-versions.ts --check; echo "exit=$?"` → `bun.lock: workspace versions match package.json` and `exit=0`.
@@ -167,6 +168,7 @@ In `.github/workflows/release.yml`, change both `version-script: bun run changes
 Commit: `ci(release): refresh bun.lock in the version pull request`.
 
 **Verify**:
+
 - `grep -n "version-script" .github/workflows/release.yml` → two lines, both `version-script: bun run changeset:version`.
 - `python3 -c "import yaml; yaml.safe_load(open('.github/workflows/release.yml'))" && echo ok` → `ok`.
 - `git diff HEAD~1 --stat` → only `.github/workflows/release.yml`, 2 insertions, 2 deletions.

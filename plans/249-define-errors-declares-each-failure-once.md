@@ -36,6 +36,7 @@ Paths that start with `src/` or `__tests__/` are relative to `packages/logixlysi
     ```
 
     (each field has a JSDoc comment in the file; the excerpt drops them.)
+
   - lines 95-160, the class. The constructor at line 109:
 
     ```ts
@@ -68,7 +69,7 @@ Paths that start with `src/` or `__tests__/` are relative to `packages/logixlysi
 - Type tests: `__tests__/types/typed-fields.test.ts:53-73` is the pattern: a test body whose compile-time checks are `// @ts-expect-error — <why>` lines, checked by `bun run typecheck` (tsc compiles `__tests__`), with one runtime `expect`. An unused `@ts-expect-error` is itself a compile error, so each one is a real assertion.
 - `__tests__/errors/http-error.test.ts` is the pattern for an error test through a real `Elysia` app and a capturing transport.
 - Validation message style (`src/config/resolve-options.ts:65-78`): `throw new Error('logixlysia: invalid <area> config — <detail>')`, with `describeType = value => value === null ? 'null' : typeof value`. `src/errors.ts` must not import anything, so the new code has its own small helpers.
-- Docs: there is no page for errors alone. `HttpError` is documented in `apps/docs/content/api-reference.mdx` "### `HttpError`" (lines 348-417) and "#### `isHttpErrorPayload`" (419-441), and in `apps/docs/content/usage.mdx` "## Error Handling" (lines 231-241). `skills/logixlysia/SKILL.md` "## 10. Structured errors" is lines 334-352. On `apps/docs/content/comparison.mdx`, row 23 is `| Structured errors (`why` / `fix`) | `HttpError` | … |` and line 36, under "When to consider" the reference library, lists its "error catalog" as something this library lacks. The migration page `apps/docs/content/migration-from-*.mdx` (exactly one file matches) has "## Structured errors" at lines 198-214.
+- Docs: there is no page for errors alone. `HttpError` is documented in `apps/docs/content/api-reference.mdx` "### `HttpError`" (lines 348-417) and "#### `isHttpErrorPayload`" (419-441), and in `apps/docs/content/usage.mdx` "## Error Handling" (lines 231-241). `skills/logixlysia/SKILL.md` "## 10. Structured errors" is lines 334-352. On `apps/docs/content/comparison.mdx`, row 23 is `| Structured errors (`why`/`fix`) | `HttpError` | … |` and line 36, under "When to consider" the reference library, lists its "error catalog" as something this library lacks. The migration page `apps/docs/content/migration-from-*.mdx` (exactly one file matches) has "## Structured errors" at lines 198-214.
 
 The design, decided by the maintainer:
 
@@ -170,8 +171,7 @@ const PaymentErrors = defineErrors(
 4. `the code is the prefix and the key, and works without a prefix`: `PaymentErrors.CARD_DECLINED.code === 'PAYMENT_CARD_DECLINED'`, `.status === 402`; `defineErrors({ NOT_FOUND: { message: 'Not found', status: 404 } }).NOT_FOUND.code === 'NOT_FOUND'`.
 5. `is narrows to errors of that entry only`: `CARD_DECLINED.is(CARD_DECLINED())` true; `CARD_DECLINED.is(INSUFFICIENT_FUNDS(p))` false; `is(new HttpError(402, 'x', { code: 'PAYMENT_CARD_DECLINED' }))` true (same code, same class); `is(new Error('x'))`, `is({ code: 'PAYMENT_CARD_DECLINED' })`, `is(undefined)` false.
 6. `a thrown factory error answers JSON and is logged with its code`: an `Elysia` app with `logixlysia({ config: { disableFileLogging: true, disableInternalLogger: true, transports: [{ log: transport }] } })` and a route that throws `PaymentErrors.CARD_DECLINED({ internal: { secret: 'do-not-send' } })`. The response status is 402, its JSON body equals `{ code: 'PAYMENT_CARD_DECLINED', fix, link, message: 'Card declined', status: 402, why }` and its text does not contain `do-not-send`; the transport's meta has `error.code` `'PAYMENT_CARD_DECLINED'` (read the meta shape from `__tests__/errors/http-error.test.ts`).
-7. `listErrors returns plain data in definition order`: `listErrors(PaymentErrors)` equals exactly
-   `[{ code: 'PAYMENT_CARD_DECLINED', fix, link, message: 'Card declined', status: 402, why }, { code: 'PAYMENT_INSUFFICIENT_FUNDS', status: 402 }]` (use `toEqual`; the second entry has no `message`, `why`, `fix` or `link` key: also assert `expect(list[1]).not.toHaveProperty('message')`), and `JSON.parse(JSON.stringify(list))` equals `list`.
+7. `listErrors returns plain data in definition order`: `listErrors(PaymentErrors)` equals exactly `[{ code: 'PAYMENT_CARD_DECLINED', fix, link, message: 'Card declined', status: 402, why }, { code: 'PAYMENT_INSUFFICIENT_FUNDS', status: 402 }]` (use `toEqual`; the second entry has no `message`, `why`, `fix` or `link` key: also assert `expect(list[1]).not.toHaveProperty('message')`), and `JSON.parse(JSON.stringify(list))` equals `list`.
 8. `listErrors returns copies`: mutating an entry of the returned array does not change a second call's result.
 9. `listErrors rejects a value that is not a defineErrors catalog`: `listErrors({ X: (() => new HttpError(400, 'x')) } as never)` throws `logixlysia: listErrors takes a catalog from defineErrors(); 'X' is not one of its factories`.
 10. `rejects a bad definition at definition time`, a `test.each`, each `expect(() => defineErrors(<input> as never)).toThrow(<message>)`:
@@ -321,6 +321,7 @@ export {
 (`bun run format` decides the final ordering and wrapping; accept it.)
 
 **Verify**:
+
 - `cd packages/logixlysia && bun test __tests__/errors` → all pass.
 - `bun run typecheck` → exit 0 (the `@ts-expect-error` lines in the type test are all used).
 - `git diff origin/main -- packages/logixlysia/src/errors.ts | grep '^-' | grep -v '^---'` → no output (nothing above the class was changed or removed).
@@ -355,7 +356,7 @@ Temporarily change `ErrorFactoryArgs` so that the function branch is `[params?: 
 
 Every `ts` block you add is compiled by `apps/docs/scripts/typecheck-snippets.ts`; import what it uses (`defineErrors` is not in the snippet prelude). `charge` and `log` are declared globals there.
 
-1. `apps/docs/content/api-reference.mdx`: after the `isHttpErrorPayload` subsection (ends at line 441), add `#### \`defineErrors\`` and `#### \`listErrors\``. Show the signature (a `check=skip` block is fine for a signature), the catalog from Step 1 as a compiled example, a `try`/`catch` that uses `PaymentErrors.CARD_DECLINED.is(error)`, and the output of `listErrors(PaymentErrors)` as a `json` block. State: the factory builds an `HttpError` whose `code` is `prefix + key`; `params` are required exactly when `message` is a function; the call site may add only `cause` and `internal`; every factory error has a `code`, so it answers JSON; `status` must be 400-599 and `is` cannot be a key, both checked when `defineErrors` runs; `listErrors` leaves out `message` for a function message and never includes `internal`; both are in `logixlysia/errors` too.
+1. `apps/docs/content/api-reference.mdx`: after the `isHttpErrorPayload` subsection (ends at line 441), add `#### \`defineErrors\``and`#### \`listErrors\``. Show the signature (a `check=skip`block is fine for a signature), the catalog from Step 1 as a compiled example, a`try`/`catch`that uses`PaymentErrors.CARD_DECLINED.is(error)`, and the output of `listErrors(PaymentErrors)`as a`json`block. State: the factory builds an`HttpError`whose`code`is`prefix + key`; `params`are required exactly when`message`is a function; the call site may add only`cause`and`internal`; every factory error has a `code`, so it answers JSON; `status`must be 400-599 and`is`cannot be a key, both checked when`defineErrors`runs;`listErrors`leaves out`message`for a function message and never includes`internal`; both are in `logixlysia/errors` too.
 2. `apps/docs/content/usage.mdx` "## Error Handling" (after line 241): one paragraph and a short compiled example: declare the catalog once with `defineErrors` and throw `PaymentErrors.CARD_DECLINED()` from any route; link to `/docs/api-reference#defineerrors`.
 3. `skills/logixlysia/SKILL.md` section 10 (before the `logixlysia/errors` sentence at line 352): a short paragraph and example of `defineErrors` with one string and one function message, `.is()`, and one sentence on `listErrors`. Extend the line-352 sentence to say `logixlysia/errors` also exports `defineErrors` and `listErrors`.
 4. `apps/docs/content/comparison.mdx`: in row 23 change the Logixlysia cell to `` `HttpError`, `defineErrors` catalogs ``; at line 36 remove "error catalog, " from the list of what the reference library has and this one lacks, keeping the rest of the sentence grammatical. Edit nothing else on the page.

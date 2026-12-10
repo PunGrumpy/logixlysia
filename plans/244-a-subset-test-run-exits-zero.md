@@ -55,12 +55,12 @@ After this plan, plain `bun test` exits 0 when no test fails. The package's `tes
   - `.github/workflows/validate.yml:127-132`, the Elysia 2 jobs, call Bun directly:
 
     ```yaml
-          - name: 🔍 Run Test
-            if: steps.elysia.outputs.skip != 'true'
-            working-directory: packages/logixlysia
-            env:
-              CI: true
-            run: bun test
+    - name: 🔍 Run Test
+      if: steps.elysia.outputs.skip != 'true'
+      working-directory: packages/logixlysia
+      env:
+        CI: true
+      run: bun test
     ```
 
     After this plan, plain `bun test` no longer measures coverage. Change that line to `bun run test` so those jobs keep the gate they have today.
@@ -134,6 +134,7 @@ bun test __tests__/errors/ > /dev/null 2>&1; echo "exit=$?"
 4. In `.github/CONTRIBUTING.md:109`, replace the line with `- \`bun test\` - Run tests for that package only, or one file or folder of them (build first). \`bun run test\` runs them with the coverage gate CI applies`.
 
 **Verify**:
+
 - `grep -c "coverage = true" packages/logixlysia/bunfig.toml` → `0`.
 - `grep -n '"test": "bun test --coverage"' packages/logixlysia/package.json` → one line.
 - `sed -n 132p .github/workflows/validate.yml` → `        run: bun run test`.

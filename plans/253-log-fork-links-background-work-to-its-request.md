@@ -43,25 +43,25 @@ Paths that start with `src/` or `__tests__/` are relative to `packages/logixlysi
 
 ```ts
 // src/index.ts:933-951
-    const request = syntheticRequest('JOB', name)
-    const record = openRecord(request)
-    try {
-      openRequestScope(request, record, {})
-    } catch (failure) {
-      reportFormatError(failure, onSinkError)
-    }
-    const log = getRequestScopedLogger(request)
-    let value: T
-    try {
-      value = await loggerStorage.run(log, () =>
-        fn(log as RequestScopedLogger<TFields>)
-      )
-    } catch (error) {
-      finishJob(request, record, SERVER_ERROR_STATUS, error)
-      throw error
-    }
-    finishJob(request, record, DEFAULT_STATUS, undefined, successLine)
-    return value
+const request = syntheticRequest('JOB', name)
+const record = openRecord(request)
+try {
+  openRequestScope(request, record, {})
+} catch (failure) {
+  reportFormatError(failure, onSinkError)
+}
+const log = getRequestScopedLogger(request)
+let value: T
+try {
+  value = await loggerStorage.run(log, () =>
+    fn(log as RequestScopedLogger<TFields>)
+  )
+} catch (error) {
+  finishJob(request, record, SERVER_ERROR_STATUS, error)
+  throw error
+}
+finishJob(request, record, DEFAULT_STATUS, undefined, successLine)
+return value
 ```
 
 `runJob` validates its name first (`src/index.ts:922-926`) with this message style: `"logixlysia: runJob(name, fn) expects a non-empty job name first, e.g. plugin.runJob('nightly-sync', log => {})"`.
@@ -72,54 +72,54 @@ Paths that start with `src/` or `__tests__/` are relative to `packages/logixlysi
 
 ```ts
 // src/index.ts:896-915 (before plan 252)
-  const finishJob = (
-    request: Request,
-    record: RequestRecord,
-    status: number,
-    error?: unknown,
-    successLine = true
-  ): void => {
-    record.phase = 'closed'
-    try {
-      const store = closeRequest(request, {}, status, undefined, error)
-      if (status >= CLIENT_ERROR_STATUS) {
-        logger.handleHttpError(request, error, { ...store, status })
-      } else if (successLine) {
-        emitAccessLine(request, status, store)
-      }
-    } catch (failure) {
-      reportFormatError(failure, onSinkError)
+const finishJob = (
+  request: Request,
+  record: RequestRecord,
+  status: number,
+  error?: unknown,
+  successLine = true
+): void => {
+  record.phase = 'closed'
+  try {
+    const store = closeRequest(request, {}, status, undefined, error)
+    if (status >= CLIENT_ERROR_STATUS) {
+      logger.handleHttpError(request, error, { ...store, status })
+    } else if (successLine) {
+      emitAccessLine(request, status, store)
     }
-    handOffFlush()
+  } catch (failure) {
+    reportFormatError(failure, onSinkError)
   }
+  handOffFlush()
+}
 ```
 
 **Flushing for serverless.** `src/index.ts:486-508`:
 
 ```ts
-  const flushWithinDeadline = async (timeoutMs: number): Promise<void> => {
-    const deadline = startDeadline(timeoutMs)
-    try {
-      await flushAll(options, deadline.signal)
-    } finally {
-      deadline.dispose()
-    }
+const flushWithinDeadline = async (timeoutMs: number): Promise<void> => {
+  const deadline = startDeadline(timeoutMs)
+  try {
+    await flushAll(options, deadline.signal)
+  } finally {
+    deadline.dispose()
   }
-  const handOffFlush = (): void => {
-    const waitUntil = options.config?.waitUntil
-    if (!waitUntil) {
-      return
-    }
-    try {
-      waitUntil(
-        flushWithinDeadline(
-          options.config?.flushTimeoutMs ?? DEFAULT_FLUSH_TIMEOUT_MS
-        )
+}
+const handOffFlush = (): void => {
+  const waitUntil = options.config?.waitUntil
+  if (!waitUntil) {
+    return
+  }
+  try {
+    waitUntil(
+      flushWithinDeadline(
+        options.config?.flushTimeoutMs ?? DEFAULT_FLUSH_TIMEOUT_MS
       )
-    } catch (error) {
-      reportWaitUntilError(error, onSinkError)
-    }
+    )
+  } catch (error) {
+    reportWaitUntilError(error, onSinkError)
   }
+}
 ```
 
 `reportWaitUntilError` is defined at `src/index.ts:65`.
@@ -224,8 +224,12 @@ if (!REPO) {
   throw new Error('set REPO to the worktree root')
 }
 const { Elysia } = await import(`${REPO}/node_modules/elysia/dist/index.mjs`)
-const { default: logixlysia } = await import(`${REPO}/packages/logixlysia/src/index.ts`)
-const { createMemoryTransport } = await import(`${REPO}/packages/logixlysia/src/testing.ts`)
+const { default: logixlysia } = await import(
+  `${REPO}/packages/logixlysia/src/index.ts`
+)
+const { createMemoryTransport } = await import(
+  `${REPO}/packages/logixlysia/src/testing.ts`
+)
 
 const memory = createMemoryTransport()
 const events: string[] = []
@@ -260,7 +264,13 @@ const response = await app.handle(new Request('http://localhost/users/42?x=1'))
 events.push(`response ${response.status} at ${performance.now().toFixed(0)}`)
 await new Promise(resolve => setTimeout(resolve, 150))
 for (const record of memory.records) {
-  console.log(JSON.stringify({ level: record.level, message: record.message, meta: record.meta }))
+  console.log(
+    JSON.stringify({
+      level: record.level,
+      message: record.message,
+      meta: record.meta
+    })
+  )
 }
 console.log(events.join('\n'))
 ```
@@ -304,10 +314,8 @@ Create `__tests__/plugin/fork.test.ts`. Use `createMemoryTransport()` and a conf
     * writes one final `JOB` line when `fn` settles. Resolves then; never
     * rejects. `config.waitUntil` is called at once.
     */
-   fork: (
-     label: string,
-     fn: (log: RequestScopedLogger<TFields>) => unknown
-   ) => Promise<void>
+   fork: (label: string, fn: (log: RequestScopedLogger<TFields>) => unknown) =>
+     Promise<void>
    ```
 
 2. `src/context/storage.ts`:
@@ -337,7 +345,10 @@ Create `__tests__/plugin/fork.test.ts`. Use `createMemoryTransport()` and a conf
        try {
          await fn(noopRequestLogger)
        } catch (error) {
-         console.error('[logixlysia] log.fork() outside a request failed:', error)
+         console.error(
+           '[logixlysia] log.fork() outside a request failed:',
+           error
+         )
        }
      }
      ```
@@ -419,6 +430,7 @@ In `src/index.ts`:
    Import `assertForkArguments` from `./context/storage` alongside the existing imports from that module. Check the names `contextStore`, `parseRequestUrlOnce`, `SERVER_ERROR_STATUS`, `DEFAULT_STATUS`, `loggerStorage`, `RequestRecord` against the file: they exist at `8d8c7fa`. Keep `waitUntil` called synchronously inside `forkJob`; do not move it into `runForked`.
 
    Why `handOff` is `false`: the fork already handed `waitUntil` a promise that flushes after it; a second hand-off at the end would be the late call this plan removes.
+
 3. In `getRequestScopedLogger`, add to the `log` object (sorted between `error` and `info`): `fork: (label, fn) => forkJob(request, label, fn),`.
 
 **Verify**: `bun run typecheck` → exit 0. `bun run lint` → exit 0 apart from the changeset check (no changeset yet). `cd packages/logixlysia && bun test __tests__/plugin/fork.test.ts` → all pass.
@@ -426,6 +438,7 @@ In `src/index.ts`:
 ### Step 5: Nothing else moved, and the "after"
 
 **Verify**:
+
 - `cd packages/logixlysia && bun test __tests__/plugin __tests__/sampling __tests__/ai __tests__/testing __tests__/integration` → 0 fail.
 - `REPO=$(git rev-parse --show-toplevel) bun <scratch>/fork-proof.ts` → `handler log keys` now lists `fork`; both `JOB` records have `context.parentRequestId` equal to the `GET` record's `context.requestId`; the first `waitUntil called` line comes before `response 200`. Put the before and after outputs in your report.
 
@@ -456,6 +469,7 @@ Write in this repo's own terms; do not describe or name another library.
   ```
 
   Then: the fork is a job (`JOB /welcome-email`, one final line, status 200 or 500); its lines carry `parentRequestId` when request ids are on, and `parentRequest` (`method`, `path` without the query) otherwise; `useLogger()` inside `fn` returns the fork's logger; `fn` starts at once and runs up to its first `await` before `fork` returns, so put slow synchronous work behind an `await`; the handler does not wait for it and the request's line is written without it; the promise resolves when the fork's line is written and never rejects, so `void` it or `await` it; `config.waitUntil` is called as soon as the fork starts; path filters do not apply to it, as to any job; an empty label or a missing function throws a `TypeError` at the call.
+
 - `apps/docs/content/features/request-context.mdx`, section "### 1. Handler Context (`log`)": one sentence listing `log.fork()` with a link to `/docs/features/background-jobs#from-a-request`.
 - `apps/docs/content/configuration.mdx`, the `waitUntil` entry: one sentence: a `log.fork()` hands `waitUntil` a promise when it starts, which settles once the fork's line is flushed.
 - `apps/docs/content/api-reference.mdx`: add the `fork` member to the `RequestScopedLogger` block (near line 239) and one sentence under it.

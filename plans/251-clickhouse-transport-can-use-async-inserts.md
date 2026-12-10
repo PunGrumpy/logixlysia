@@ -41,6 +41,7 @@ Paths that start with `src/` or `__tests__/` are relative to `packages/logixlysi
   ```
 
   The default URL, computed at `8d8c7fa` with these exact calls, is `http://localhost:8123/?date_time_input_format=best_effort&query=INSERT+INTO+default.logs+FORMAT+JSONEachRow`, and with the two new parameters appended `…&async_insert=1&wait_for_async_insert=0`.
+
 - Option errors in adapters go through `transportError(adapter, detail)` (`src/adapters/shared.ts:176-180`), which builds `[logixlysia] <adapter> transport: <detail>`; the ClickHouse adapter already uses it for a bad identifier (`src/clickhouse.ts:53-61`). No adapter checks a boolean option yet.
 - How adapters treat an option that has no effect without another: silently. The Loki adapter sends no credentials for a `username` without a `password` and does not throw (`src/loki.ts:101-107`, pinned by `a username without a password sends no credentials` in `__tests__/adapters/loki.test.ts:338`); the Axiom adapter lets `edgeUrl` win over `edge` without a word (`src/axiom.ts:47-64`). So `waitForAsyncInsert` without `asyncInsert: true` is **silently ignored** here too: it is still type-checked as a boolean, and it adds nothing to the URL.
 - `__tests__/adapters/clickhouse.test.ts` (121 lines): `CLEAR_ENV`, `stubEnv`, `stubFetch`; `inserts JSONEachRow rows with flattened attributes` (line 25) reads `new URL(stub.calls[0]?.url).searchParams`.
@@ -154,7 +155,10 @@ In `src/clickhouse.ts`:
 2. Near the top of `createClickHouseTransport`, check both with one local helper:
 
    ```ts
-   const booleanOption = (name: string, value: unknown): boolean | undefined => {
+   const booleanOption = (
+     name: string,
+     value: unknown
+   ): boolean | undefined => {
      if (value === undefined || typeof value === 'boolean') {
        return value
      }
@@ -170,13 +174,17 @@ In `src/clickhouse.ts`:
    ```ts
    if (asyncInsert === true) {
      query.set('async_insert', '1')
-     query.set('wait_for_async_insert', waitForAsyncInsert === false ? '0' : '1')
+     query.set(
+       'wait_for_async_insert',
+       waitForAsyncInsert === false ? '0' : '1'
+     )
    }
    ```
 
    Keep the two existing parameters first and unchanged.
 
 **Verify**:
+
 - `cd packages/logixlysia && bun test __tests__/adapters/clickhouse.test.ts` → all pass.
 - `bun run typecheck` → exit 0.
 - `cd packages/logixlysia && bun run build && bun test __tests__/api` → all pass. Runtime export names do not change, so `surface.test.ts.snap` must not change. If another API snapshot of type export names from `dist/*.d.ts` exists (another plan may add one), run `bun test --update-snapshots __tests__/api` and confirm with `git diff -- packages/logixlysia/__tests__/api` that nothing changed; any changed name is a STOP condition.
@@ -200,7 +208,7 @@ Run `bun run format`, then commit `src/clickhouse.ts`, the test file and the cha
 ### Step 4: Docs
 
 1. `apps/docs/content/adapters/clickhouse.mdx`:
-   - Two rows in the options table (after line 79): `` | `asyncInsert` | `boolean` | `false` | Use ClickHouse's asynchronous inserts | `` and `` | `waitForAsyncInsert` | `boolean` | `true` | With `asyncInsert`, wait until the data is written; ignored without it | ``. (The table is column-aligned; `bun run format` may realign it, accept that.)
+   - Two rows in the options table (after line 79): ``| `asyncInsert` | `boolean` | `false` | Use ClickHouse's asynchronous inserts |`` and ``| `waitForAsyncInsert` | `boolean` | `true` | With `asyncInsert`, wait until the data is written; ignored without it |``. (The table is column-aligned; `bun run format` may realign it, accept that.)
    - A section `## Asynchronous inserts` after "## Payload" (before "## Troubleshooting") with a compiled example `createClickHouseTransport({ asyncInsert: true })` and these facts: it adds `async_insert=1` and `wait_for_async_insert=1` to the insert URL; the server buffers small inserts from every instance and writes them together, which avoids `TOO_MANY_PARTS`; with the default wait, an insert that fails is still reported through `onError` and counted by `onDropped`; `waitForAsyncInsert: false` sends `wait_for_async_insert=0`, the server answers once the data is queued, and an insert that fails later is not reported; `waitForAsyncInsert` without `asyncInsert` does nothing; these are ClickHouse settings, so a user or profile setting on the server can also turn async inserts on; link [ClickHouse's asynchronous inserts guide](https://clickhouse.com/docs/optimize/asynchronous-inserts).
    - In the batching paragraph (line 106), add that `asyncInsert` is the alternative when many instances each send small batches.
    - In "## Troubleshooting", add a bullet: **`TOO_MANY_PARTS`**: too many small inserts; raise `maxBatchSize` and `flushIntervalMs`, or set `asyncInsert: true`.

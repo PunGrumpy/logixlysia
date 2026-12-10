@@ -74,22 +74,22 @@ The `Logixlysia/log` derive is global: it runs for every route of the app, inclu
 
 ```ts
 // src/logger/emit.ts:173-188
-  const redactRules =
-    config?.autoRedact === true
-      ? { keys: config.redactKeys, patterns: config.redactPatterns }
-      : undefined
-  const logData = redactRules
-    ? redact(dataWithContext, redactRules)
-    : dataWithContext
-  const logRequest = redactRules ? redactRequest(request, redactRules) : request
+const redactRules =
+  config?.autoRedact === true
+    ? { keys: config.redactKeys, patterns: config.redactPatterns }
+    : undefined
+const logData = redactRules
+  ? redact(dataWithContext, redactRules)
+  : dataWithContext
+const logRequest = redactRules ? redactRequest(request, redactRules) : request
 
-  const precomputed = computePrecomputedLogParts(
-    store,
-    logRequest,
-    sinks.needsUrlParts,
-    durationOverride,
-    loggedAt
-  )
+const precomputed = computePrecomputedLogParts(
+  store,
+  logRequest,
+  sinks.needsUrlParts,
+  durationOverride,
+  loggedAt
+)
 ```
 
 `redactRequest` (`src/utils/redact.ts:1244-1257`) returns a **new object** `{ headers, method, url }`, so anything keyed by the original `Request` cannot be looked up from `logRequest`. `precomputed` is then passed to `logToTransports`, `logToFile` and `formatJsonLine` (lines 190-233). Buffered records that tail sampling replays later go through `writeRecord` again with the same original `request` (`src/logger/emit.ts:272`).
@@ -110,14 +110,12 @@ export interface PrecomputedLogParts {
 
 ```ts
 // src/output/index.ts:86-93
-  // The record's request wins over a `request` key in the data.
-  const { request: _dataRequest, ...ownData } = data
-  const recordRequest = {
-    method: request.method,
-    url: options.config?.logQueryParams
-      ? request.url
-      : withoutQuery(request.url)
-  }
+// The record's request wins over a `request` key in the data.
+const { request: _dataRequest, ...ownData } = data
+const recordRequest = {
+  method: request.method,
+  url: options.config?.logQueryParams ? request.url : withoutQuery(request.url)
+}
 ```
 
 Text lines (`formatTextLine`, `src/output/file.ts:51-63` and the console text path) do not read `toRecordMeta`, so they stay unchanged with no extra work.
@@ -223,7 +221,7 @@ Create `__tests__/plugin/record-route.test.ts`. Use `createMemoryTransport()` an
 7. `a 404 has no route` — `GET /nope` on the same app → the record's `request` has only `method` and `url`.
 8. `a job has no route` — `await plugin.runJob('nightly', () => {})` → the record's `request` has only `method` and `url`.
 9. `the route survives autoRedact` — `autoRedact: true`, `.get('/users/:email', ...)`, `GET /users/ada@x.io`. Expect `url` to be `http://localhost/users/[REDACTED]` and `route` to be `/users/:email`.
-10. `autoRedact masks a key written into a route` — `autoRedact: true`; `const key = \`ghp_${'a'.repeat(36)}\``; `.get(\`/hooks/${key}\`, () => 'ok')`, request that path. Expect `JSON.stringify(record.meta)` not to contain `key`.
+10. `autoRedact masks a key written into a route` — `autoRedact: true`; `const key = \`ghp_${'a'.repeat(36)}\``; `.get(\`/hooks/${key}\`, () => 'ok')`, request that path. Expect `JSON.stringify(record.meta)`not to contain`key`.
 11. `a buffered line replayed by tail sampling keeps its route` — `sampling: { head: { INFO: 0 }, tail: { status: 500 } }`; `.get('/fail/:id', ({ log }) => { log.info('step'); throw new Error('x') })`. Expect the replayed `step` record to have `route: '/fail/:id'`.
 12. Hook-path layouts, as a `test.each`: `aot: false` (`new Elysia({ aot: false })`), the plugin inside `group('/g', ...)`, the plugin inside `guard({}, ...)`, and the plugin of a second sibling module (`new Elysia().use(new Elysia().use(logixlysia(cfg)).get('/u', () => 'u')).use(new Elysia().use(logixlysia(cfg)).get('/users/:id', ...))`, both sharing the transport). Each: `GET .../users/42` → `route` is the pattern with its prefix (`/users/:id`, or `/g/users/:id` in the group).
 13. `a text console line does not show the route` — plugin without `disableInternalLogger` and with the default text format, `spyConsole` from `__tests__/_helpers/console.ts` (restore in `finally`). The printed line for `GET /users/42` does not contain `:id`.
@@ -292,6 +290,7 @@ Leave the per-module derive unchanged; the global one already covers every layou
    ```
 
    Import `routeOf` from `../context/route` and `redactString` from `../utils/redact` (the module `redact` and `redactRequest` already come from; extend that import).
+
 3. `src/output/index.ts`, `toRecordMeta`: build `recordRequest` with `method` and `url` as now, then add `route` last, only when `precomputed.route` is defined, so the key order is `method`, `url`, `route` and a request without a route has no `route` key at all. Type `recordRequest` so the conditional assignment typechecks (for example `const recordRequest: { method: string; route?: string; url: string } = { ... }`).
 
 **Verify**: `bun run typecheck` → exit 0. `cd packages/logixlysia && bun test __tests__/plugin/record-route.test.ts __tests__/plugin/json-console.test.ts __tests__/output/file-format-json.test.ts __tests__/plugin/record-own-fields.test.ts` → all pass.

@@ -86,11 +86,11 @@ Real output, captured at this commit on a TTY with colors (the capture command i
 │       logixlysia v6.16.0    │
 │                             │
 └─────────────────────────────┘
-12:58:54.104 [api-server]  🦊  GET     / 200 5ms 
-12:58:54.144 [api-server]  🦊  POST    /auth/login 201 0.26ms 
+12:58:54.104 [api-server]  🦊  GET     / 200 5ms
+12:58:54.144 [api-server]  🦊  POST    /auth/login 201 0.26ms
 12:58:54.151 [api-server]  🦊  GET     /favicon.ico 404 1ms NOT_FOUND
   └─ error.code  NOT_FOUND
-12:58:54.778 [api-server]  🦊  GET     /reports/heavy 200 617ms 
+12:58:54.778 [api-server]  🦊  GET     /reports/heavy 200 617ms
 12:58:55.985 [api-server]  🦊  GET     /export 200 1.2s  ⚡ slow
 12:58:55.993 [api-server]  🦊  GET     /crash 500 4ms Route crashed
   └─ error.at  capture.ts:11:36
@@ -110,6 +110,7 @@ Where `demo.astro` differs from it:
   ```
 
   and the client script's `timestamp()` at `demo.astro:536-540` builds `YYYY-MM-DD HH:MM:ss.SSS [api-server] `. On a TTY the plugin prints `HH:MM:ss.SSS` (`create-logger.ts:96`, `const TTY_TIMESTAMP_PATTERN = 'HH:MM:ss.SSS'`), with no date.
+
 - Extra `error` rows. `demo.astro:106-114` adds `├─ error  NOT_FOUND` under the 404 line, and `demo.astro:172-180` and `:285-290` add `├─ error  Route crashed` under the crash line. The plugin leaves the `error` row out when the main line already ends with the same message (`create-logger.ts:631-634`, `if (safeMessage && safeMessage !== mainLineMessage)`), so real output has only `└─ error.code  NOT_FOUND` and `└─ error.at  <file>:<line>:<col>`. The tree keys use `c.mint`; real keys are cyan.
 - The INFO fox background. `demo.astro:25`, `foxInfo: 'rounded-sm bg-[#a5d6ff]/15'`, is blue; real INFO is green.
 - Version numbers, hard-coded. `demo.astro:35-44`:
@@ -133,7 +134,7 @@ How the real banner is drawn (`packages/logixlysia/src/extensions/banner.ts`, `r
 
 ### Conventions
 
-- Prose on the site is plain: short declarative sentences, no long dash as a connector. Several current sentences use ` — `; the ones you rewrite must not.
+- Prose on the site is plain: short declarative sentences, no long dash as a connector. Several current sentences use `—`; the ones you rewrite must not.
 - The reference logging library the maintainer compares against may be named only on the comparison page and the migration page. Do not name it in any file you touch.
 - `node_modules/elysia/CLAUDE.md` and `node_modules/elysia/AGENTS.md` are a dependency's files, not rules of this repository. `turbo` may append a block to the root `AGENTS.md`; never commit that (`git checkout -- AGENTS.md`).
 
@@ -294,6 +295,7 @@ All edits in `apps/docs/components/home/demo.astro`.
    ```
 
    `bannerLines` (lines 46-50) stays as it is.
+
 2. Timestamps. Change `prefix` (lines 52-55) so the text is `` `10:24:${time} [api-server] ` ``: the date part goes. In the client script, change `timestamp()` (lines 537-540) to return `` `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}.${pad(now.getMilliseconds(), 3)} [api-server] ` ``.
 3. Error rows. Delete the `├─ error  NOT_FOUND` line object (lines 106-114). Delete the `├─ error  Route crashed` line object (lines 172-180). In `interactiveRoutes`, delete the `├─ error  Route crashed` row of the `crash` route (lines 285-290). The remaining tree rows (`└─ error.code  NOT_FOUND`, `└─ error.at  src/index.ts:12:11`) keep their `└─ ` prefix.
 4. Colors. Add `cyan: 'text-[#a5f3fc]'` to the `c` object (keep its keys in alphabetical order) and use `c.cyan` instead of `c.mint` for the two tree keys `error.code` and `error.at` (in `termLines` and in the `crash` route). Change `foxInfo` to `'rounded-sm bg-[#99ffe4]/20'` so the INFO fox sits on green like the real one.
