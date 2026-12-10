@@ -209,6 +209,10 @@ class FileSinkImpl implements FileSink {
         return
       }
 
+      // Writes that outpace compression would otherwise pile up raw rotated
+      // files that retention neither counts nor deletes. Usually the previous
+      // archive is long finished and this does not wait.
+      await archivesSettled(this.filePath)
       const { handle } = this
       this.handle = null
       this.bytesWritten = 0

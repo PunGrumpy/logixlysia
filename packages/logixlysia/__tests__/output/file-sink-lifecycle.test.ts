@@ -718,7 +718,34 @@ describe('compression and retention off the write chain', () => {
     }
   })
 
-  test('count retention never deletes a rotation still waiting to be compressed', async () => {
+  test('a rotation waits while the archive before it is still compressing', async () => {
+    const dir = await createTempDir()
+    const gate = holdArchives()
+    try {
+      const filePath = path.join(dir, 'logs', 'backlog.log')
+      const sink = getFileSink(filePath)
+      const writeFirst = sink.write(rotatingBatch('first'), compressing)
+      expect(await settlesWithin(writeFirst, 1000)).toBe('settled')
+
+      const writeSecond = sink.write(rotatingBatch('second'), compressing)
+      expect(await settlesWithin(writeSecond, 200)).toBe('timeout')
+      expect(await rotatedNames(filePath)).toHaveLength(1)
+
+      gate.release()
+      await writeSecond
+      await sink.flush()
+      const rotated = await rotatedNames(filePath)
+      expect(rotated).toHaveLength(2)
+      expect(rotated.every(name => name.endsWith('.gz'))).toBe(true)
+    } finally {
+      gate.release()
+      gate.restore()
+      await closeAllFileSinks()
+      await removeTempDir(dir)
+    }
+  })
+
+  test('count retention keeps the newest of rotations queued behind a compression', async () => {
     const dir = await createTempDir()
     const gate = holdArchives()
     try {
@@ -730,11 +757,12 @@ describe('compression and retention off the write chain', () => {
       const writeFirst = sink.write(rotatingBatch('first'), options)
       expect(await settlesWithin(writeFirst, 1000)).toBe('settled')
       const writeSecond = sink.write(rotatingBatch('second'), options)
-      expect(await settlesWithin(writeSecond, 1000)).toBe('settled')
+      await nextTurn()
       const writeThird = sink.write(rotatingBatch('third'), options)
-      expect(await settlesWithin(writeThird, 1000)).toBe('settled')
+      await nextTurn()
 
       gate.release()
+      await Promise.all([writeSecond, writeThird])
       await sink.flush()
       const rotated = await rotatedNames(filePath)
       expect(rotated).toHaveLength(1)
