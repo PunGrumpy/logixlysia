@@ -50,9 +50,9 @@ logixlysia({
 ```
 
 ```
-{"timestamp":"2025-04-13T15:00:19.225Z","level":"INFO","message":"Loaded users","request":{"method":"GET","url":"http://localhost/api/users"},"durationMs":0.17,"context":{"count":3}}
-{"timestamp":"2025-04-13T15:00:19.226Z","level":"INFO","message":"","request":{"method":"GET","url":"http://localhost/api/users"},"status":200,"durationMs":123.45}
-{"timestamp":"2025-04-13T15:00:20.225Z","level":"ERROR","message":"Error creating user","request":{"method":"POST","url":"http://localhost/api/users"},"status":500,"durationMs":234.56,"error":{"message":"Error creating user","name":"Error","stack":"Error: Error creating user\n    at handler (src/users.ts:12:11)"}}
+{"timestamp":"2025-04-13T15:00:19.225Z","level":"INFO","message":"Loaded users","request":{"method":"GET","url":"http://localhost/api/users","route":"/api/users"},"durationMs":0.17,"context":{"count":3}}
+{"timestamp":"2025-04-13T15:00:19.226Z","level":"INFO","message":"","request":{"method":"GET","url":"http://localhost/api/users","route":"/api/users"},"status":200,"durationMs":123.45}
+{"timestamp":"2025-04-13T15:00:20.225Z","level":"ERROR","message":"Error creating user","request":{"method":"POST","url":"http://localhost/api/users","route":"/api/users"},"status":500,"durationMs":234.56,"error":{"message":"Error creating user","name":"Error","stack":"Error: Error creating user\n    at handler (src/users.ts:12:11)"}}
 ```
 
 Each line is the same record the JSON console line prints with `consoleFormat: 'json'`, with the same keys in the same order. `autoRedact` masks it the same way before it is written. Rotation, retention and file modes work the same as for the text line. No preset sets `fileFormat`, so the file stays a text file until you turn it on.

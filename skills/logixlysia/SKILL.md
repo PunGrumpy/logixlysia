@@ -209,7 +209,7 @@ When writing or modifying code relating to Logixlysia:
 
 ## 7. Destinations
 
-Each built-in destination is a factory imported from its own subpath, e.g. `logixlysia/axiom`. Pass the result to `config.transports`. Set `useTransportsOnly: true` to skip console and file output and ship only to transports. `config.onError` receives sink failures (`transport`, `file`, `rotation`, `enricher`, `sampling`, `shutdown`, `format`) instead of the rate-limited stderr fallback.
+Each built-in destination is a factory imported from its own subpath, e.g. `logixlysia/axiom`. Pass the result to `config.transports`. Set `useTransportsOnly: true` to skip console and file output and ship only to transports. `config.onError` receives sink failures (`transport`, `file`, `rotation`, `enricher`, `sampling`, `shutdown`, `format`) instead of the rate-limited stderr fallback. Every record carries `request.route`, the route pattern Elysia matched such as `/users/:id`, when a route matched, so a backend can group by endpoint rather than by URL. On Elysia 2 only a path with a parameter or a wildcard has one.
 
 ```typescript
 import { logixlysia } from 'logixlysia'
@@ -228,7 +228,7 @@ logixlysia({
 
 The available destinations: `logixlysia/axiom`, `logixlysia/better-stack`, `logixlysia/clickhouse`, `logixlysia/datadog`, `logixlysia/hyperdx`, `logixlysia/loki`, `logixlysia/otlp`, `logixlysia/posthog`, `logixlysia/sentry`.
 
-`createOtlpTransport` and `createHyperDXTransport` take `semanticConventions: true` to also send OpenTelemetry semantic-convention names (`http.request.method`, `http.response.status_code`, `exception.*`, `gen_ai.*`) next to the usual attributes. Nothing is renamed, and the `gen_ai.*` names are still in development upstream.
+`createOtlpTransport` and `createHyperDXTransport` take `semanticConventions: true` to also send OpenTelemetry semantic-convention names (`http.request.method`, `http.route`, `http.response.status_code`, `exception.*`, `gen_ai.*`) next to the usual attributes. Nothing is renamed, and the `gen_ai.*` names are still in development upstream.
 
 `createClickHouseTransport({ asyncInsert: true })` uses ClickHouse's asynchronous inserts and still waits for the write by default, so failed inserts are reported; add `waitForAsyncInsert: false` to answer as soon as the data is queued, without that report.
 

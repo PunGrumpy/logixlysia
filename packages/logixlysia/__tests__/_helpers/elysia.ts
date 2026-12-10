@@ -20,3 +20,10 @@ export const websocketCapability = (): Elysia => websocket()
 export const wsContext = <Socket extends { data?: unknown }>(
   ws: Socket
 ): Socket['data'] => (isElysia2 ? ws : ws.data) as Socket['data']
+
+/**
+ * The `route` a static route's record carries. Elysia 2 reports the matched
+ * route only for a path with a parameter or a wildcard.
+ */
+export const staticRoute = (route: string): { route?: string } =>
+  isElysia2 ? {} : { route }

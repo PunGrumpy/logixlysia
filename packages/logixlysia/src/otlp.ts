@@ -49,8 +49,9 @@ export interface OtlpTransportOptions extends BatchTransportOptions {
   resourceAttributes?: Record<string, string>
   /**
    * Also send OpenTelemetry semantic-convention attributes next to the
-   * usual ones: `http.request.method`, `url.path`, `url.scheme`,
-   * `url.query`, `http.response.status_code`, `exception.*` and `gen_ai.*`.
+   * usual ones: `http.request.method`, `http.route`, `url.path`,
+   * `url.scheme`, `url.query`, `http.response.status_code`, `exception.*`
+   * and `gen_ai.*`.
    * Nothing is renamed. The `gen_ai.*` names are still in development
    * upstream and may change.
    * @default false

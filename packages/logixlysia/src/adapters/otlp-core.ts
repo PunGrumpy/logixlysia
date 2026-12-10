@@ -83,6 +83,7 @@ const semconvAttributes = (
   const finishReason = flat['context.ai.finishReason']
   const candidates: [key: string, value: OtlpAnyValue | undefined][] = [
     ['http.request.method', isHttp ? asString(method) : undefined],
+    ['http.route', isHttp ? asString(flat['request.route']) : undefined],
     ['url.path', url && { stringValue: url.pathname }],
     ['url.scheme', url && { stringValue: url.protocol.slice(0, -1) }],
     ['url.query', query ? { stringValue: query } : undefined],
