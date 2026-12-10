@@ -10,7 +10,10 @@ import {
   writeFile
 } from 'node:fs/promises'
 import path from 'node:path'
-import { setImmediate as nextTurn } from 'node:timers/promises'
+import {
+  setTimeout as delay,
+  setImmediate as nextTurn
+} from 'node:timers/promises'
 import { gunzipSync } from 'node:zlib'
 import {
   closeAllFileSinks,
@@ -773,6 +776,57 @@ describe('compression and retention off the write chain', () => {
       ).toBe(first)
     } finally {
       restore()
+      await closeAllFileSinks()
+      await removeTempDir(dir)
+    }
+  })
+
+  test('count retention keeps the newest rotation when its compression fails after a slow one', async () => {
+    const dir = await createTempDir()
+    const slow: PromiseWithResolvers<void> = Promise.withResolvers()
+    let archivesOpened = 0
+    const originalOpen = fs.open.bind(fs)
+    const openSpy = spyOn(fs, 'open').mockImplementation(
+      async (target, ...args) => {
+        if (String(target).endsWith('.gz')) {
+          archivesOpened += 1
+          if (archivesOpened > 1) {
+            throw new Error('ENOSPC: no space left on device')
+          }
+          await slow.promise
+        }
+        return await originalOpen(target, ...args)
+      }
+    )
+    try {
+      const filePath = path.join(dir, 'logs', 'newest.log')
+      const options: FileSinkOptions = {
+        logRotation: { compress: true, maxFiles: 1, maxSize: '1k' },
+        onRotationError: () => {}
+      }
+      const sink = getFileSink(filePath)
+      expect(
+        await settlesWithin(sink.write(rotatingBatch('first'), options), 1000)
+      ).toBe('settled')
+      // Coarse file timestamps: keep the two rotations' last writes apart,
+      // and the first archive's finish after the second's last write.
+      await delay(20)
+      const second = rotatingBatch('second')
+      const writeSecond = sink.write(second, options)
+      await delay(30)
+
+      slow.resolve()
+      await writeSecond
+      await sink.flush()
+      const rotated = await rotatedNames(filePath)
+      expect(rotated).toHaveLength(1)
+      expect(rotated[0]).not.toEndWith('.gz')
+      expect(
+        await readFile(path.join(dir, 'logs', rotated[0] ?? ''), 'utf-8')
+      ).toBe(second)
+    } finally {
+      slow.resolve()
+      openSpy.mockRestore()
       await closeAllFileSinks()
       await removeTempDir(dir)
     }

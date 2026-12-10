@@ -120,13 +120,18 @@ export const compressFile = async (
 ): Promise<void> => {
   const release = await compressionLock.acquire(filePath)
   try {
+    let source: Stats
     try {
-      await fs.access(filePath)
+      source = await fs.stat(filePath)
     } catch {
       return
     }
 
-    await gzipFile(filePath, `${filePath}.gz`, fileMode)
+    const archivePath = `${filePath}.gz`
+    await gzipFile(filePath, archivePath, fileMode)
+    // Retention ranks rotated files by mtime, so the archive keeps the time
+    // of its last line, not the time its compression finished.
+    await fs.utimes(archivePath, source.atime, source.mtime)
     await fs.rm(filePath, { force: true })
   } catch (error) {
     reportRotationError(
