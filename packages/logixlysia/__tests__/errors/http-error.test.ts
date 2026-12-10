@@ -2,6 +2,7 @@ import { describe, expect, mock, test } from 'bun:test'
 import { Elysia } from 'elysia'
 import { logixlysia, HttpError, isHttpErrorPayload } from '../../src'
 import { normalizeLoggedError } from '../../src/utils/error'
+import { sleep } from '../_helpers/sleep'
 
 const INTERNAL_SECRET = 'sk_live_do_not_leak'
 
@@ -294,5 +295,139 @@ describe('HttpError logging', () => {
     expect(output).toContain('error.fix')
     expect(output).toContain('error.link')
     expect(output).toContain('error.internal')
+  })
+})
+
+const INVALID_STATUSES = [0, 99, 101, 600, 700, 1.5]
+const AOT_MODES = [true, false]
+
+const bareRoutes = () =>
+  new Elysia().get('/bare/:status', ({ params }) => {
+    throw new HttpError(Number(params.status), 'boom')
+  })
+
+const captureLogs = () => {
+  const events: { level: string; meta: Record<string, unknown> }[] = []
+  const plugin = logixlysia({
+    config: {
+      disableFileLogging: true,
+      disableInternalLogger: true,
+      transports: [
+        {
+          log: (
+            level: string,
+            _message: string,
+            meta?: Record<string, unknown>
+          ) => {
+            events.push({ level, meta: meta ?? {} })
+          }
+        }
+      ]
+    }
+  })
+  return { events, plugin }
+}
+
+const request = async (
+  app: { handle: (request: Request) => Promise<Response> },
+  path: string
+) => {
+  const response = await app.handle(new Request(`http://localhost${path}`))
+  const body = await response.text()
+  await sleep(30)
+  return { body, status: response.status }
+}
+
+describe('an HttpError with a status no response can carry', () => {
+  test.each(INVALID_STATUSES)('status %p is stored as 500', status => {
+    const error = new HttpError(status, 'boom', { code: 'BOOM' })
+
+    expect(error.status).toBe(500)
+    expect(error.toJSON().status).toBe(500)
+  })
+
+  describe.each(AOT_MODES)('with aot %p', aot => {
+    test.each(INVALID_STATUSES)(
+      'status %p reaches onError as 500 and sends its response',
+      async status => {
+        const seen: unknown[] = []
+        const app = new Elysia({ aot })
+          .use(captureLogs().plugin)
+          .onError(({ error }) => {
+            seen.push(error instanceof HttpError ? error.status : error)
+            return new Response('handled', { status: 503 })
+          })
+          .use(bareRoutes())
+
+        const response = await request(app, `/bare/${status}`)
+
+        expect(seen).toEqual([500])
+        expect(response).toEqual({ body: 'handled', status: 503 })
+      }
+    )
+
+    test.each(INVALID_STATUSES)(
+      'status %p answers 500 with the message and logs ERROR 500',
+      async status => {
+        const { events, plugin } = captureLogs()
+        const app = new Elysia({ aot }).use(plugin).use(bareRoutes())
+
+        const response = await request(app, `/bare/${status}`)
+
+        expect(response).toEqual({ body: 'boom', status: 500 })
+        expect(events).toHaveLength(1)
+        expect(events[0]?.level).toBe('ERROR')
+        expect(events[0]?.meta.status).toBe(500)
+      }
+    )
+
+    test('a module used inside group() answers 500 and logs ERROR 500', async () => {
+      const { events, plugin } = captureLogs()
+      const app = new Elysia({ aot }).group('/api', group =>
+        group.use(new Elysia().use(plugin).use(bareRoutes()))
+      )
+
+      const response = await request(app, '/api/bare/700')
+
+      expect(response).toEqual({ body: 'boom', status: 500 })
+      expect(events).toHaveLength(1)
+      expect(events[0]?.level).toBe('ERROR')
+      expect(events[0]?.meta.status).toBe(500)
+    })
+  })
+
+  test.each([404, 418, 503])('status %p keeps its status', async status => {
+    const app = new Elysia().use(captureLogs().plugin).use(bareRoutes())
+
+    const response = await request(app, `/bare/${status}`)
+
+    expect(response).toEqual({ body: 'boom', status })
+  })
+
+  test('a bare 204 keeps its status', async () => {
+    const app = new Elysia().use(captureLogs().plugin).use(bareRoutes())
+
+    const response = await request(app, '/bare/204')
+
+    expect(response.status).toBe(204)
+  })
+
+  test('a running server answers 500 with the message, not an HTML page', async () => {
+    const app = new Elysia().use(captureLogs().plugin).use(bareRoutes())
+    app.listen(0)
+
+    try {
+      const response = await fetch(
+        `http://localhost:${app.server?.port}/bare/700`
+      )
+
+      expect(response.status).toBe(500)
+      expect(await response.text()).toBe('boom')
+      expect(response.headers.get('content-type') ?? '').not.toStartWith(
+        'text/html'
+      )
+    } finally {
+      await app.stop()
+    }
   })
 })
