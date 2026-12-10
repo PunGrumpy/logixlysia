@@ -129,6 +129,7 @@ logRotation: {
 
 - Empty files are not rotated
 - Rotation failures don't crash the application
-- Compression runs asynchronously
+- After a rotation, new lines go to the new file at once. The rotated file is compressed and old files are removed in the background, one rotation at a time per log file
+- Flushing or closing the logger, including when the app stops, waits for that work, so a clean shutdown never leaves a half-written archive
 - Old files are automatically cleaned up based on `maxFiles`
 - Interval rotation is checked on write only; an idle process rotates on its next write
