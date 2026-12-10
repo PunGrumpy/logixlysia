@@ -54,6 +54,8 @@ await logs.runJob(
 
 A run that returns writes no final line. A run that throws writes its error line and rethrows, as before. Lines the job logs itself with `log.info` and the other methods are written either way.
 
+To decide while the job runs, call `log.discard()` inside `fn`: it drops the success line of that run only, and a run that throws still writes its error line.
+
 ## Inside helpers
 
 `useLogger()` returns the job's logger anywhere under `fn`, across `await`s, without setting `useAsyncLocalStorage`. When `runJob` returns, the caller has the logger it had before: its request's logger inside a request, a no-op otherwise. Work that `fn` started and did not await still resolves `useLogger()` to the job's logger, so it can write lines after the job's final line; await it inside `fn` when the order of the lines or a flush at exit matters.

@@ -242,8 +242,11 @@ type RequestScopedLogger<TFields extends object = LogFields> = {
   warn: (message: string, context?: DeepPartial<TFields>) => void
   error: (error: unknown, context?: DeepPartial<TFields>) => void
   mergeContext: (partial: DeepPartial<TFields>) => void
+  discard: () => void
 }
 ```
+
+`discard()` drops the request's final line when its status is below `400`, or a job's success line; error lines and lines already logged are kept. See [Dropping one request's line](/docs/features/filtering#dropping-one-requests-line).
 
 ### `LogLevel`
 

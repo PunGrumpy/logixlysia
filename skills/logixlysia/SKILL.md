@@ -515,11 +515,13 @@ logixlysia({
 })
 ```
 
+`log.discard()` (also on `useLogger()`) lets a handler hide its own request's final line at run time, by the same rule: an error line and a status of `400` or above are still written, and lines it already logged are kept. With `aot: false`, inside `group()` or `guard()`, or in a second module with its own plugin, the line is written when the handler returns, so a call from a generator body or a later hook has no effect.
+
 ---
 
 ## 15. Background jobs
 
-`runJob` lives on the plugin instance: `plugin.runJob(name, fn)`. It runs `fn` outside a request and writes one final line for it the way a request gets its access line: through transports, the file sink and redaction, and subject to `logFilter.level` and sampling. The line is labelled `JOB` with the job name as its path, with status `200` when `fn` returns and `500` when it throws. A thrown error is logged and then rethrown. Inside `fn`, `useLogger()` returns the job's logger without `useAsyncLocalStorage`. A third argument `{ successLine: false }` writes no final line for a job that returns, so a job that runs often reports failures only; a job that throws still gets its error line.
+`runJob` lives on the plugin instance: `plugin.runJob(name, fn)`. It runs `fn` outside a request and writes one final line for it the way a request gets its access line: through transports, the file sink and redaction, and subject to `logFilter.level` and sampling. The line is labelled `JOB` with the job name as its path, with status `200` when `fn` returns and `500` when it throws. A thrown error is logged and then rethrown. Inside `fn`, `useLogger()` returns the job's logger without `useAsyncLocalStorage`. A third argument `{ successLine: false }` writes no final line for a job that returns, so a job that runs often reports failures only, and `log.discard()` inside `fn` does the same for one run; a job that throws still gets its error line.
 
 ```typescript
 import { flushLogixlysia, logixlysia } from 'logixlysia'
