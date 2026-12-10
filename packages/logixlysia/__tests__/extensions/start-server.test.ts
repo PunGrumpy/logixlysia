@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test'
+import { resolveOptions } from '../../src/config/resolve-options'
 import { startServer } from '../../src/extensions'
 import type { Options } from '../../src/interfaces'
 import { spyConsole } from '../_helpers/console'
@@ -114,6 +115,86 @@ describe('startServer', () => {
     const left = inner.length - inner.trimStart().length
     const right = inner.length - inner.trimEnd().length
     expect(Math.abs(left - right)).toBeLessThanOrEqual(1)
+
+    restore()
+  })
+
+  const server = { hostname: 'localhost', port: 3000, protocol: 'http' }
+  const quietConsoles: NonNullable<Options['config']>[] = [
+    { consoleFormat: 'json' },
+    { useTransportsOnly: true },
+    { disableInternalLogger: true }
+  ]
+
+  test.each(quietConsoles)('prints nothing by default with %o', config => {
+    const { spies, restore } = spyConsole(['log'])
+
+    startServer(server, { config })
+
+    expect(spies.log).not.toHaveBeenCalled()
+
+    restore()
+  })
+
+  test.each(quietConsoles)(
+    'prints the banner with %o when showStartupMessage is true',
+    config => {
+      const { spies, restore } = spyConsole(['log'])
+
+      startServer(server, { config: { ...config, showStartupMessage: true } })
+
+      expect(spies.log).toHaveBeenCalledTimes(1)
+      expect(String(spies.log.mock.calls[0]?.[0])).toContain('┌')
+
+      restore()
+    }
+  )
+
+  test.each<NonNullable<Options['config']>>([
+    { consoleFormat: 'text' },
+    { useTransportsOnly: false },
+    { disableInternalLogger: false }
+  ])('prints the banner by default with %o', config => {
+    const { spies, restore } = spyConsole(['log'])
+
+    startServer(server, { config })
+
+    expect(spies.log).toHaveBeenCalledTimes(1)
+    expect(String(spies.log.mock.calls[0]?.[0])).toContain('┌')
+
+    restore()
+  })
+
+  test('prints nothing without a server when the console is JSON', () => {
+    const { spies, restore } = spyConsole(['log'])
+
+    startServer(undefined, { config: { consoleFormat: 'json' } })
+
+    expect(spies.log).not.toHaveBeenCalled()
+
+    restore()
+  })
+
+  test('the dev preset keeps the banner with a JSON console', () => {
+    const { spies, restore } = spyConsole(['log'])
+
+    startServer(
+      server,
+      resolveOptions({ config: { consoleFormat: 'json' }, preset: 'dev' })
+    )
+
+    expect(spies.log).toHaveBeenCalledTimes(1)
+    expect(String(spies.log.mock.calls[0]?.[0])).toContain('┌')
+
+    restore()
+  })
+
+  test('the prod preset prints nothing', () => {
+    const { spies, restore } = spyConsole(['log'])
+
+    startServer(server, resolveOptions({ preset: 'prod' }))
+
+    expect(spies.log).not.toHaveBeenCalled()
 
     restore()
   })
