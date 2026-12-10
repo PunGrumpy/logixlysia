@@ -206,6 +206,8 @@ The available destinations: `logixlysia/axiom`, `logixlysia/better-stack`, `logi
 
 `createOtlpTransport` and `createHyperDXTransport` take `semanticConventions: true` to also send OpenTelemetry semantic-convention names (`http.request.method`, `http.response.status_code`, `exception.*`, `gen_ai.*`) next to the usual attributes. Nothing is renamed, and the `gen_ai.*` names are still in development upstream.
 
+`createClickHouseTransport({ asyncInsert: true })` uses ClickHouse's asynchronous inserts and still waits for the write by default, so failed inserts are reported; add `waitForAsyncInsert: false` to answer as soon as the data is queued, without that report.
+
 `logixlysia/http` exports `createHttpTransport`, the batching, retrying core the built-in destinations share. For a backend that takes an HTTP POST, describe the request body and it gives you batching, retry with backoff, a bounded queue, `onDropped`, `flush` and `close`. A `log` you write yourself gets none of that.
 
 ```typescript
@@ -351,35 +353,7 @@ throw new HttpError(402, 'Card declined', {
 
 A bare `new HttpError(404, 'Not found')` still responds with the plain message.
 
-When a failure is thrown from more than one place, declare it once with `defineErrors`. Each entry becomes a factory that builds an `HttpError` with the code `prefix + key`; a function `message` makes the factory take typed params, and the call site may add only `cause` and `internal`.
-
-```typescript
-import { defineErrors } from 'logixlysia'
-
-const PaymentErrors = defineErrors(
-  {
-    CARD_DECLINED: { message: 'Card declined', status: 402 },
-    INSUFFICIENT_FUNDS: {
-      message: (params: { required: number }) =>
-        `This order needs ${params.required} credits`,
-      status: 402
-    }
-  },
-  { prefix: 'PAYMENT_' }
-)
-
-try {
-  throw PaymentErrors.INSUFFICIENT_FUNDS({ required: 10 })
-} catch (error) {
-  if (PaymentErrors.CARD_DECLINED.is(error)) {
-    // error is an HttpError with code 'PAYMENT_CARD_DECLINED'
-  }
-}
-```
-
-`listErrors(PaymentErrors)` returns each code with its status and client-facing fields as plain data, for a docs page.
-
-`logixlysia/errors` exports `HttpError`, `isHttpErrorPayload`, `defineErrors` and `listErrors` without pulling in Elysia or pino; use it in shared or client code.
+`logixlysia/errors` exports `HttpError` and `isHttpErrorPayload` without pulling in Elysia or pino; use it in shared or client code.
 
 ---
 

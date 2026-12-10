@@ -124,7 +124,7 @@ evlog **drains** map to Logixlysia **adapters**, which are transports:
 | --- | --- |
 | `evlog/axiom` | `createAxiomTransport()` from `logixlysia/axiom` |
 | `evlog/better-stack` | `createBetterStackTransport()` from `logixlysia/better-stack` |
-| `evlog/clickhouse` | `createClickHouseTransport()` from `logixlysia/clickhouse` |
+| `evlog/clickhouse` | `createClickHouseTransport()` from `logixlysia/clickhouse`. The drain inserts asynchronously and does not wait by default; pass `asyncInsert: true, waitForAsyncInsert: false` for the same behaviour, or `asyncInsert: true` alone to keep failed inserts reported |
 | `evlog/datadog` | `createDatadogTransport()` from `logixlysia/datadog` |
 | `evlog/hyperdx` | `createHyperDXTransport()` from `logixlysia/hyperdx` |
 | `evlog/loki` | `createLokiTransport()` from `logixlysia/loki` |
@@ -212,16 +212,3 @@ throw new HttpError(402, 'Card declined', {
 ```
 
 `code`, `why`, `fix`, and `link` appear in both the log and the response. `internal` appears only in the log.
-
-evlog's `defineErrorCatalog` maps to `defineErrors`: declare each error once and throw its factory, which builds an `HttpError` with the code `prefix + key`. The differences: there is no registry across modules, so pass a catalog to `listErrors` to list its codes; there are no tags and no client payload field; and a call site sets only `cause` and `internal`, not the message or the status.
-
-```ts
-import { defineErrors } from 'logixlysia'
-
-const PaymentErrors = defineErrors(
-  { CARD_DECLINED: { message: 'Card declined', status: 402 } },
-  { prefix: 'PAYMENT_' }
-)
-
-throw PaymentErrors.CARD_DECLINED({ internal: { gatewayCode: 'do_not_honor' } })
-```
