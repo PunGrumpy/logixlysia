@@ -10,28 +10,24 @@ concurrency: ${{ github.workflow }}-${{ github.ref }}
 permissions: {}
 
 jobs:
-  release:
-    name: 🏎️ Release
+  verify:
+    name: 🔍 Verify
     if: ${{ !contains(github.event.head_commit.message, 'ci skip') && !contains(github.event.head_commit.message, 'skip ci') }}
     runs-on: ubuntu-latest
     permissions:
-      contents: write
-      id-token: write
-      issues: write
-      pull-requests: write
-    outputs:
-      published: ${{ steps.changesets.outputs.published }}
+      contents: read
     steps:
       - name: 🛫 Checkout Code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: 🕺🏻 Prepare Repository
-        run: git fetch --unshallow --tags
+        with:
+          persist-credentials: false
+          # The changeset check in `bun run lint` diffs against main.
+          fetch-depth: 0
       - name: 🟢 Setup Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '24'
-          registry-url: 'https://registry.npmjs.org'
-          cache-dependency-path: 'package.json'
+          package-manager-cache: false
       - name: 🍞 Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
@@ -54,8 +50,39 @@ jobs:
           bun run lint
           bun run typecheck
           bun run test
+
+  publish:
+    name: 🏎️ Release
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      issues: write
+      pull-requests: write
+    outputs:
+      published: ${{ steps.changesets.outputs.published }}
+    steps:
+      - name: 🛫 Checkout Code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: 🟢 Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          registry-url: 'https://registry.npmjs.org'
+          package-manager-cache: false
+      - name: 🍞 Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+      # This job holds the publish identity, so it installs only the root tooling and the package's own dependencies.
+      - name: 🔽 Install release tooling
+        run: bun install --frozen-lockfile --filter './' --filter './packages/logixlysia'
       - name: 🦊 Build Logixlysia
-        run: bun run build --filter logixlysia
+        working-directory: packages/logixlysia
+        run: bun run build
       # Two flavours of the same action. On ordinary pushes it only opens or
       # refreshes the "Version Packages" PR. Publishing runs solely on the
       # merge of that PR; letting every push attempt a publish made the job
@@ -77,8 +104,8 @@ jobs:
 
   deploy-docs:
     name: ▲ Deploy docs
-    needs: release
-    if: needs.release.outputs.published == 'true'
+    needs: publish
+    if: needs.publish.outputs.published == 'true'
     runs-on: ubuntu-latest
     # Runs a third-party CLI, so no id-token and no write scopes.
     permissions:
