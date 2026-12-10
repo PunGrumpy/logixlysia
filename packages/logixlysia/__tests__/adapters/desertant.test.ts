@@ -1,11 +1,18 @@
 import { describe, expect, setSystemTime, test } from 'bun:test'
-import type { NeuralCallOptions, NeuralRedactor } from '../../src/desertant'
+import type {
+  NeuralCallOptions,
+  NeuralRedactionOptions,
+  NeuralRedactor
+} from '../../src/desertant'
 import { withRedaction } from '../../src/desertant'
+import { createHttpTransport } from '../../src/http'
 import type { LogDetails, LogLevel, Transport } from '../../src/interfaces'
 import { normalizeLoggedError } from '../../src/utils/error'
+import { stringifyForLog } from '../../src/utils/json'
 import { spyConsole } from '../_helpers/console'
 import { sleep } from '../_helpers/sleep'
 import { waitFor } from '../_helpers/wait-for'
+import { stubFetch } from './helpers'
 
 interface Recorded {
   level: LogLevel
@@ -337,7 +344,7 @@ describe('logixlysia/desertant', () => {
     expect(original.message).toBe('Anna Müller timed out')
   })
 
-  test('passes non-plain objects such as Date through by reference', async () => {
+  test('passes a Date through by reference', async () => {
     const sink = createSink()
     const at = new Date('2026-01-01T00:00:00.000Z')
     const transport = withRedaction(sink, createStubRedactor())
@@ -1380,5 +1387,333 @@ describe('logixlysia/desertant', () => {
     expect(errors).toHaveLength(1)
     expect((errors[0] as Error).message).toBe('model unavailable')
     expect(dropped).toEqual([{ count: 1, reason: 'redaction-failed' }])
+  })
+})
+
+const EMAIL = ['alice', 'example.com'].join('@')
+const EMAIL_PATTERN = new RegExp(EMAIL.replaceAll('.', '\\.'), 'gu')
+const EMAIL_MASK = '[EMAIL]'
+
+const createEmailRedactor = (): NeuralRedactor => ({
+  redaction: (text: string) =>
+    Promise.resolve({
+      redactedText: text.replaceAll(EMAIL_PATTERN, EMAIL_MASK)
+    })
+})
+
+class Owner {
+  name = 'Anna Müller'
+
+  greet(): string {
+    return `hello ${this.name}`
+  }
+}
+
+const deliveredMeta = async (
+  meta: Record<string, unknown>,
+  redactor: NeuralRedactor = createStubRedactor(),
+  options: NeuralRedactionOptions = {}
+): Promise<Record<string, unknown>> => {
+  const sink = createSink()
+  const transport = withRedaction(sink, redactor, options)
+  transport.log('INFO', 'ok', meta)
+  await transport.flush()
+  return metaOf(sink.records)
+}
+
+describe('walks what a transport serializes', () => {
+  test('redacts the result of toJSON', async () => {
+    const meta = await deliveredMeta({
+      value: { toJSON: () => ({ name: 'Anna Müller' }) }
+    })
+
+    expect(meta.value).toEqual({ name: '[GIVEN_NAME_1]' })
+  })
+
+  test('redacts a Map and delivers it as an object with string keys', async () => {
+    const meta = await deliveredMeta({
+      value: new Map<number | string, string>([
+        ['owner', 'Anna Müller'],
+        [1, 'ok']
+      ])
+    })
+
+    expect(meta.value).toEqual({ '1': 'ok', owner: '[GIVEN_NAME_1]' })
+  })
+
+  test('redacts a Set and delivers it as an array', async () => {
+    const meta = await deliveredMeta({ value: new Set(['Anna Müller', 'ok']) })
+
+    expect(meta.value).toEqual(['[GIVEN_NAME_1]', 'ok'])
+  })
+
+  test('redacts the fields of a class instance', async () => {
+    const meta = await deliveredMeta({ value: new Owner() })
+
+    expect(meta.value).toEqual({ name: '[GIVEN_NAME_1]' })
+  })
+
+  test('redacts a URL as the string it serializes to', async () => {
+    const meta = await deliveredMeta(
+      { value: new URL(`https://x.example/p?who=${EMAIL}`) },
+      createEmailRedactor()
+    )
+
+    expect(meta.value).toBe(`https://x.example/p?who=${EMAIL_MASK}`)
+  })
+
+  test('delivers a toJSON that throws as [Unserializable]', async () => {
+    const meta = await deliveredMeta({
+      user: 'Anna Müller',
+      value: {
+        toJSON: () => {
+          throw new Error('cannot serialize')
+        }
+      }
+    })
+
+    expect(meta).toEqual({ user: '[GIVEN_NAME_1]', value: '[Unserializable]' })
+  })
+
+  test('walks the fields of an instance whose toJSON returns itself', async () => {
+    const value = Object.assign(new Owner(), {
+      toJSON(): unknown {
+        return this
+      }
+    })
+    const meta = await deliveredMeta({ value })
+
+    expect(stringifyForLog(meta.value)).toBe('{"name":"[GIVEN_NAME_1]"}')
+  })
+
+  test('passes binary data through by reference', async () => {
+    const bytes = new Uint8Array([1, 2, 3])
+    const buffer = Buffer.from('Anna Müller')
+    const meta = await deliveredMeta({ buffer, bytes })
+
+    expect(meta.bytes).toBe(bytes)
+    expect(meta.buffer).toBe(buffer)
+  })
+
+  test('survives a Map that contains itself', async () => {
+    const map = new Map<string, unknown>([['owner', 'Anna Müller']])
+    map.set('self', map)
+    const meta = await deliveredMeta({ map })
+
+    expect(meta.map).toEqual({ owner: '[GIVEN_NAME_1]', self: '[Circular]' })
+  })
+
+  test('redacts nested shapes and still stops at maxDepth', async () => {
+    const holder = { map: new Map([['owner', 'Anna Müller']]) }
+    const instance = Object.assign(new Owner(), holder)
+    const meta = await deliveredMeta({ outer: { instance } })
+
+    expect(meta.outer).toEqual({
+      instance: { map: { owner: '[GIVEN_NAME_1]' }, name: '[GIVEN_NAME_1]' }
+    })
+
+    const deep = new Map([['owner', 'Anna Müller']])
+    const shallow = await deliveredMeta({ a: deep }, createStubRedactor(), {
+      maxDepth: 1
+    })
+    expect(shallow.a).toBe(deep)
+  })
+
+  test('the body a built-in adapter sends holds no unredacted email', async () => {
+    const stub = stubFetch()
+    try {
+      const inner = createHttpTransport({
+        body: entries => JSON.stringify(entries.map(entry => entry.meta)),
+        headers: {},
+        name: 'Test',
+        options: { onError: () => {}, retries: 0 },
+        url: 'https://ingest.example/v1'
+      })
+      const transport = withRedaction(inner, createEmailRedactor())
+
+      transport.log('INFO', 'm', {
+        map: new Map([['k', EMAIL]]),
+        plain: EMAIL,
+        user: Object.assign(new Owner(), { email: EMAIL }),
+        withJson: { toJSON: () => ({ e: EMAIL }) }
+      })
+      await transport.flush()
+
+      const body = stub.calls.map(call => call.body).join('')
+      expect(body).not.toContain(EMAIL)
+      expect(body.split(EMAIL_MASK)).toHaveLength(5)
+    } finally {
+      stub.restore()
+    }
+  })
+})
+
+const IDENTITY_REDACTOR: NeuralRedactor = {
+  redaction: (text: string) => Promise.resolve({ redactedText: text })
+}
+
+const throwing = (message: string) => (): never => {
+  throw new Error(message)
+}
+
+const unreadableValues: [string, () => object][] = [
+  [
+    'a class instance with a throwing getter',
+    () =>
+      Object.defineProperty(new Owner(), 'balance', {
+        enumerable: true,
+        get: throwing('locked')
+      })
+  ],
+  [
+    'a Proxy whose ownKeys throws',
+    () => new Proxy(new Owner(), { ownKeys: throwing('no keys') })
+  ],
+  [
+    'a Map with a key that cannot become a string',
+    () => new Map([[{ toString: throwing('no string') }, 'Anna Müller']])
+  ]
+]
+
+const unreadableCases = unreadableValues.flatMap(([label, create]) =>
+  (['drop', 'forward'] as const).map(
+    onFailure => [label, onFailure, create] as const
+  )
+)
+
+describe('reads what a transport would fail to serialize', () => {
+  test.each(unreadableCases)(
+    'delivers %s as [Unserializable] and redacts the rest (onFailure: %s)',
+    async (_label, onFailure, create) => {
+      const meta = await deliveredMeta(
+        { user: 'Anna Müller', value: create() },
+        createStubRedactor(),
+        { onFailure }
+      )
+
+      expect(meta).toEqual({
+        user: '[GIVEN_NAME_1]',
+        value: '[Unserializable]'
+      })
+    }
+  )
+
+  test('still drops the record when the model fails inside a Map', async () => {
+    const sink = createSink()
+    const transport = withRedaction(sink, {
+      redaction: () => Promise.reject(new Error('model unavailable'))
+    })
+
+    transport.log('INFO', 'ok', { value: new Map([['owner', 'Anna Müller']]) })
+    await transport.flush()
+
+    expect(sink.records).toHaveLength(0)
+  })
+})
+
+const errorShapes: [string, () => Error][] = [
+  ['a plain Error', () => new Error('Anna Müller failed')],
+  [
+    'an Error with a cause',
+    () => new Error('outer', { cause: new Error('Anna Müller inner') })
+  ],
+  [
+    'an Error subclass with its own name and fields',
+    () =>
+      Object.assign(new TypeError('Anna Müller'), {
+        name: 'NotFoundError',
+        status: 404
+      })
+  ],
+  [
+    'an Error with an extra own field',
+    () => Object.assign(new Error('failed'), { user: 'Anna Müller' })
+  ]
+]
+
+describe('keeps the serialized shape of an Error', () => {
+  test.each(errorShapes)(
+    '%s inside a Map serializes as the original does',
+    async (_label, create) => {
+      const original = new Map([['error', create()]])
+      const meta = await deliveredMeta({ value: original }, IDENTITY_REDACTOR)
+
+      expect(stringifyForLog(meta.value)).toBe(stringifyForLog(original))
+    }
+  )
+
+  test('a redacted Error inside a Set serializes without the source location', async () => {
+    const meta = await deliveredMeta({
+      value: new Set([new Error('Anna Müller failed')])
+    })
+
+    expect(stringifyForLog(meta.value)).toBe(
+      '[{"message":"[GIVEN_NAME_1] failed","name":"Error"}]'
+    )
+  })
+})
+
+describe('unboxes primitive wrappers as JSON does', () => {
+  test('redacts a String object as one string', async () => {
+    const redactor = createStubRedactor()
+    const meta = await deliveredMeta(
+      { value: new Object('Anna Müller') },
+      redactor
+    )
+
+    expect(meta.value).toBe('[GIVEN_NAME_1]')
+    expect(redactor.calls.map(call => call.text)).toEqual(['ok', 'Anna Müller'])
+  })
+
+  test('delivers Number, Boolean and BigInt objects as their primitives', async () => {
+    const meta = await deliveredMeta({
+      big: new Object(12n),
+      flag: new Object(false),
+      count: new Object(3)
+    })
+
+    expect(meta).toEqual({ big: 12n, count: 3, flag: false })
+    expect(stringifyForLog(meta)).toBe('{"big":"12","flag":false,"count":3}')
+  })
+})
+
+describe('calls toJSON as JSON.stringify does', () => {
+  test('does not call toJSON again on the result of toJSON', async () => {
+    const recursive: { toJSON: () => unknown } = {
+      toJSON: () => ({ toJSON: recursive.toJSON })
+    }
+    const meta = await deliveredMeta({ user: 'Anna Müller', value: recursive })
+
+    expect(meta.user).toBe('[GIVEN_NAME_1]')
+    expect(stringifyForLog(meta.value)).toBe(stringifyForLog(recursive))
+  })
+
+  test('a toJSON result that carries its own toJSON is delivered without it', async () => {
+    const value = {
+      toJSON: () => ({ name: 'Anna Müller', toJSON: () => 'Anna Müller' })
+    }
+    const meta = await deliveredMeta({ value })
+
+    expect(stringifyForLog(meta.value)).toBe('{"name":"[GIVEN_NAME_1]"}')
+  })
+
+  test('a Map entry named toJSON does not become the toJSON of what is delivered', async () => {
+    const value = new Map<string, unknown>([
+      ['owner', 'Anna Müller'],
+      ['toJSON', () => 'Anna Müller']
+    ])
+    const meta = await deliveredMeta({ value })
+
+    expect(stringifyForLog(meta.value)).toBe('{"owner":"[GIVEN_NAME_1]"}')
+  })
+
+  test('passes the property key to toJSON', async () => {
+    const keyed = { toJSON: (key: string) => `${key} of Anna Müller` }
+    const meta = await deliveredMeta({ list: [keyed], named: keyed })
+
+    expect(meta).toEqual({
+      list: ['0 of [GIVEN_NAME_1]'],
+      named: 'named of [GIVEN_NAME_1]'
+    })
   })
 })

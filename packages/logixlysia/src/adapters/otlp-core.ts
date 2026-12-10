@@ -6,7 +6,9 @@ import {
   isPlainObject,
   OTEL_SEVERITY,
   stripTrailingSlashes,
-  toUnixNanos
+  toUnixNanos,
+  transportError,
+  tryParseUrl
 } from './shared'
 import type {
   AdapterTransport,
@@ -18,10 +20,16 @@ import type {
 import { traceIds } from './trace-ids'
 
 interface OtlpAnyValue {
+  arrayValue?: { values: OtlpAnyValue[] }
   boolValue?: boolean
   doubleValue?: number
   intValue?: string
   stringValue?: string
+}
+
+interface OtlpAttribute {
+  key: string
+  value: OtlpAnyValue
 }
 
 const toOtlpValue = (value: FlatValue): OtlpAnyValue => {
@@ -36,13 +44,67 @@ const toOtlpValue = (value: FlatValue): OtlpAnyValue => {
   return { stringValue: value }
 }
 
-const toOtlpAttributes = (
-  flat: Record<string, FlatValue>
-): { key: string; value: OtlpAnyValue }[] =>
+const toOtlpAttributes = (flat: Record<string, FlatValue>): OtlpAttribute[] =>
   Object.entries(flat).map(([key, value]) => ({
     key,
     value: toOtlpValue(value)
   }))
+
+const asString = (value: FlatValue | undefined): OtlpAnyValue | undefined =>
+  typeof value === 'string' ? { stringValue: value } : undefined
+
+const asInteger = (value: FlatValue | undefined): OtlpAnyValue | undefined =>
+  Number.isSafeInteger(value) ? { intValue: String(value) } : undefined
+
+// The methods the HTTP conventions name. A job or WebSocket record carries a
+// made-up request with another method, and must not read as an HTTP request.
+const HTTP_METHODS = new Set([
+  'CONNECT',
+  'DELETE',
+  'GET',
+  'HEAD',
+  'OPTIONS',
+  'PATCH',
+  'POST',
+  'PUT',
+  'QUERY',
+  'TRACE'
+])
+
+const semconvAttributes = (
+  flat: Record<string, FlatValue>
+): OtlpAttribute[] => {
+  const method = flat['request.method']
+  const isHttp = typeof method === 'string' && HTTP_METHODS.has(method)
+  const rawUrl = flat['request.url']
+  const url =
+    isHttp && typeof rawUrl === 'string' ? tryParseUrl(rawUrl) : undefined
+  const query = url?.search.slice(1)
+  const finishReason = flat['context.ai.finishReason']
+  const candidates: [key: string, value: OtlpAnyValue | undefined][] = [
+    ['http.request.method', isHttp ? asString(method) : undefined],
+    ['url.path', url && { stringValue: url.pathname }],
+    ['url.scheme', url && { stringValue: url.protocol.slice(0, -1) }],
+    ['url.query', query ? { stringValue: query } : undefined],
+    ['http.response.status_code', isHttp ? asInteger(flat.status) : undefined],
+    ['exception.type', asString(flat['error.name'])],
+    ['exception.message', asString(flat['error.message'])],
+    ['exception.stacktrace', asString(flat['error.stack'])],
+    ['gen_ai.request.model', asString(flat['context.ai.model'])],
+    ['gen_ai.provider.name', asString(flat['context.ai.provider'])],
+    ['gen_ai.usage.input_tokens', asInteger(flat['context.ai.inputTokens'])],
+    ['gen_ai.usage.output_tokens', asInteger(flat['context.ai.outputTokens'])],
+    [
+      'gen_ai.response.finish_reasons',
+      typeof finishReason === 'string'
+        ? { arrayValue: { values: [{ stringValue: finishReason }] } }
+        : undefined
+    ]
+  ]
+  return candidates.flatMap(([key, value]) =>
+    value && !Object.hasOwn(flat, key) ? [{ key, value }] : []
+  )
+}
 
 const TRACE_FLAGS = /^[\da-f]{2}$/u
 const HEX_RADIX = 16
@@ -107,6 +169,7 @@ export interface OtlpCoreInput {
   name: string
   options: BatchTransportOptions
   resourceAttributes: Record<string, string>
+  semanticConventions?: boolean
   serviceName: string
   url: string
 }
@@ -124,6 +187,17 @@ export const mergeHeaders = (
 }
 
 export const createOtlpCore = (input: OtlpCoreInput): AdapterTransport => {
+  const { semanticConventions } = input
+  if (
+    semanticConventions !== undefined &&
+    typeof semanticConventions !== 'boolean'
+  ) {
+    throw transportError(
+      input.name,
+      `semanticConventions must be true or false, got ${semanticConventions === null ? 'null' : typeof semanticConventions}`
+    )
+  }
+
   const resourceAttributes = toOtlpAttributes({
     ...input.resourceAttributes,
     'service.name': input.serviceName
@@ -134,6 +208,14 @@ export const createOtlpCore = (input: OtlpCoreInput): AdapterTransport => {
     return input.attributes ? { ...flat, ...input.attributes(entry) } : flat
   }
 
+  const recordOtlpAttributes = (entry: LogEntry): OtlpAttribute[] => {
+    if (semanticConventions !== true) {
+      return toOtlpAttributes(recordAttributes(entry))
+    }
+    const flat = recordAttributes(entry)
+    return [...toOtlpAttributes(flat), ...semconvAttributes(flat)]
+  }
+
   const body = (entries: LogEntry[]): string =>
     JSON.stringify({
       resourceLogs: [
@@ -142,7 +224,7 @@ export const createOtlpCore = (input: OtlpCoreInput): AdapterTransport => {
           scopeLogs: [
             {
               logRecords: entries.map(entry => ({
-                attributes: toOtlpAttributes(recordAttributes(entry)),
+                attributes: recordOtlpAttributes(entry),
                 body: { stringValue: defaultBody(entry) },
                 ...traceFields(entry.meta),
                 severityNumber: OTEL_SEVERITY[entry.level],
