@@ -492,6 +492,86 @@ describe('redactString', () => {
   })
 })
 
+describe('redactString: query values by name', () => {
+  test('masks a signature and a token in a URL quoted in an error message', () => {
+    const signature = 'ab'.repeat(32)
+    expect(
+      redactString(
+        `fetch failed https://bucket.example/o?X-Amz-Signature=${signature}&token=zzzzzzzzzz rest`
+      )
+    ).toBe(
+      'fetch failed https://bucket.example/o?X-Amz-Signature=[REDACTED]&token=[REDACTED] rest'
+    )
+  })
+
+  test('masks a short path that holds nothing else to mask', () => {
+    expect(redactString('/cb?token=abc')).toBe('/cb?token=[REDACTED]')
+  })
+
+  test('keeps the closing quote of a URL inside JSON', () => {
+    expect(
+      redactString('{"url":"https://x.example/cb?api_key=PLAIN&page=2"}')
+    ).toBe('{"url":"https://x.example/cb?api_key=[REDACTED]&page=2"}')
+  })
+
+  test.each([
+    ['/cb?token=abc#done', '/cb?token=[REDACTED]#done'],
+    ['/a;jsessionid=XYZ?x=1', '/a;jsessionid=[REDACTED]'],
+    ['/cb?to%6Ben=abc', '/cb?to%6Ben=[REDACTED]'],
+    ['/cb?api%5Fkey=abc', '/cb?api%5Fkey=[REDACTED]']
+  ])('masks %s', (input, expected) => {
+    expect(redactString(input)).toBe(expected)
+  })
+
+  test('masks a query name listed in redactKeys', () => {
+    expect(
+      redactString('/cb?customerRef=abc', undefined, ['customer-ref'])
+    ).toBe('/cb?customerRef=[REDACTED]')
+  })
+
+  test.each([
+    'what? x=1',
+    '/cb?page=2&sort=asc',
+    'a ? b = c',
+    '?token=',
+    'a=1 b=2',
+    'token=abc'
+  ])('keeps %p as written', input => {
+    expect(redactString(input)).toBe(input)
+  })
+
+  test('leaves a masked key as one marker', () => {
+    const key = `${['gh', 'p_'].join('')}${'A1b2'.repeat(9)}`
+    const out = redactString(`see /cb?token=${key}`)
+    expect(out).toBe('see /cb?token=[REDACTED]')
+    expect(out.split('[REDACTED]')).toHaveLength(2)
+  })
+
+  test('still applies a caller pattern that spans the name and the value', () => {
+    expect(
+      redactString('/cb?token=cust_ab12', [/token=cust_[a-z0-9]+/gu])
+    ).not.toContain('cust_ab12')
+  })
+
+  test.each([
+    ['Bearer', 'abcdef12345'],
+    ['Basic', 'dXNlcjpwYXNz']
+  ])('still masks a %s credential after a sensitive name', (scheme, value) => {
+    expect(redactString(`/cb?authorization=${scheme} ${value}`)).not.toContain(
+      value
+    )
+  })
+
+  test('masks query values in a record and in an error message', () => {
+    expect(
+      redact({ url: 'https://x.example/cb?api_key=PLAINVALUE123&sig=SIGVALUE' })
+    ).toEqual({ url: 'https://x.example/cb?api_key=[REDACTED]&sig=[REDACTED]' })
+    expect(
+      (redact(new Error('GET /o?token=abc failed')) as Error).message
+    ).toBe('GET /o?token=[REDACTED] failed')
+  })
+})
+
 describe('a redactPatterns match that includes a key', () => {
   /** Joined at runtime: a secret scanner reads a whole key id literal as a leaked key. */
   const awsKeyId = ['AK', 'IA', 'Q7ZX2M9PLT4RW8YB'].join('')

@@ -41,6 +41,14 @@ const JWT_REGEX = new RegExp(
   'gu'
 )
 /**
+ * A `name=value` pair after `?`, `&` or `;`. Each class stops at the next
+ * separator, so every character is scanned a bounded number of times. The
+ * value leaves out quotes and angle brackets, which a URL never holds
+ * unescaped, so a URL quoted in JSON or HTML keeps its closing quote.
+ */
+const QUERY_PAIR_REGEX = /[?&;][^\s=&;#?"'<>]+=[^\s&;#"'<>]*/gu
+const QUERY_MARK_REGEX = /\?/u
+/**
  * `://user:password@` in free text (the user part may be empty, as in a Redis
  * URL); a password is a secret whatever it looks like. The scheme in front is
  * checked by `endsWithUrlScheme` instead of matched here: a pattern that
@@ -643,9 +651,44 @@ const maskKeysAndPatterns = (
   return result
 }
 
+const decodeOrRaw = (segment: string): string => {
+  try {
+    return decodeURIComponent(segment)
+  } catch {
+    return segment
+  }
+}
+
+const isSensitiveQueryName = (
+  name: string,
+  keys?: readonly string[]
+): boolean => isSensitiveKey(decodeOrRaw(name.replaceAll('+', ' ')), keys)
+
+const replaceSensitiveQueryValues = (
+  text: string,
+  keys?: readonly string[]
+): string =>
+  text.replaceAll(QUERY_PAIR_REGEX, pair => {
+    const equals = pair.indexOf('=')
+    return equals < pair.length - 1 &&
+      isSensitiveQueryName(pair.slice(1, equals), keys)
+      ? `${pair.slice(0, equals + 1)}${REDACTED_TEXT}`
+      : pair
+  })
+
+// Only text with a `?` and an `=` holds a query.
+const maskSensitiveQueryValues = (
+  text: string,
+  keys?: readonly string[]
+): string =>
+  text.includes('?') && text.includes('=')
+    ? replaceSensitiveQueryValues(text, keys)
+    : text
+
 export const redactString = (
   text: string,
-  patterns?: readonly RegExp[]
+  patterns?: readonly RegExp[],
+  keyNames?: readonly string[]
 ): string => {
   const textMayHoldSecret = mayHoldSecret(text)
   // Short text holds a key only where `mayHoldKey` says so, and a private key
@@ -674,7 +717,11 @@ export const redactString = (
   }
 
   if (result === text ? !textMayHoldSecret : !mayHoldSecret(result)) {
-    return result
+    // Only text with a `?` holds a query. Text here has at most 256
+    // characters, where one regex test costs about what `includes` does.
+    return QUERY_MARK_REGEX.test(result)
+      ? replaceSensitiveQueryValues(result, keyNames)
+      : result
   }
 
   // A pattern is skipped only when the text lacks what every match contains.
@@ -711,8 +758,13 @@ export const redactString = (
     result = redactHttpCredentials(result)
   }
 
-  return result
+  // Last, so the rules above still see a value as logged: masking
+  // `authorization=Bearer` first would hide the token after it from them.
+  return maskSensitiveQueryValues(result, keyNames)
 }
+
+const redactText = (text: string, rules?: RedactRules): string =>
+  redactString(text, rules?.patterns, rules?.keys)
 
 /**
  * The host cannot hold `[REDACTED]`: `[` opens an IPv6 literal. Userinfo would
@@ -723,11 +775,7 @@ const URL_SAFE_REDACT = 'redacted'
 const redactUrlAuthoritySegment = (
   value: string,
   rules?: RedactRules
-): string =>
-  redactString(value, rules?.patterns).replaceAll(
-    REDACTED_TEXT,
-    URL_SAFE_REDACT
-  )
+): string => redactText(value, rules).replaceAll(REDACTED_TEXT, URL_SAFE_REDACT)
 
 const redactSearchParams = (
   params: URLSearchParams,
@@ -739,23 +787,15 @@ const redactSearchParams = (
       key,
       isSensitiveKey(key, rules?.keys)
         ? URL_SAFE_REDACT
-        : redactString(value, rules?.patterns)
+        : redactText(value, rules)
     )
   }
   return result
 }
 
-const decodeOrRaw = (segment: string): string => {
-  try {
-    return decodeURIComponent(segment)
-  } catch {
-    return segment
-  }
-}
-
 const redactPathSegment = (segment: string, rules?: RedactRules): string => {
   const decoded = decodeOrRaw(segment)
-  const redacted = redactString(decoded, rules?.patterns)
+  const redacted = redactText(decoded, rules)
   if (decoded === segment) {
     return redacted
   }
@@ -786,10 +826,10 @@ const redactRequestUrl = (urlString: string, rules?: RedactRules): string => {
     if (query !== u.searchParams.toString()) {
       u.search = query
     }
-    u.hash = redactString(u.hash, rules?.patterns)
+    u.hash = redactText(u.hash, rules)
     return u.toString()
   } catch {
-    return redactString(urlString, rules?.patterns).replaceAll(
+    return redactText(urlString, rules).replaceAll(
       REDACTED_TEXT,
       URL_SAFE_REDACT
     )
@@ -833,7 +873,7 @@ const isQueryUnchanged = (query: string, rules?: RedactRules): boolean => {
     const value = equals === -1 ? '' : pair.slice(equals + 1)
     if (
       isSensitiveKey(name, rules?.keys) ||
-      redactString(value, rules?.patterns) !== value
+      redactText(value, rules) !== value
     ) {
       return false
     }
@@ -860,7 +900,7 @@ const redactSerializedUrl = (url: string, rules?: RedactRules): string => {
     return redactRequestUrl(url, rules)
   }
   for (const part of [host, ...path.split('/')]) {
-    if (redactString(part, rules?.patterns) !== part) {
+    if (redactText(part, rules) !== part) {
       return redactRequestUrl(url, rules)
     }
   }
@@ -901,7 +941,7 @@ const redactRelativeUrl = (value: string, rules?: RedactRules): string => {
         return pair
       }
       const key = pair.slice(0, equals)
-      return isSensitiveKey(decodeOrRaw(key.replaceAll('+', ' ')), rules?.keys)
+      return isSensitiveQueryName(key, rules?.keys)
         ? `${key}=${URL_SAFE_REDACT}`
         : pair
     })
@@ -921,7 +961,7 @@ const redactHeaderValue = (
     return REDACTED_TEXT
   }
   if (!URL_VALUED_HEADERS.has(name.toLowerCase())) {
-    return redactString(value, rules?.patterns)
+    return redactText(value, rules)
   }
   if (!URL.canParse(value)) {
     return redactRelativeUrl(value, rules)
@@ -995,7 +1035,7 @@ const walker = {
     inProgress: WeakSet<object>,
     rules?: RedactRules
   ): Error & Record<string, unknown> => {
-    const redactedMessage = redactString(originalError.message, rules?.patterns)
+    const redactedMessage = redactText(originalError.message, rules)
     const proto = Object.getPrototypeOf(originalError) as object
     const newError = Object.create(proto) as Error & Record<string, unknown>
 
@@ -1013,7 +1053,7 @@ const walker = {
     defineOwn('message', redactedMessage)
     defineOwn('name', originalError.name)
     if (originalError.stack !== undefined) {
-      defineOwn('stack', redactString(originalError.stack, rules?.patterns))
+      defineOwn('stack', redactText(originalError.stack, rules))
     }
     if (originalError instanceof DOMException) {
       // The copy has no DOMException internal slot, so the prototype's `code`
@@ -1157,7 +1197,7 @@ const walker = {
     rules?: RedactRules
   ): unknown => {
     if (typeof value === 'string') {
-      return redactString(value, rules?.patterns)
+      return redactText(value, rules)
     }
 
     if (value === null || typeof value !== 'object') {
@@ -1259,7 +1299,7 @@ export const redactRequest = (
       headers ??= redactHeaders(request.headers, rules)
       return headers
     },
-    method: redactString(request.method, rules?.patterns),
+    method: redactText(request.method, rules),
     url: redactSerializedUrl(request.url, rules)
   }
 }
