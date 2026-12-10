@@ -44,6 +44,8 @@ Each lifecycle event logs with HTTP method `WS`, the route path, the connection'
 
 With [`requestId`](/docs/features/request-id) on, each lifecycle line also carries the `requestId` of the upgrade request in its context, so one id joins the upgrade's HTTP line and every line of the connection.
 
+The upgrade's HTTP line logs status `101` once the socket is open, and `400` when the server refuses the upgrade.
+
 A hook that throws or rejects gets an `ERROR` line in place of its usual line. Its message names the hook and the error, for example `WebSocket message hook failed: boom`, so a log file shows the cause as well. The line carries the error in its `error` field, as an HTTP error line does, and no status, since the client was sent none; the error still reaches Elysia's `onError`. An `open` or `message` hook that returns a plain generator is logged when its iteration ends, so the connection's age on that line includes the time spent sending, and a throw inside the generator gets the same `ERROR` line. A generator Elysia never finishes gets no line. Any other result is logged when the hook returns or its promise settles. A `close` hook does not wait on a generator it returns: it is logged when it returns or its promise settles, whatever it returned, and the connection's context is cleared then.
 
 ## Request context on WebSockets
