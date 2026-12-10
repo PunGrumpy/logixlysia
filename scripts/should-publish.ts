@@ -33,7 +33,7 @@ const isOnNpm = async (version: string): Promise<boolean> => {
 
 // npm answers 404 for a few minutes while it keeps a fresh publish staged,
 // so the registry alone would publish again and fail with E409. The tag is
-// pushed in the same step as the publish, so it closes that window.
+// pushed by the step after the publish, and closes that window once it is.
 const isTaggedOnOrigin = (tag: string): boolean => {
   try {
     execFileSync(
