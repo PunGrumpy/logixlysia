@@ -588,7 +588,7 @@ const validateOptionTypes = (config: Options['config']): void => {
 }
 
 const MAX_FILE_MODE = 0o7777
-const OCTAL_MODE = /^[0-7]{1,4}$/u
+const OCTAL_MODE = /^0*[0-7]{1,4}$/u
 
 type ValueCheck = 'valid' | 'wrong type' | 'out of range'
 

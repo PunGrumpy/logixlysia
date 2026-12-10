@@ -252,14 +252,12 @@ describe('option types checked when the plugin is created', () => {
     ['logFileMode', '0o600', '"0o600"'],
     ['logFileMode', 'rw', '"rw"'],
     ['logFileMode', '08', '"08"'],
-    ['logFileMode', '00600', '"00600"'],
     ['logDirMode', -1, '-1'],
     ['logDirMode', 0o1_0000, '4096'],
     ['logDirMode', 1.5, '1.5'],
     ['logDirMode', '0o600', '"0o600"'],
     ['logDirMode', 'rw', '"rw"'],
-    ['logDirMode', '08', '"08"'],
-    ['logDirMode', '00600', '"00600"']
+    ['logDirMode', '08', '"08"']
   ] as const)('rejects %s %p', (option, value, shown) => {
     expectRangeError(
       { config: { [option]: value as never } },
@@ -354,6 +352,18 @@ describe('option types checked when the plugin is created', () => {
     expect(config?.logFileMode).toBe(0o640)
     expect(config?.logDirMode).toBe(0o750)
   })
+
+  test.each(['00600', '000640'])(
+    'reads %p with extra leading zeros as octal',
+    mode => {
+      const { config } = resolveOptions({
+        config: { logDirMode: mode as never, logFileMode: mode as never }
+      })
+      const expected = Number.parseInt(mode, 8)
+      expect(config?.logFileMode).toBe(expected)
+      expect(config?.logDirMode).toBe(expected)
+    }
+  )
 
   test('rejects logQueryParams read as the string "false" from the environment', () => {
     expect(() =>
