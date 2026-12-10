@@ -19,10 +19,27 @@ const HTTP_INGESTION_BLOCKED = 260
 
 const PUSH_PATH = '/loki/api/v1/push'
 const DEFAULT_SERVICE_NAME = 'logixlysia'
+const LABEL_NAME = /^[a-zA-Z_][a-zA-Z0-9_]*$/u
 
 const recordService = (entry: LogEntry): string | undefined => {
   const { service } = entry.meta
   return typeof service === 'string' && service !== '' ? service : undefined
+}
+
+// Loki answers a bad label name with a 400 it marks as not retryable,
+// and the labels never change, so every push would fail.
+const assertSendableLabels = (labels: Record<string, string>): void => {
+  for (const [name, value] of Object.entries(labels)) {
+    if (!LABEL_NAME.test(name) || name.startsWith('__')) {
+      throw transportError(
+        'Loki',
+        `invalid label name '${name}': Loki accepts names that match [a-zA-Z_][a-zA-Z0-9_]* and do not start with __`
+      )
+    }
+    if (typeof value !== 'string') {
+      throw transportError('Loki', `label '${name}' must have a string value`)
+    }
+  }
 }
 
 interface StreamBucket {
@@ -35,7 +52,8 @@ export interface LokiTransportOptions extends BatchTransportOptions {
   /**
    * Extra static stream labels. Keep these low-cardinality — per-request
    * values belong in the log line, not in labels. `level` is always the
-   * record's level.
+   * record's level. Names must match `[a-zA-Z_][a-zA-Z0-9_]*` and not start
+   * with `__`; an invalid name throws when the transport is created.
    */
   labels?: Record<string, string>
   /**
@@ -74,7 +92,8 @@ export interface LokiTransportOptions extends BatchTransportOptions {
  * with `service_name` and `level` (plus your static labels); the log line is
  * the message and full meta object as JSON, ready for LogQL's `| json`.
  *
- * @throws {Error} When no URL is configured.
+ * @throws {Error} When no URL is configured, or a label name or value is one
+ * Loki rejects.
  */
 export const createLokiTransport = (
   options: LokiTransportOptions = {}
@@ -86,6 +105,7 @@ export const createLokiTransport = (
       'missing URL. Set LOKI_URL or pass url to createLokiTransport()'
     )
   }
+  assertSendableLabels(options.labels ?? {})
   const configuredServiceName =
     options.serviceName ??
     options.labels?.service_name ??
