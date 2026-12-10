@@ -103,6 +103,7 @@ The attributes are added next to the usual ones and nothing is renamed. A key th
 | `gen_ai.usage.output_tokens` | `context.ai.outputTokens` | Development |
 | `gen_ai.response.finish_reasons` | `context.ai.finishReason`, as a one-element array | Development |
 
+- The `http.*` and `url.*` attributes are added only when `request.method` is a standard HTTP method. A [`runJob`](/docs/features/background-jobs) line and a WebSocket line carry `JOB` or `WS` there and get none of them, so they do not show up as HTTP requests. A request with a non-standard method such as `PURGE` gets none either.
 - The `url.*` attributes come from the record's `request.url`. Transports get the URL without its query string unless [`logQueryParams`](/docs/configuration#logqueryparams) is on, so `url.query` appears only then, and it is the redacted query when [`autoRedact`](/docs/configuration#autoredact) is on.
 - `http.response.status_code` and the token counts are sent as integers.
 - The `gen_ai.*` names are in development in the OpenTelemetry GenAI conventions and may be renamed upstream.

@@ -732,10 +732,42 @@ describe('semanticConventions', () => {
     expect(valueOf(attributes, 'url.scheme')).toEqual({ stringValue: 'http' })
   })
 
+  test.each(['JOB', 'WS'])(
+    'a %s record gets no HTTP or URL attributes',
+    async method => {
+      const { attributes } = await sentRecord(
+        {
+          error: { message: 'kaboom', name: 'Error' },
+          request: { method, url: 'http://logixlysia.local/nightly-sync' },
+          status: 500
+        },
+        { semanticConventions: true },
+        'ERROR',
+        'kaboom'
+      )
+
+      const keys = keysOf(attributes)
+      expect(keys).not.toContain('http.request.method')
+      expect(keys).not.toContain('url.path')
+      expect(keys).not.toContain('url.scheme')
+      expect(keys).not.toContain('http.response.status_code')
+      expect(valueOf(attributes, 'request.method')).toEqual({
+        stringValue: method
+      })
+      expect(valueOf(attributes, 'exception.type')).toEqual({
+        stringValue: 'Error'
+      })
+    }
+  )
+
   test('adds the exception attributes to an error line', async () => {
     const stack = 'TypeError: kaboom\n    at x'
     const { attributes } = await sentRecord(
-      { error: { message: 'kaboom', name: 'TypeError', stack }, status: 500 },
+      {
+        error: { message: 'kaboom', name: 'TypeError', stack },
+        request: { method: 'POST', url: 'http://localhost/orders' },
+        status: 500
+      },
       { semanticConventions: true },
       'ERROR',
       'kaboom'

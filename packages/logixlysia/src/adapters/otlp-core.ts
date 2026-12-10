@@ -56,19 +56,37 @@ const asString = (value: FlatValue | undefined): OtlpAnyValue | undefined =>
 const asInteger = (value: FlatValue | undefined): OtlpAnyValue | undefined =>
   Number.isSafeInteger(value) ? { intValue: String(value) } : undefined
 
+// The methods the HTTP conventions name. A job or WebSocket record carries a
+// made-up request with another method, and must not read as an HTTP request.
+const HTTP_METHODS = new Set([
+  'CONNECT',
+  'DELETE',
+  'GET',
+  'HEAD',
+  'OPTIONS',
+  'PATCH',
+  'POST',
+  'PUT',
+  'QUERY',
+  'TRACE'
+])
+
 const semconvAttributes = (
   flat: Record<string, FlatValue>
 ): OtlpAttribute[] => {
+  const method = flat['request.method']
+  const isHttp = typeof method === 'string' && HTTP_METHODS.has(method)
   const rawUrl = flat['request.url']
-  const url = typeof rawUrl === 'string' ? tryParseUrl(rawUrl) : undefined
+  const url =
+    isHttp && typeof rawUrl === 'string' ? tryParseUrl(rawUrl) : undefined
   const query = url?.search.slice(1)
   const finishReason = flat['context.ai.finishReason']
   const candidates: [key: string, value: OtlpAnyValue | undefined][] = [
-    ['http.request.method', asString(flat['request.method'])],
+    ['http.request.method', isHttp ? asString(method) : undefined],
     ['url.path', url && { stringValue: url.pathname }],
     ['url.scheme', url && { stringValue: url.protocol.slice(0, -1) }],
     ['url.query', query ? { stringValue: query } : undefined],
-    ['http.response.status_code', asInteger(flat.status)],
+    ['http.response.status_code', isHttp ? asInteger(flat.status) : undefined],
     ['exception.type', asString(flat['error.name'])],
     ['exception.message', asString(flat['error.message'])],
     ['exception.stacktrace', asString(flat['error.stack'])],
