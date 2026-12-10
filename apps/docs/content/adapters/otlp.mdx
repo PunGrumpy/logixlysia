@@ -67,6 +67,7 @@ const otlp = createOtlpTransport({
 | `headers` | `Record<string, string>` | parsed from env | Extra request headers; overrides env headers per key |
 | `serviceName` | `string` | `logixlysia` | `service.name` resource attribute; falls back to `resourceAttributes['service.name']`, then `OTEL_SERVICE_NAME`, then `service.name` in `OTEL_RESOURCE_ATTRIBUTES` |
 | `resourceAttributes` | `Record<string, string>` | `OTEL_RESOURCE_ATTRIBUTES` | Extra OTLP resource attributes; `service.name` is used when `serviceName` is unset and wins over the environment variables |
+| `semanticConventions` | `boolean` | `false` | Also send OpenTelemetry semantic-convention attributes; see [Semantic conventions](#semantic-conventions) |
 
 Plus the shared options in the [overview table](/docs/adapters/overview#shared-behavior).
 
@@ -75,6 +76,39 @@ Plus the shared options in the [overview table](/docs/adapters/overview#shared-b
 Logs post to `{endpoint}/v1/logs`; the adapter appends `/v1/logs` unless the URL already ends with it. Levels map to OpenTelemetry severity numbers (`DEBUG` → 5, `INFO` → 9, `WARNING` → 13, `ERROR` → 17), and meta fields flatten into dot-notation attributes (`request.method`, `status`, `durationMs`, `context.requestId`, …).
 
 When the request context carries a valid `trace_id` (32 lowercase hex characters, not all zeros), it becomes the log record's native `traceId`, and `context.trace_flags` becomes `flags`. A valid `span_id` (16 lowercase hex characters, not all zeros), when present, becomes `spanId`. The `context.*` attributes are kept too. Backends join logs to traces on those native fields, so pair this with [`logixlysia/otel`](/docs/integrations/otel) or `traceparentEnricher()` to fill the context. With `traceparentEnricher()` alone the record carries the trace id and no span id, because the header's span belongs to the caller and is kept as `context.parent_span_id`.
+
+## Semantic conventions
+
+OpenTelemetry backends build their HTTP, error and LLM views from the [semantic-convention](https://opentelemetry.io/docs/specs/semconv/) attribute names. Set `semanticConventions: true` to send those names as well:
+
+```ts
+const otlp = createOtlpTransport({ semanticConventions: true })
+```
+
+The attributes are added next to the usual ones and nothing is renamed. A key the record already has is never overwritten, and a source that is missing or has another type adds nothing.
+
+| Attribute | Source in the record | Stability |
+| --- | --- | --- |
+| `http.request.method` | `request.method` | Stable |
+| `url.path` | path of `request.url` | Stable |
+| `url.scheme` | scheme of `request.url`, such as `https` | Stable |
+| `url.query` | query of `request.url`, without `?`, when there is one | Stable |
+| `http.response.status_code` | `status` | Stable |
+| `exception.type` | `error.name` | Stable |
+| `exception.message` | `error.message` | Stable |
+| `exception.stacktrace` | `error.stack` | Stable |
+| `gen_ai.request.model` | `context.ai.model` | Development |
+| `gen_ai.provider.name` | `context.ai.provider` | Development |
+| `gen_ai.usage.input_tokens` | `context.ai.inputTokens` | Development |
+| `gen_ai.usage.output_tokens` | `context.ai.outputTokens` | Development |
+| `gen_ai.response.finish_reasons` | `context.ai.finishReason`, as a one-element array | Development |
+
+- The `http.*` and `url.*` attributes are added only when `request.method` is a standard HTTP method. A [`runJob`](/docs/features/background-jobs) line and a WebSocket line carry `JOB` or `WS` there and get none of them, so they do not show up as HTTP requests. A request with a non-standard method such as `PURGE` gets none either.
+- The `url.*` attributes come from the record's `request.url`. Transports get the URL without its query string unless [`logQueryParams`](/docs/configuration#logqueryparams) is on, so `url.query` appears only then, and it is the redacted query when [`autoRedact`](/docs/configuration#autoredact) is on.
+- `http.response.status_code` and the token counts are sent as integers.
+- The `gen_ai.*` names are in development in the OpenTelemetry GenAI conventions and may be renamed upstream.
+- `context.ai` holds the request's totals and the last call's model, provider and finish reason, while the conventions describe one model call.
+- `gen_ai.provider.name` is the AI SDK's provider string, such as `openai.chat`, which may differ from the conventions' well-known values such as `openai`.
 
 ## Vendor Examples
 

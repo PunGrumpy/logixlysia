@@ -48,6 +48,15 @@ export interface OtlpTransportOptions extends BatchTransportOptions {
    */
   resourceAttributes?: Record<string, string>
   /**
+   * Also send OpenTelemetry semantic-convention attributes next to the
+   * usual ones: `http.request.method`, `url.path`, `url.scheme`,
+   * `url.query`, `http.response.status_code`, `exception.*` and `gen_ai.*`.
+   * Nothing is renamed. The `gen_ai.*` names are still in development
+   * upstream and may change.
+   * @default false
+   */
+  semanticConventions?: boolean
+  /**
    * Value of the `service.name` resource attribute.
    * Falls back to `service.name` in `resourceAttributes`, then
    * `OTEL_SERVICE_NAME`, then `service.name` in `OTEL_RESOURCE_ATTRIBUTES`.
@@ -102,6 +111,7 @@ export const createOtlpTransport = (
     name: 'OTLP',
     options,
     resourceAttributes: { ...envAttributes, ...options.resourceAttributes },
+    semanticConventions: options.semanticConventions,
     serviceName:
       options.serviceName ??
       options.resourceAttributes?.['service.name'] ??

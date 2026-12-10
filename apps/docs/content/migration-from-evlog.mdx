@@ -128,7 +128,7 @@ evlog **drains** map to Logixlysia **adapters**, which are transports:
 | `evlog/datadog` | `createDatadogTransport()` from `logixlysia/datadog` |
 | `evlog/hyperdx` | `createHyperDXTransport()` from `logixlysia/hyperdx` |
 | `evlog/loki` | `createLokiTransport()` from `logixlysia/loki` |
-| `evlog/otlp` | `createOtlpTransport()` from `logixlysia/otlp` |
+| `evlog/otlp` | `createOtlpTransport()` from `logixlysia/otlp`. The drain's `semanticConventions` option maps to the option of the same name: Logixlysia adds the convention names next to its own attributes, and does not add a `deployment.environment.name` resource attribute, so pass that in `resourceAttributes` |
 | `evlog/posthog` | `createPostHogLogsTransport()` from `logixlysia/posthog`, which sends to PostHog Logs as the drain does by default. For the drain's `mode: 'events'`, use `createPostHogTransport()` |
 | `evlog/sentry` | `createSentryTransport()` from `logixlysia/sentry` |
 
@@ -212,3 +212,16 @@ throw new HttpError(402, 'Card declined', {
 ```
 
 `code`, `why`, `fix`, and `link` appear in both the log and the response. `internal` appears only in the log.
+
+evlog's `defineErrorCatalog` maps to `defineErrors`: declare each error once and throw its factory, which builds an `HttpError` with the code `prefix + key`. The differences: there is no registry across modules, so pass a catalog to `listErrors` to list its codes; there are no tags and no client payload field; and a call site sets only `cause` and `internal`, not the message or the status.
+
+```ts
+import { defineErrors } from 'logixlysia'
+
+const PaymentErrors = defineErrors(
+  { CARD_DECLINED: { message: 'Card declined', status: 402 } },
+  { prefix: 'PAYMENT_' }
+)
+
+throw PaymentErrors.CARD_DECLINED({ internal: { gatewayCode: 'do_not_honor' } })
+```
