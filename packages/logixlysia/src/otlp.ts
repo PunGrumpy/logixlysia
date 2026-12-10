@@ -1,12 +1,6 @@
-import { createOtlpCore, mergeHeaders } from './adapters/otlp-core'
-import {
-  envString,
-  stripTrailingSlashes,
-  transportError
-} from './adapters/shared'
+import { createOtlpCore, logsUrl, mergeHeaders } from './adapters/otlp-core'
+import { envString, transportError } from './adapters/shared'
 import type { AdapterTransport, BatchTransportOptions } from './adapters/shared'
-
-const LOGS_PATH = '/v1/logs'
 
 /** W3C Baggage values are percent-encoded; keep the raw value if decoding fails. */
 const decodeValue = (value: string): string => {
@@ -34,11 +28,12 @@ const parseKeyValueList = (raw: string): Record<string, string> => {
 
 export interface OtlpTransportOptions extends BatchTransportOptions {
   /**
-   * OTLP HTTP base URL — the adapter appends `/v1/logs`. For a local
-   * collector this is typically `http://localhost:4318`.
+   * OTLP HTTP base URL — the adapter appends `/v1/logs` unless the URL
+   * already ends with it. For a local collector this is typically
+   * `http://localhost:4318`.
    * Falls back to `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` (used as-is, per the
-   * OpenTelemetry spec), then `OTEL_EXPORTER_OTLP_ENDPOINT` (with `/v1/logs`
-   * appended).
+   * OpenTelemetry spec), then `OTEL_EXPORTER_OTLP_ENDPOINT` (with the same
+   * `/v1/logs` rule).
    */
   endpoint?: string
   /**
@@ -63,7 +58,7 @@ export interface OtlpTransportOptions extends BatchTransportOptions {
 
 const resolveLogsUrl = (endpointOption: string | undefined): string => {
   if (endpointOption) {
-    return `${stripTrailingSlashes(endpointOption)}${LOGS_PATH}`
+    return logsUrl(endpointOption)
   }
   const logsEndpoint = envString('OTEL_EXPORTER_OTLP_LOGS_ENDPOINT')
   if (logsEndpoint) {
@@ -71,7 +66,7 @@ const resolveLogsUrl = (endpointOption: string | undefined): string => {
   }
   const genericEndpoint = envString('OTEL_EXPORTER_OTLP_ENDPOINT')
   if (genericEndpoint) {
-    return `${stripTrailingSlashes(genericEndpoint)}${LOGS_PATH}`
+    return logsUrl(genericEndpoint)
   }
   throw transportError(
     'OTLP',

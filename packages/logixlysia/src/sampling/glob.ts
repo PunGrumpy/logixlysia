@@ -4,6 +4,7 @@ const RECURSIVE_WILDCARD_SPLIT = /\*\*/u
 const ALPHANUMERIC_PATTERN = /[a-zA-Z0-9]/u
 const RECURSIVE_WILDCARD = /\*\*/gu
 const SINGLE_WILDCARD = /\*/gu
+const TRAILING_RECURSIVE_WILDCARD = '/**'
 const MAX_SINGLE_WILDCARDS_PER_SEGMENT = 2
 const MAX_MATCHED_PATHNAME_LENGTH = 2048
 
@@ -55,14 +56,20 @@ export const globToRegExp = (pattern: string): RegExp => {
     )
   }
 
+  // `/api/**` reads as "/api and everything under it", so the base path matches too.
+  const coversBasePath = pattern.endsWith(TRAILING_RECURSIVE_WILDCARD)
+  const body = coversBasePath
+    ? pattern.slice(0, -TRAILING_RECURSIVE_WILDCARD.length)
+    : pattern
+
   let source = ''
   let index = 0
 
-  while (index < pattern.length) {
-    const char = pattern[index]
+  while (index < body.length) {
+    const char = body[index]
 
     if (char === '*') {
-      const crossesSegments = pattern[index + 1] === '*'
+      const crossesSegments = body[index + 1] === '*'
       source += crossesSegments ? '.*' : '[^/]*'
       index += crossesSegments ? 2 : 1
       continue
@@ -76,6 +83,10 @@ export const globToRegExp = (pattern: string): RegExp => {
 
     source += escapeRegExp(char)
     index += 1
+  }
+
+  if (coversBasePath) {
+    source += '(?:/.*)?'
   }
 
   return new RegExp(`^${source}$`, 'u')

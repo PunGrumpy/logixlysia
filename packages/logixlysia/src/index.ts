@@ -101,7 +101,13 @@ const resolveHandledStatus = (
  * header key it wrote, so the response carries one id.
  */
 const requestStarts = new WeakMap<Request, bigint>()
-const lineOwners = new WeakMap<Request, symbol>()
+
+/**
+ * The instance that writes a dispatch's line, keyed like `chosenRequestIds`
+ * below: a Request forwarded to another app's `handle()` gets a line there
+ * and keeps its own here.
+ */
+const lineOwners = new WeakMap<object, symbol>()
 
 interface ChosenRequestId {
   /** The header key, as the instance that chose the id spelled it. */
@@ -165,14 +171,14 @@ interface RequestRecord {
 }
 
 /**
- * Whether what a request threw is a `status()` result, which is a response
- * and not an error. Inspecting a thrown value can itself throw (a getter on
- * a hand-built object), and that must never reach the request, so such a
- * value counts as an error.
+ * Whether what a request threw is an answer, a `Response` or a `status()`
+ * result, which Elysia sends as the response and is not an error. Inspecting
+ * a thrown value can itself throw (a getter on a hand-built object), and that
+ * must never reach the request, so such a value counts as an error.
  */
-const threwStatusResponse = (thrown: unknown): boolean => {
+const threwAnswer = (thrown: unknown): boolean => {
   try {
-    return isStatusResponse(thrown)
+    return thrown instanceof Response || isStatusResponse(thrown)
   } catch {
     return false
   }
@@ -716,10 +722,11 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
    * The final line for a request whose response Elysia has produced. Runs
    * once, with the status the client got. A request whose body is still
    * streaming is finished by the stream wrapper instead. A thrown value that
-   * is not Elysia's own status() result is an error whatever the status the
-   * client got (a later onError may have mapped it to a 3xx, or a streamed
-   * body may have failed after a 200 went out); a thrown status() result is
-   * an error only when its code says so.
+   * is neither a `Response` nor Elysia's own status() result is an error
+   * whatever the status the client got (a later onError may have mapped it to
+   * a 3xx, or a streamed body may have failed after a 200 went out); a thrown
+   * status() result is an error only when its code says so, and a thrown
+   * `Response` is logged like a returned one, its body left unread.
    */
   const finishRequest = (
     request: Request,
@@ -731,9 +738,12 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       return
     }
     record.phase = 'closed'
-    const answered = threwStatusResponse(record.error)
+    const answered = threwAnswer(record.error)
     const error = answered ? undefined : record.error
-    const owner = lineOwners.get(request)
+    const owner =
+      record.setHeaders === undefined
+        ? undefined
+        : lineOwners.get(record.setHeaders)
     const lineWrittenByAnotherInstance =
       record.seenByWrap && owner !== undefined && owner !== instance
     if (lineWrittenByAnotherInstance) {
@@ -758,7 +768,12 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
         error
       )
       if (!isExcluded(request)) {
-        if (record.error !== undefined && (status >= 400 || !answered)) {
+        // A thrown status() still takes its message from its body; a thrown
+        // Response is logged like a returned one, its body left unread.
+        const thrownLine = answered
+          ? status >= 400 && !(record.error instanceof Response)
+          : record.error !== undefined
+        if (thrownLine) {
           logger.handleHttpError(request, record.error, { ...store, status })
         } else if (!hidesAccessLine(request, status)) {
           emitAccessLine(request, status, store)
@@ -828,6 +843,20 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
   }
 
   /**
+   * Takes the dispatch's line for an instance the wrap did not see, unless
+   * another instance took it first. An instance whose wrap saw the request
+   * then only finalizes its record. The `set.headers` a hook gets stands for
+   * the dispatch until the record holds the one an earlier hook got: Elysia
+   * swaps in a new object when it maps a response with several cookies.
+   */
+  const claimLine = (record: RequestRecord, setHeaders: object): void => {
+    const dispatch = record.setHeaders ?? setHeaders
+    if (!lineOwners.has(dispatch)) {
+      lineOwners.set(dispatch, instance)
+    }
+  }
+
+  /**
    * Closes a request the wrap did not see: Elysia skips higher-order
    * functions with `aot: false`, and `group()` and `guard()` do not merge
    * them into the parent. The hooks then write the line.
@@ -835,12 +864,11 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
   const finishUnwrapped = (
     request: Request,
     record: RequestRecord,
+    setHeaders: object,
     status: number,
     responseHeaders?: Headers
   ): void => {
-    if (!lineOwners.has(request)) {
-      lineOwners.set(request, instance)
-    }
+    claimLine(record, setHeaders)
     finishRequest(request, record, status, responseHeaders)
     exitRequestScope()
   }
@@ -848,7 +876,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
   const closeUnwrappedLater = (
     request: Request,
     record: RequestRecord,
-    set: { status?: number | string }
+    set: { headers: object; status?: number | string }
   ): void => {
     const closeIfStillOpen = (): void => {
       if (record.phase === 'closed') {
@@ -858,7 +886,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
         set.status === undefined || set.status === null
           ? DEFAULT_STATUS
           : getStatusCode(set.status)
-      finishUnwrapped(request, record, status)
+      finishUnwrapped(request, record, set.headers, status)
     }
     setImmediate(() => {
       setImmediate(closeIfStillOpen)
@@ -1023,6 +1051,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
         finishUnwrapped(
           request,
           record,
+          set.headers,
           resolveHandledStatus(set.status, handled),
           handled instanceof Response ? handled.headers : undefined
         )
@@ -1045,6 +1074,12 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
         logger.handleHttpError(request, error, { beforeTime: record.startedAt })
         exitRequestScope()
       } else {
+        // An instance whose wrap saw the request finishes it before the close
+        // below runs, and must find the line taken. The line is taken here
+        // and not earlier, in the derive: an error hook registered before
+        // this instance can throw, and then no hook of this instance runs
+        // again to write the line it took.
+        claimLine(record, set.headers)
         // Compiled Elysia 1.x skips a scoped afterResponse after an error, so
         // the close onAfterResponse would do is also scheduled here.
         closeUnwrappedLater(request, record, set)
@@ -1076,7 +1111,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
           : undefined
       const status =
         setStatus === DEFAULT_STATUS && early ? early.status : setStatus
-      finishUnwrapped(request, record, status, early?.headers)
+      finishUnwrapped(request, record, set.headers, status, early?.headers)
     })
     .as(scope) as Logixlysia<TFields>
 
@@ -1135,6 +1170,7 @@ export type {
   EnricherResponseInput,
   FormattingConfig,
   HeadSamplingConfig,
+  LogDetails,
   LogFields,
   LogFilter,
   Logger,

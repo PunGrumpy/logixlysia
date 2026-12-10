@@ -164,6 +164,24 @@ const validateCustomLogFormat = (config: Options['config']): void => {
   }
 }
 
+const validateTimestamp = (config: Options['config']): void => {
+  const timestamp: unknown = config?.timestamp
+  if (timestamp === undefined) {
+    return
+  }
+  if (typeof timestamp !== 'object' || timestamp === null) {
+    return invalidFormatting(
+      `timestamp must be an object, got ${describeType(timestamp)}`
+    )
+  }
+  const { translateTime } = timestamp as { translateTime?: unknown }
+  if (translateTime !== undefined && typeof translateTime !== 'string') {
+    invalidFormatting(
+      `timestamp.translateTime must be a string, got ${describeType(translateTime)}`
+    )
+  }
+}
+
 const validateFormatting = (config: Options['config']): void => {
   const consoleFormat: unknown = config?.consoleFormat
   if (
@@ -188,6 +206,7 @@ const validateFormatting = (config: Options['config']): void => {
   }
 
   validateCustomLogFormat(config)
+  validateTimestamp(config)
 
   const slowThreshold = config?.slowThreshold
   const verySlowThreshold = config?.verySlowThreshold
@@ -528,6 +547,24 @@ const mergeConfig = (
   return merged
 }
 
+const OPTION_TYPES = {
+  autoRedact: 'boolean',
+  logFilePath: 'string',
+  onError: 'function',
+  useAsyncLocalStorage: 'boolean'
+} as const
+
+const validateOptionTypes = (config: Options['config']): void => {
+  for (const [option, expected] of Object.entries(OPTION_TYPES)) {
+    const value: unknown = config?.[option as keyof typeof OPTION_TYPES]
+    if (value !== undefined && typeof value !== expected) {
+      throw new TypeError(
+        `logixlysia: invalid ${option} config — must be a ${expected}, got ${describeType(value)}`
+      )
+    }
+  }
+}
+
 /** Applies preset defaults; explicit `config` keys override preset values. */
 export const resolveOptions = (options: Options = {}): Options => {
   const { preset } = options
@@ -550,5 +587,6 @@ export const resolveOptions = (options: Options = {}): Options => {
   validateEnrichers(resolved.config)
   validateRequestId(resolved.config)
   validateRedactKeys(resolved.config)
+  validateOptionTypes(resolved.config)
   return normalizeRedactPatterns(resolved)
 }

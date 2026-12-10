@@ -119,13 +119,18 @@ export const logToTransports = (input: LogToTransportsInput): void => {
 
   const message = typeof data.message === 'string' ? data.message : ''
   const meta = toRecordMeta(input)
+  const loggedAt = input.precomputed.time?.getTime() ?? Date.now()
 
   for (const transport of transports) {
     if (isBelowMinLevel(level, transport.minLevel)) {
       continue
     }
     try {
-      const result = transport.log(level, message, meta)
+      // Each transport gets its own Date: one that mutates it must not move
+      // the time the other sinks write.
+      const result = transport.log(level, message, meta, {
+        time: new Date(loggedAt)
+      })
       if (result) {
         watch(result, onError)
       }

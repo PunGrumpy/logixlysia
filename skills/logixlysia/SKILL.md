@@ -102,12 +102,18 @@ app.use(
       showContextTree: true, // Show mergeContext properties as tree branches
       contextDepth: 2, // How deep to expand nested objects in the tree
 
-      // Auto-redaction of PII (emails, JWTs, card numbers)
+      // Auto-redaction of PII and secrets (emails, IPs, card numbers, JWTs, URL passwords, Bearer/Basic credentials, well-known API keys, PEM private keys)
       autoRedact: true,
       redactPatterns: [/cust_[a-z0-9]+/], // Extra value shapes to mask; needs autoRedact: true
 
       // AsyncLocalStorage integration
-      useAsyncLocalStorage: true
+      useAsyncLocalStorage: true,
+
+      // File output and delivery
+      logFilePath: './logs/app.log', // Turns the log file on; fileFormat and logRotation do nothing without it
+      fileFormat: 'json', // 'text' (default) | 'json': one JSON object per line in the log file
+      logRotation: { maxSize: '10m', maxFiles: '7d', compress: true }, // Rotate at 10 MB, keep 7 days, compress rotated files
+      flushTimeoutMs: 5000 // Default; how long a flush of transports and the file sink may take (section 17)
     }
   })
 )
@@ -228,6 +234,7 @@ const elasticsearch = createHttpTransport({
 Set `minLevel` on any transport to send it only records at that level or louder. The levels, quietest first, are `DEBUG`, `INFO`, `WARNING` and `ERROR`.
 
 ```typescript
+import { logixlysia } from 'logixlysia'
 import { createAxiomTransport } from 'logixlysia/axiom'
 import { createSentryTransport } from 'logixlysia/sentry'
 
@@ -239,6 +246,18 @@ logixlysia({
     ]
   }
 })
+```
+
+### Serverless delivery
+
+Destinations send in batches, so a serverless function that freezes after its response loses the batch. Pass the platform's `waitUntil` function, such as the one from `@vercel/functions`, as `config.waitUntil`. After each request or `runJob` job, the plugin flushes every transport and the file sink, bounded by `flushTimeoutMs`, and hands the promise to `waitUntil`, so the function stays alive until that request's logs are delivered. Leave it unset on a long-running server.
+
+```typescript
+import { waitUntil } from '@vercel/functions'
+import logixlysia from 'logixlysia'
+import { createAxiomTransport } from 'logixlysia/axiom'
+
+logixlysia({ config: { transports: [createAxiomTransport()], waitUntil } })
 ```
 
 ---
@@ -273,6 +292,7 @@ Sampling is off unless at least one head rate is below `100`.
 `config.enrichers` runs contributors on every request and merges their return value into the request context, reaching the console tree, file logs, and every transport. Each entry is an `Enricher` (with `request` and/or `response` phases) or a bare function treated as the request phase.
 
 ```typescript
+import { logixlysia } from 'logixlysia'
 import {
   deploymentEnricher,
   geoEnricher,
@@ -338,6 +358,9 @@ A bare `new HttpError(404, 'Not found')` still responds with the plain message.
 Supply a field type parameter to `logixlysia` and `useLogger` so `mergeContext` and `log.info(message, fields)` calls are checked against your app's context shape.
 
 ```typescript
+import { Elysia } from 'elysia'
+import { logixlysia, useLogger } from 'logixlysia'
+
 interface CheckoutFields {
   cartId: string
   itemCount: number
@@ -350,7 +373,6 @@ app.get('/checkout', ({ log }) => {
 })
 
 // In a nested service layer:
-import { useLogger } from 'logixlysia'
 const log = useLogger<CheckoutFields>()
 ```
 
@@ -364,6 +386,7 @@ const log = useLogger<CheckoutFields>()
 
 ```typescript
 import { Redact } from '@desert-ant-labs/redact/native'
+import { logixlysia } from 'logixlysia'
 import { createAxiomTransport } from 'logixlysia/axiom'
 import { withRedaction } from 'logixlysia/desertant'
 
@@ -502,3 +525,13 @@ test('logs the order id', async () => {
   })
 })
 ```
+
+---
+
+## 17. Shutdown and the flush timeout
+
+On a long-running server, batching transports send on their interval, and when the app stops the plugin flushes every transport and the file sink, waiting at most `flushTimeoutMs` (default `5000`). `0` starts the flush but does not wait. A shutdown flush that runs out of time is reported through `config.onError` with `sink: 'shutdown'`.
+
+With `waitUntil` (section 7, Serverless delivery), the same `flushTimeoutMs` bounds the flush after each request and each `runJob` job. The promise handed to `waitUntil` never rejects. With `flushTimeoutMs: 0` it settles at once, so the platform does not wait for delivery.
+
+`flushLogixlysia(options)` is for processes that stop without Elysia's `onStop`: scripts, workers and custom signal handlers. Await it before the process exits, as in section 15.

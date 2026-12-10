@@ -1,5 +1,5 @@
 import { describe, expect, mock, setSystemTime, test } from 'bun:test'
-import type { Options } from '../../src/interfaces'
+import type { LogDetails, Options } from '../../src/interfaces'
 import { logToTransports } from '../../src/output'
 import { spyConsole } from '../_helpers/console'
 import { precomputedFor } from '../_helpers/precomputed'
@@ -33,9 +33,14 @@ const urlSeenByTransport = (
 
 describe('logToTransports', () => {
   test('calls all transports with level/message/meta', () => {
-    const t1 = mock<(lvl: unknown, msg: unknown, metaArg?: unknown) => void>(
-      () => {}
-    )
+    const t1 = mock<
+      (
+        lvl: unknown,
+        msg: unknown,
+        metaArg?: unknown,
+        details?: LogDetails
+      ) => void
+    >(() => {})
     const t2 = mock<(lvl: unknown, msg: unknown, metaArg?: unknown) => void>(
       () => {}
     )
@@ -70,6 +75,7 @@ describe('logToTransports', () => {
     ]
     expect(levelValue).toBe('INFO')
     expect(messageValue).toBe('Test message')
+    expect(firstCall?.[3]?.time).toBeInstanceOf(Date)
     expect(metaValue).toBeTypeOf('object')
     const meta = metaValue as unknown as Record<string, unknown>
     expect(meta.beforeTime).toBeUndefined()
@@ -79,6 +85,44 @@ describe('logToTransports', () => {
     const req = meta.request as { method?: unknown; url?: unknown } | undefined
     expect(req?.method).toBe('GET')
     expect(req?.url).toBe('http://localhost/hello')
+  })
+
+  test('a transport that changes the time it got does not change what the next one sees', () => {
+    const loggedAt = Date.parse('2020-01-02T03:04:05.000Z')
+    const seen: number[] = []
+    const options: Options = {
+      config: {
+        transports: [
+          {
+            log: (_level, _message, _meta, details) => {
+              details?.time.setTime(0)
+            }
+          },
+          {
+            log: (_level, _message, _meta, details) => {
+              seen.push(details?.time.getTime() ?? Number.NaN)
+            }
+          }
+        ]
+      }
+    }
+    const request = createMockRequest('http://localhost/hello')
+    const precomputed = {
+      ...precomputedFor(request),
+      time: new Date(loggedAt)
+    }
+
+    logToTransports({
+      data: { message: 'Test message' },
+      level: 'INFO',
+      options,
+      precomputed,
+      request,
+      store: { beforeTime: 0n }
+    })
+
+    expect(seen).toEqual([loggedAt])
+    expect(precomputed.time.getTime()).toBe(loggedAt)
   })
 
   test('reports the precomputed durationMs to transports', () => {

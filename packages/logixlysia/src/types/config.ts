@@ -2,6 +2,15 @@ import type { LoggerOptions as PinoLoggerOptions } from 'pino'
 import type { LogLevel } from './core'
 import type { EnricherLike } from './enricher'
 
+/** What a transport is told about a record besides its level, message and meta. */
+export interface LogDetails {
+  /**
+   * When the record was logged. For a record replayed by tail sampling or
+   * delayed by redaction, this is earlier than when the transport is called.
+   */
+  time: Date
+}
+
 export interface Transport {
   /**
    * Flush, then release held resources (sockets, timers, buffers). Must be
@@ -24,7 +33,8 @@ export interface Transport {
   log: (
     level: LogLevel,
     message: string,
-    meta?: Record<string, unknown>
+    meta?: Record<string, unknown>,
+    details?: LogDetails
   ) => void | Promise<void>
   /**
    * The lowest level this transport receives; quieter records skip it and are
@@ -318,8 +328,11 @@ export interface OutputConfig {
 
 export interface RedactionConfig {
   /**
-   * Automatically redact sensitive information (PII) from logs.
-   * Masks emails, IP addresses, Luhn-valid payment card numbers, and JWTs in strings and deeply nested objects.
+   * Automatically redact sensitive information (PII and secrets) from logs.
+   * Masks values under sensitive key names and, in strings and deeply nested
+   * objects, emails, IP addresses, Luhn-valid payment card numbers, JWTs, URL
+   * passwords, `Bearer` and `Basic` credentials, API keys with a well-known
+   * prefix and PEM private key blocks.
    * @default false
    */
   autoRedact?: boolean

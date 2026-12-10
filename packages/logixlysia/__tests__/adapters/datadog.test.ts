@@ -4,10 +4,62 @@ import { stubEnv, stubFetch } from './helpers'
 
 const CLEAR_ENV = {
   DD_API_KEY: undefined,
+  DD_ENV: undefined,
   DD_HOSTNAME: undefined,
   DD_SERVICE: undefined,
-  DD_SITE: undefined
+  DD_SITE: undefined,
+  DD_TAGS: undefined,
+  DD_VERSION: undefined
 }
+
+const sentEvent = async (
+  env: Record<string, string>,
+  tags?: Record<string, string>
+): Promise<Record<string, unknown> | undefined> => {
+  const restoreEnv = stubEnv({ ...CLEAR_ENV, ...env })
+  const stub = stubFetch()
+  try {
+    const transport = createDatadogTransport({ apiKey: 'dd-key', tags })
+    transport.log('INFO', 'hi')
+    await transport.flush()
+    const events = JSON.parse(stub.calls[0]?.body ?? '[]') as Record<
+      string,
+      unknown
+    >[]
+    return events[0]
+  } finally {
+    stub.restore()
+    restoreEnv()
+  }
+}
+
+const eventsWithMeta = async (
+  ...metas: Record<string, unknown>[]
+): Promise<Record<string, unknown>[]> => {
+  const restoreEnv = stubEnv(CLEAR_ENV)
+  const stub = stubFetch()
+  try {
+    const transport = createDatadogTransport({ apiKey: 'dd-key' })
+    for (const meta of metas) {
+      transport.log('INFO', 'hi', meta)
+    }
+    await transport.flush()
+    return JSON.parse(stub.calls[0]?.body ?? '[]') as Record<string, unknown>[]
+  } finally {
+    stub.restore()
+    restoreEnv()
+  }
+}
+
+const eventWithMeta = async (
+  meta: Record<string, unknown>
+): Promise<Record<string, unknown> | undefined> => {
+  const [event] = await eventsWithMeta(meta)
+  return event
+}
+
+const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736'
+const SPAN_ID = '00f067aa0ba902b7'
 
 describe('logixlysia/datadog', () => {
   test('throws without an API key', () => {
@@ -183,5 +235,141 @@ describe('logixlysia/datadog', () => {
       stub.restore()
       restoreEnv()
     }
+  })
+
+  describe('ddtags from DD_ENV, DD_VERSION and DD_TAGS', () => {
+    test('DD_ENV and DD_VERSION become env and version tags', async () => {
+      const event = await sentEvent({ DD_ENV: 'prod', DD_VERSION: '1.2.3' })
+      expect(event?.ddtags).toBe('env:prod,version:1.2.3')
+    })
+
+    test('comma-separated DD_TAGS are sent as they are', async () => {
+      const event = await sentEvent({ DD_TAGS: 'team:core,tier:1' })
+      expect(event?.ddtags).toBe('team:core,tier:1')
+    })
+
+    test('space-separated DD_TAGS are joined with commas', async () => {
+      const event = await sentEvent({ DD_TAGS: 'team:core tier:1' })
+      expect(event?.ddtags).toBe('team:core,tier:1')
+    })
+
+    test('DD_TAGS, then DD_ENV, then the tags option', async () => {
+      const event = await sentEvent(
+        { DD_ENV: 'prod', DD_TAGS: 'team:core' },
+        { region: 'eu' }
+      )
+      expect(event?.ddtags).toBe('team:core,env:prod,region:eu')
+    })
+
+    test('DD_ENV wins over an env tag in DD_TAGS', async () => {
+      const event = await sentEvent({ DD_ENV: 'prod', DD_TAGS: 'env:staging' })
+      expect(event?.ddtags).toBe('env:prod')
+    })
+
+    test('the tags option wins over DD_ENV', async () => {
+      const event = await sentEvent({ DD_ENV: 'prod' }, { env: 'canary' })
+      expect(event?.ddtags).toBe('env:canary')
+    })
+
+    test('no ddtags when none of the variables or the option is set', async () => {
+      const event = await sentEvent({})
+      expect(event).toBeDefined()
+      expect(event).not.toHaveProperty('ddtags')
+    })
+
+    test('a DD_TAGS entry without a colon is sent bare', async () => {
+      const event = await sentEvent({ DD_TAGS: 'standalone' })
+      expect(event?.ddtags).toBe('standalone')
+    })
+  })
+
+  describe('trace correlation', () => {
+    test('copies the trace and span ids to the top level', async () => {
+      const event = await eventWithMeta({
+        context: { span_id: SPAN_ID, trace_id: TRACE_ID }
+      })
+      expect(event?.trace_id).toBe(TRACE_ID)
+      expect(event?.span_id).toBe(SPAN_ID)
+      expect(event?.context).toEqual({ span_id: SPAN_ID, trace_id: TRACE_ID })
+    })
+
+    test('lowercases the ids', async () => {
+      const event = await eventWithMeta({
+        context: {
+          span_id: SPAN_ID.toUpperCase(),
+          trace_id: TRACE_ID.toUpperCase()
+        }
+      })
+      expect(event?.trace_id).toBe(TRACE_ID)
+      expect(event?.span_id).toBe(SPAN_ID)
+    })
+
+    test('leaves out an id that is not valid', async () => {
+      const invalidTraceIds = [
+        TRACE_ID.slice(1),
+        'z'.repeat(32),
+        '0'.repeat(32),
+        42
+      ]
+      const events = await eventsWithMeta(
+        ...invalidTraceIds.map(traceId => ({
+          context: { span_id: SPAN_ID, trace_id: traceId }
+        })),
+        { context: { span_id: 'not-a-span', trace_id: TRACE_ID } }
+      )
+      expect(events).toHaveLength(invalidTraceIds.length + 1)
+      const validTrace = events.pop()
+      for (const event of events) {
+        expect(event).not.toHaveProperty('trace_id')
+        expect(event).not.toHaveProperty('span_id')
+      }
+      expect(validTrace?.trace_id).toBe(TRACE_ID)
+      expect(validTrace).not.toHaveProperty('span_id')
+    })
+
+    test('sends no span id without a trace id', async () => {
+      const event = await eventWithMeta({ context: { span_id: SPAN_ID } })
+      expect(event).toBeDefined()
+      expect(event).not.toHaveProperty('span_id')
+      expect(event).not.toHaveProperty('trace_id')
+    })
+
+    test('keeps a top-level trace_id the caller put in the record when the context has none', async () => {
+      const event = await eventWithMeta({ trace_id: 'custom' })
+      expect(event?.trace_id).toBe('custom')
+    })
+
+    test('the context ids replace top-level ids the caller put in the record', async () => {
+      const event = await eventWithMeta({
+        context: { span_id: SPAN_ID, trace_id: TRACE_ID },
+        span_id: 'custom-span',
+        trace_id: 'custom-trace'
+      })
+      expect(event?.trace_id).toBe(TRACE_ID)
+      expect(event?.span_id).toBe(SPAN_ID)
+    })
+
+    test("drops the caller's top-level span_id when the context has a trace id and no span id", async () => {
+      const events = await eventsWithMeta(
+        { context: { trace_id: TRACE_ID }, span_id: 'custom-span' },
+        {
+          context: { span_id: 'not-a-span', trace_id: TRACE_ID },
+          span_id: 'custom-span'
+        }
+      )
+      expect(events).toHaveLength(2)
+      for (const event of events) {
+        expect(event.trace_id).toBe(TRACE_ID)
+        expect(event).not.toHaveProperty('span_id')
+      }
+    })
+
+    test("does not send the caller's span as span_id", async () => {
+      const event = await eventWithMeta({
+        context: { parent_span_id: SPAN_ID, trace_id: TRACE_ID }
+      })
+      expect(event?.trace_id).toBe(TRACE_ID)
+      expect(event).not.toHaveProperty('span_id')
+    })
   })
 })

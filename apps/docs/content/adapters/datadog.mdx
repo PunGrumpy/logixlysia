@@ -45,6 +45,9 @@ const app = new Elysia()
 | `DD_SITE` | No | Datadog site (default `datadoghq.com`) |
 | `DD_SERVICE` | No | `service` facet (default: the plugin's `service`, then `logixlysia`) |
 | `DD_HOSTNAME` | No | `hostname` on each log; omitted when unset |
+| `DD_ENV` | No | Sent in `ddtags` as `env:<value>` |
+| `DD_VERSION` | No | Sent in `ddtags` as `version:<value>` |
+| `DD_TAGS` | No | Extra `ddtags`, as `key:value` pairs separated by commas or spaces. `DD_ENV` and `DD_VERSION` win over an `env` or `version` entry here |
 
 ## Options
 
@@ -62,7 +65,7 @@ const datadog = createDatadogTransport({
 | `service` | `string` | `logixlysia` | `service` facet. Falls back to `DD_SERVICE`, then the plugin's `service`, then `logixlysia` |
 | `source` | `string` | `logixlysia` | `ddsource` facet |
 | `hostname` | `string` | `DD_HOSTNAME` | Reported hostname |
-| `tags` | `Record<string, string>` | — | Rendered into `ddtags` as `key:value` pairs |
+| `tags` | `Record<string, string>` | — | Rendered into `ddtags` as `key:value` pairs, merged over the tags from `DD_TAGS`, `DD_ENV` and `DD_VERSION`. The option wins per key |
 
 Plus the shared options in the [overview table](/docs/adapters/overview#shared-behavior).
 
@@ -73,7 +76,11 @@ Logs post to `https://http-intake.logs.{site}/api/v2/logs`:
 - **`status`** — the log level lowercased (`info`, `warning`, `error`), which Datadog's default status remapper picks up for severity coloring.
 - **`http.status_code`** — the HTTP response status from access logs, following Datadog's standard attribute so response-code facets work out of the box.
 - **Attributes** — meta fields ride along nested (`request.method`, `context.requestId`, `durationMs`, …), searchable with `@request.method:GET` style queries.
-- **Reserved attributes** — the event reserves `ddsource`, `message`, `service`, `status`, and `timestamp`. Meta fields with these names are overwritten. A numeric `meta.status` moves to `http.status_code` and replaces any `meta.http` object. `tags` overwrite `meta.ddtags`, and `hostname` (or `DD_HOSTNAME`) overwrites `meta.hostname`.
+- **Reserved attributes** — the event reserves `ddsource`, `message`, `service`, `status`, and `timestamp`. Meta fields with these names are overwritten. A numeric `meta.status` moves to `http.status_code` and replaces any `meta.http` object. `tags` (and the `DD_TAGS`, `DD_ENV` and `DD_VERSION` tags) overwrite `meta.ddtags`, and `hostname` (or `DD_HOSTNAME`) overwrites `meta.hostname`.
+
+## Trace correlation
+
+When the record carries `context.trace_id`, from an active OpenTelemetry span or the `traceparent` enricher (see [OpenTelemetry](/docs/integrations/otel)), the adapter sends it as top-level `trace_id`. With an active span it also sends `context.span_id` as top-level `span_id`. Datadog uses these two attributes to link the log to its trace. With the enricher alone the request has no span of its own, so only `trace_id` is sent. An id that is not a valid W3C trace or span id is left out. A sent `trace_id` overwrites a `trace_id` meta field, and it replaces a `span_id` meta field with the span id from the context, or drops that field when the context has no valid span id, so the two ids always come from the same place.
 
 ## Troubleshooting
 

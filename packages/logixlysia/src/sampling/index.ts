@@ -28,6 +28,8 @@ export interface BufferedRecord {
   /** Elapsed time at capture, so a replayed record keeps its original duration. */
   durationMs: number
   level: LogLevel
+  /** Epoch milliseconds at capture, so a replayed record keeps the time it was logged. */
+  loggedAt: number
 }
 
 export type { RequestOutcome } from '../types/config'

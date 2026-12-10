@@ -1,9 +1,9 @@
 ---
 title: PostHog
-description: Capture logs as PostHog events linked to persons
+description: Capture logs as PostHog events, or send them to PostHog Logs, linked to persons
 ---
 
-Send logs to [PostHog](https://posthog.com) as captured events. Each log becomes an event with dot-notation properties you can use in filters, insights, and cohorts — and logs carrying a user ID link to PostHog persons automatically.
+Send logs to [PostHog](https://posthog.com) as captured events with `createPostHogTransport`, or to PostHog Logs over OTLP with `createPostHogLogsTransport`. As events, each log has dot-notation properties you can use in filters, insights, and cohorts. In PostHog Logs, logs are searchable in the Logs explorer, and logs carrying a session ID link to their session replays. Either way, logs carrying a user ID link to PostHog persons automatically.
 
 ## Setup
 
@@ -34,7 +34,7 @@ const app = new Elysia()
   .listen(3000)
 ```
 
-4. Trigger a request and find `logixlysia_log` events in the activity explorer.
+4. Trigger a request and find `logixlysia_log` events in the activity explorer. With [`createPostHogLogsTransport`](#send-to-posthog-logs), find the logs in the Logs explorer instead.
 
 ## Environment Variables
 
@@ -42,8 +42,11 @@ const app = new Elysia()
 | --- | --- | --- |
 | `POSTHOG_API_KEY` | Yes | Project API key (`phc_…`) |
 | `POSTHOG_HOST` | No | Instance URL — US cloud (default), EU cloud, or self-hosted |
+| `OTEL_SERVICE_NAME` | No | `service.name` for `createPostHogLogsTransport` when neither `serviceName` nor `resourceAttributes['service.name']` is set |
 
 ## Options
+
+Options for `createPostHogTransport`:
 
 ```ts
 const posthog = createPostHogTransport({
@@ -62,9 +65,43 @@ const posthog = createPostHogTransport({
 
 Plus the shared options in the [overview table](/docs/adapters/overview#shared-behavior).
 
+## Send to PostHog Logs
+
+Use events for insights and cohorts, and PostHog Logs for the Logs explorer. Both transports read `POSTHOG_API_KEY` and `POSTHOG_HOST` and can be used together.
+
+```ts
+import { Elysia } from 'elysia'
+import logixlysia from 'logixlysia'
+import { createPostHogLogsTransport } from 'logixlysia/posthog'
+
+const app = new Elysia()
+  .use(
+    logixlysia({
+      config: {
+        transports: [createPostHogLogsTransport({ serviceName: 'my-api' })]
+      }
+    })
+  )
+  .get('/', () => 'ok')
+  .listen(3000)
+```
+
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `apiKey` | `string` | `POSTHOG_API_KEY` | Project API key, sent as `Authorization: Bearer <key>` |
+| `host` | `string` | `https://us.i.posthog.com` | PostHog instance URL |
+| `distinctIdField` | `string` | `context.userId` | Meta path resolved per log to the `posthogDistinctId` attribute |
+| `sessionIdField` | `string` | `context.sessionId` | Meta path resolved per log to the `sessionId` attribute |
+| `serviceName` | `string` | `logixlysia` | `service.name` resource attribute. Falls back to `service.name` in `resourceAttributes`, then `OTEL_SERVICE_NAME` |
+| `resourceAttributes` | `Record<string, string>` | — | Extra OTLP resource attributes. A `service.name` key is used only when `serviceName` is unset |
+
+Plus the shared options in the [overview table](/docs/adapters/overview#shared-behavior).
+
+Logs post to `{host}/i/v1/logs` as OTLP JSON, with meta fields flattened into dot-notation attributes. When `distinctIdField` resolves to a non-empty string or a number, the record gets a `posthogDistinctId` attribute and PostHog links the log to that person. When `sessionIdField` resolves, the record gets a `sessionId` attribute that links the log to its session replay. A log without a user ID gets no `posthogDistinctId` and is linked to no one; there is no static fallback as there is for events.
+
 ## Payload
 
-Logs post to `{host}/batch/`. Each event carries flat, chart-friendly properties:
+`createPostHogTransport` posts events to `{host}/batch/`. Each event carries flat, chart-friendly properties:
 
 | Property            | Example      |
 | ------------------- | ------------ |
@@ -77,9 +114,11 @@ Logs post to `{host}/batch/`. Each event carries flat, chart-friendly properties
 
 PostHog processes events asynchronously — expect them to appear within about a minute.
 
+`createPostHogLogsTransport` posts to `{host}/i/v1/logs` as OTLP/HTTP JSON (`ExportLogsServiceRequest`), with `Authorization: Bearer <project API key>`. Each log record carries the same dot-notation meta fields as attributes, plus `posthogDistinctId` and `sessionId` when they resolve.
+
 ## Linking Logs to Persons
 
-Merge a user ID into the request context and the log's `distinct_id` resolves to it:
+Merge a user ID into the request context and the log links to that person. `createPostHogTransport` sets the event's `distinct_id` to it; `createPostHogLogsTransport` sends it as the `posthogDistinctId` attribute:
 
 ```ts
 app.get('/profile', ({ log, headers }) => {
@@ -89,10 +128,12 @@ app.get('/profile', ({ log, headers }) => {
 })
 ```
 
-Point `distinctIdField` at any other meta path (dot notation) if your identifier lives elsewhere. Without an identifier, events fall back to the static `distinctId` — handy for a backend acting as a single identity.
+Point `distinctIdField` at any other meta path (dot notation) if your identifier lives elsewhere. Without an identifier, events fall back to the static `distinctId` — handy for a backend acting as a single identity — while logs sent to PostHog Logs are linked to no one.
+
+`createPostHogLogsTransport` also links a log to its session replay: it sends the value at `sessionIdField` (default `context.sessionId`) as the `sessionId` attribute, so merging the PostHog session ID from your frontend with `log.mergeContext({ sessionId })` links the log to that replay. A value resolved from `distinctIdField` or `sessionIdField` replaces a top-level `posthogDistinctId` or `sessionId` key in the log's own meta; when the field resolves to nothing, that meta key is sent unchanged.
 
 ## Troubleshooting
 
 - **`401`** — check that the key is the project API key, which starts with `phc_`, and not a personal API key (`phx_…`).
-- **Events missing, with no error** — check the key, then the region: EU projects must use `https://eu.i.posthog.com`. The adapter counts a `200` from `/batch/` as delivered, so if PostHog answers `200` for a key it does not recognise, nothing is reported.
-- **High event volume** — log levels you don't need can be excluded with [`logFilter`](/docs/features/filtering) before they reach the transport.
+- **Events or logs missing, with no error** — check the key, then the region: EU projects must use `https://eu.i.posthog.com`. `createPostHogTransport` counts a `200` from `/batch/` as delivered, so if PostHog answers `200` for a key it does not recognise, nothing is reported.
+- **High volume** — log levels you don't need can be excluded with [`logFilter`](/docs/features/filtering) before they reach the transport.

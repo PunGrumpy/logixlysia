@@ -12,10 +12,11 @@ import { syntheticRequest } from '../utils/synthetic-request'
 
 export interface WebSocketLike {
   /** Elysia 1.x hands a socket its context here. */
-  readonly data?: { store?: { logger?: Logger } }
+  readonly data?: { request?: unknown; store?: { logger?: Logger } }
   readonly id?: string
   readonly raw?: object
   /** Elysia 2 puts the context on the socket itself. */
+  readonly request?: unknown
   readonly store?: { logger?: Logger }
 }
 
@@ -213,6 +214,7 @@ export const createWsHandlerWrapper = (
   )
 ) => {
   const wsTimings = new WeakMap<ContextKey, bigint>()
+  const wsRequestIds = new WeakMap<ContextKey, string>()
   // Elysia keeps pulling a message hook's generator after the socket closes,
   // so its line can come after the close has cleared the context.
   const closedContexts = new WeakMap<
@@ -238,10 +240,12 @@ export const createWsHandlerWrapper = (
     const live = contextStore.peekContext(ws)
     const accumulated = closed ? { ...closed, ...live } : live
     const wsId = ws.id
+    const requestId = wsRequestIds.get(key)
+    const ids = requestId === undefined ? { wsId } : { requestId, wsId }
     const context =
       Object.keys(accumulated).length > 0 || extra
-        ? { ...accumulated, ...extra, wsId }
-        : { wsId }
+        ? { ...accumulated, ...extra, ...ids }
+        : ids
 
     if (!failure) {
       logger.log(
@@ -395,6 +399,16 @@ export const createWsHandlerWrapper = (
         const key = keyOf(ws)
         wsTimings.set(key, process.hrtime.bigint())
         closedContexts.delete(key)
+        const upgrade = ws.data?.request ?? ws.request
+        const requestId =
+          upgrade instanceof Request
+            ? contextStore.peekContext(upgrade).requestId
+            : undefined
+        if (typeof requestId === 'string') {
+          wsRequestIds.set(key, requestId)
+        } else {
+          wsRequestIds.delete(key)
+        }
         const done: Settle = failure => {
           writeLine(ws, key, path, 'open', undefined, failure)
         }

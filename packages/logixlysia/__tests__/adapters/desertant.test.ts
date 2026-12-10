@@ -1,8 +1,9 @@
-import { describe, expect, test } from 'bun:test'
+import { describe, expect, setSystemTime, test } from 'bun:test'
 import type { NeuralCallOptions, NeuralRedactor } from '../../src/desertant'
 import { withRedaction } from '../../src/desertant'
-import type { LogLevel, Transport } from '../../src/interfaces'
+import type { LogDetails, LogLevel, Transport } from '../../src/interfaces'
 import { normalizeLoggedError } from '../../src/utils/error'
+import { spyConsole } from '../_helpers/console'
 import { sleep } from '../_helpers/sleep'
 import { waitFor } from '../_helpers/wait-for'
 
@@ -22,6 +23,52 @@ const createSink = (): { flushed: number; records: Recorded[] } & Transport => {
     records
   }
 }
+
+const createRejectingSink = (): Transport => ({
+  log: () => Promise.reject(new Error('collector unavailable'))
+})
+
+/** A model that rejects its first call with `error` and passes text through after. */
+const createFailOnceTransport = (
+  error: unknown
+): {
+  sink: ReturnType<typeof createSink>
+  transport: ReturnType<typeof withRedaction>
+} => {
+  const sink = createSink()
+  let failed = false
+  const transport = withRedaction(sink, {
+    redaction: (text: string) => {
+      if (failed) {
+        return Promise.resolve({ redactedText: text })
+      }
+      failed = true
+      return Promise.reject(error)
+    }
+  })
+  return { sink, transport }
+}
+
+const PAST_REPORT_INTERVAL_MS = 6000
+const STDERR_LINE_PATTERN = /^\[logixlysia\] /u
+const SECRET_MARKER = 'SECRET-EMAIL'
+
+const createSecretError = (): Error =>
+  Object.assign(
+    new Error(`request failed for ${SECRET_MARKER}`, {
+      cause: new Error(`body held ${SECRET_MARKER}`)
+    }),
+    { body: `{"email":"${SECRET_MARKER}"}` }
+  )
+
+const stderrLines = (calls: unknown[][]): string[] =>
+  calls.map(call => {
+    expect(call).toEqual([expect.stringMatching(STDERR_LINE_PATTERN)])
+    return String(call[0])
+  })
+
+const printedText = (calls: unknown[][]): string[] =>
+  calls.flat().flatMap(argument => [String(argument), Bun.inspect(argument)])
 
 const metaOf = (records: Recorded[], index = 0): Record<string, unknown> => {
   const meta = records[index]?.meta
@@ -422,6 +469,54 @@ describe('logixlysia/desertant', () => {
     expect(sink.records[0]?.message).toBe('Anna Müller')
   })
 
+  test('the wrapped transport receives the time a record was logged, not when redaction finished', async () => {
+    const received: { calledAt: number; time?: Date }[] = []
+    const transport = withRedaction(
+      {
+        log: (_level, _message, _meta, details?: LogDetails) => {
+          received.push({ calledAt: Date.now(), time: details?.time })
+        }
+      },
+      {
+        redaction: async text => {
+          await sleep(40)
+          return { redactedText: text }
+        }
+      }
+    )
+    const fixed = new Date('2020-01-02T03:04:05.000Z')
+
+    transport.log('INFO', 'no time given')
+    transport.log('INFO', 'time given', undefined, { time: fixed })
+    await transport.flush()
+
+    const [unstamped, stamped] = received
+    expect(unstamped?.time).toBeInstanceOf(Date)
+    expect(
+      (unstamped?.calledAt ?? 0) - (unstamped?.time?.getTime() ?? 0)
+    ).toBeGreaterThanOrEqual(30)
+    expect(stamped?.time).toEqual(fixed)
+  })
+
+  test('a forwarded record keeps the time it was logged', async () => {
+    const times: (Date | undefined)[] = []
+    const transport = withRedaction(
+      {
+        log: (_level, _message, _meta, details?: LogDetails) => {
+          times.push(details?.time)
+        }
+      },
+      { redaction: () => Promise.reject(new Error('model unavailable')) },
+      { onError: () => {}, onFailure: 'forward' }
+    )
+    const fixed = new Date('2020-01-02T03:04:05.000Z')
+
+    transport.log('INFO', 'Anna Müller', undefined, { time: fixed })
+    await transport.flush()
+
+    expect(times).toEqual([fixed])
+  })
+
   test('reports delivery failures without retrying unredacted data', async () => {
     const attempts: Recorded[] = []
     const errors: unknown[] = []
@@ -572,6 +667,328 @@ describe('logixlysia/desertant', () => {
 
     expect(sink.records).toHaveLength(0)
     expect((errors[0] as Error).message).toBe('download failed')
+  })
+
+  test('writes a failed load to stderr as one line without the error', async () => {
+    const console = spyConsole(['error'])
+    try {
+      const transport = withRedaction(createSink(), () =>
+        Promise.reject(new TypeError('download failed'))
+      )
+
+      transport.log('ERROR', 'boom')
+      await transport.flush()
+
+      expect(console.spies.error.mock.calls).toEqual([
+        [
+          '[logixlysia] redaction transport: the model failed to load and is not retried, so every record is dropped for the life of this transport (TypeError); pass onError to receive the full error'
+        ]
+      ])
+    } finally {
+      console.restore()
+    }
+  })
+
+  test('names the code of a failed load, and says forwarded records go out unredacted', async () => {
+    const console = spyConsole(['error'])
+    try {
+      const transport = withRedaction(
+        createSink(),
+        () =>
+          Promise.reject(
+            Object.assign(new Error('cannot find /models/jane@example.com'), {
+              code: 'ERR_MODULE_NOT_FOUND'
+            })
+          ),
+        { onFailure: 'forward' }
+      )
+
+      transport.log('ERROR', 'boom')
+      await transport.flush()
+
+      expect(console.spies.error.mock.calls).toEqual([
+        [
+          '[logixlysia] redaction transport: the model failed to load and is not retried, so every record is forwarded unredacted for the life of this transport (Error, code ERR_MODULE_NOT_FOUND); pass onError to receive the full error'
+        ]
+      ])
+    } finally {
+      console.restore()
+    }
+  })
+
+  test('leaves a code that is not a short identifier off stderr', async () => {
+    const console = spyConsole(['error'])
+    try {
+      const transport = withRedaction(createSink(), () =>
+        Promise.reject(
+          Object.assign(new Error('download failed'), {
+            code: 'jane@example.com'
+          })
+        )
+      )
+
+      transport.log('ERROR', 'boom')
+      await transport.flush()
+
+      const [line] = stderrLines(console.spies.error.mock.calls)
+      expect(line).toEndWith('(Error); pass onError to receive the full error')
+      expect(line).not.toContain('example.com')
+    } finally {
+      console.restore()
+    }
+  })
+
+  test('a failed record does not report a failed load', async () => {
+    const console = spyConsole(['error'])
+    try {
+      const transport = withRedaction(createSink(), {
+        redaction: () => Promise.reject(new RangeError('model unavailable'))
+      })
+
+      transport.log('ERROR', 'boom')
+      await transport.flush()
+
+      expect(console.spies.error.mock.calls).toEqual([
+        [
+          '[logixlysia] redaction transport: the model failed to redact a record (RangeError); pass onError to receive the full error'
+        ]
+      ])
+    } finally {
+      console.restore()
+    }
+  })
+
+  test('prints a multi-line error name as the generic name', async () => {
+    const console = spyConsole(['error'])
+    try {
+      const error = new Error('model unavailable')
+      error.name = 'Error\ncontact jane@example.com'
+      const { sink, transport } = createFailOnceTransport(error)
+
+      transport.log('INFO', 'first')
+      transport.log('INFO', 'second')
+      await transport.flush()
+
+      const [line] = stderrLines(console.spies.error.mock.calls)
+      expect(line).not.toContain('\n')
+      expect(line).not.toContain('jane@example.com')
+      expect(line).toContain('(Error)')
+      expect(sink.records.map(record => record.message)).toEqual(['second'])
+    } finally {
+      console.restore()
+    }
+  })
+
+  test('an error named by a symbol does not stop later records', async () => {
+    const console = spyConsole(['error'])
+    try {
+      const error = new Error('model unavailable')
+      Object.defineProperty(error, 'name', { value: Symbol('secret') })
+      const { sink, transport } = createFailOnceTransport(error)
+
+      transport.log('INFO', 'first')
+      transport.log('INFO', 'second')
+      await transport.flush()
+
+      expect(stderrLines(console.spies.error.mock.calls)).toEqual([
+        expect.stringContaining('(Error)')
+      ])
+      expect(sink.records.map(record => record.message)).toEqual(['second'])
+    } finally {
+      console.restore()
+    }
+  })
+
+  test('an error whose name throws does not stop later records', async () => {
+    const console = spyConsole(['error'])
+    try {
+      const error = new Error('model unavailable')
+      Object.defineProperty(error, 'name', {
+        get: () => {
+          throw new Error('name unavailable')
+        }
+      })
+      const { sink, transport } = createFailOnceTransport(error)
+
+      transport.log('INFO', 'first')
+      transport.log('INFO', 'second')
+      await transport.flush()
+
+      expect(stderrLines(console.spies.error.mock.calls)).toEqual([
+        expect.stringContaining('(Error)')
+      ])
+      expect(sink.records.map(record => record.message)).toEqual(['second'])
+    } finally {
+      console.restore()
+    }
+  })
+
+  test('a stderr that throws does not stop later records', async () => {
+    const console = spyConsole(['error'])
+    console.spies.error.mockImplementation(() => {
+      throw new Error('stderr closed')
+    })
+    try {
+      const { sink, transport } = createFailOnceTransport(
+        new Error('model unavailable')
+      )
+
+      transport.log('INFO', 'first')
+      transport.log('INFO', 'second')
+      await transport.flush()
+
+      expect(console.spies.error).toHaveBeenCalledTimes(1)
+      expect(sink.records.map(record => record.message)).toEqual(['second'])
+    } finally {
+      console.restore()
+    }
+  })
+
+  test('writes each kind of failure to stderr at most once every five seconds', async () => {
+    const console = spyConsole(['error'])
+    try {
+      const transport = withRedaction(createSink(), () =>
+        Promise.reject(new Error('download failed'))
+      )
+
+      for (let index = 0; index < 50; index += 1) {
+        transport.log('ERROR', `boom ${index}`)
+      }
+      await transport.flush()
+      expect(console.spies.error).toHaveBeenCalledTimes(1)
+
+      setSystemTime(new Date(Date.now() + PAST_REPORT_INTERVAL_MS))
+      transport.log('ERROR', 'boom again')
+      await transport.flush()
+      expect(console.spies.error).toHaveBeenCalledTimes(2)
+    } finally {
+      setSystemTime()
+      console.restore()
+    }
+  })
+
+  test('a full queue does not hide a failed delivery on stderr', async () => {
+    const console = spyConsole(['error'])
+    try {
+      const transport = withRedaction(
+        createRejectingSink(),
+        createStubRedactor(),
+        {
+          maxQueue: 1
+        }
+      )
+      const logBurst = async (): Promise<void> => {
+        for (let index = 0; index < 5; index += 1) {
+          transport.log('INFO', `burst ${index}`)
+        }
+        await transport.flush()
+      }
+
+      await logBurst()
+      setSystemTime(new Date(Date.now() + PAST_REPORT_INTERVAL_MS))
+      await logBurst()
+
+      expect(stderrLines(console.spies.error.mock.calls)).toEqual([
+        expect.stringContaining('awaiting redaction'),
+        expect.stringContaining('failed to deliver'),
+        expect.stringContaining('awaiting redaction'),
+        expect.stringContaining('failed to deliver')
+      ])
+    } finally {
+      setSystemTime()
+      console.restore()
+    }
+  })
+
+  test('a failed redaction does not hide a failed delivery on stderr', async () => {
+    const console = spyConsole(['error'])
+    try {
+      const transport = withRedaction(
+        createRejectingSink(),
+        { redaction: () => Promise.reject(new Error('model unavailable')) },
+        { onFailure: 'forward' }
+      )
+
+      for (let index = 0; index < 3; index += 1) {
+        transport.log('INFO', `record ${index}`)
+      }
+      await transport.flush()
+
+      expect(stderrLines(console.spies.error.mock.calls)).toEqual([
+        expect.stringContaining('redact a record'),
+        expect.stringContaining('failed to deliver')
+      ])
+    } finally {
+      console.restore()
+    }
+  })
+
+  test('keeps the content of a redactor error off stderr', async () => {
+    const console = spyConsole(['error'])
+    try {
+      const transport = withRedaction(createSink(), {
+        redaction: () => Promise.reject(createSecretError())
+      })
+
+      transport.log('INFO', `contact ${SECRET_MARKER}`)
+      await transport.flush()
+
+      expect(console.spies.error).toHaveBeenCalledTimes(1)
+      for (const text of printedText(console.spies.error.mock.calls)) {
+        expect(text).not.toContain(SECRET_MARKER)
+      }
+    } finally {
+      console.restore()
+    }
+  })
+
+  test('keeps the content of a forwarded delivery error off stderr', async () => {
+    const console = spyConsole(['error'])
+    try {
+      const transport = withRedaction(
+        {
+          log: () => Promise.reject(createSecretError())
+        },
+        { redaction: () => Promise.reject(new Error('model unavailable')) },
+        { onFailure: 'forward' }
+      )
+
+      transport.log('INFO', `contact ${SECRET_MARKER}`)
+      await transport.flush()
+
+      expect(console.spies.error).toHaveBeenCalledTimes(2)
+      for (const text of printedText(console.spies.error.mock.calls)) {
+        expect(text).not.toContain(SECRET_MARKER)
+      }
+    } finally {
+      console.restore()
+    }
+  })
+
+  test('onError still receives every failure and nothing goes to stderr', async () => {
+    const console = spyConsole(['error'])
+    try {
+      const errors: unknown[] = []
+      const failure = new Error('download failed')
+      const transport = withRedaction(
+        createSink(),
+        () => Promise.reject(failure),
+        { onError: error => errors.push(error) }
+      )
+
+      for (let index = 0; index < 3; index += 1) {
+        transport.log('ERROR', `boom ${index}`)
+      }
+      await transport.flush()
+
+      expect(errors).toHaveLength(3)
+      for (const error of errors) {
+        expect(error).toBe(failure)
+      }
+      expect(console.spies.error).not.toHaveBeenCalled()
+    } finally {
+      console.restore()
+    }
   })
 
   test('passes labels, confidence and the call group to the model', async () => {

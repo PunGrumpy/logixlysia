@@ -74,6 +74,7 @@ const buildApp = (
       throw new HttpError(500, 'boom')
     })
     .get('/other', () => 'ok')
+    .get('/assets', () => 'ok')
     .get('/api/long/*', () => 'ok')
     .all('/health/any', () => 'ok')
     .get('/health/errors', ({ log }) => {
@@ -146,6 +147,16 @@ describe('logFilter include / exclude', () => {
     await get(deep, '/api/users/7')
     await get(deep, '/other')
     expect(paths(recursive.events)).toEqual(['/other'])
+  })
+
+  test('a trailing /** also excludes the path before it', async () => {
+    const { events, transport } = createCaptureTransport()
+    const app = buildApp({ logFilter: { exclude: ['/assets/**'] } }, transport)
+
+    await get(app, '/assets')
+    await get(app, '/other')
+
+    expect(paths(events)).toEqual(['/other'])
   })
 
   test('the query string does not take part in the match', async () => {

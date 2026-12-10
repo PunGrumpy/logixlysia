@@ -275,6 +275,15 @@ describe('createMemoryTransport', () => {
     expect(memory.last()?.status).toBe(200)
   })
 
+  test('the timestamp is the time the record was logged when the caller passes one', () => {
+    const memory = createMemoryTransport()
+    const time = new Date('2020-01-02T03:04:05.000Z')
+
+    memory.log('INFO', 'replayed', {}, { time })
+
+    expect(memory.last()?.timestamp).toEqual(time)
+  })
+
   test('a record without request details leaves those fields undefined', () => {
     const memory = createMemoryTransport()
 

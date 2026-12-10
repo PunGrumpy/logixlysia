@@ -152,7 +152,9 @@ type Options = {
     logDirMode?: number
     logFileMode?: number
     logRotation?: LogRotationConfig
-    pino?: PinoLoggerOptions & { prettyPrint?: boolean | object }
+    pino?: PinoLoggerOptions & {
+      prettyPrint?: boolean | Record<string, unknown>
+    }
   }
 }
 ```
@@ -260,15 +262,22 @@ type Transport = {
   log: (
     level: LogLevel,
     message: string,
-    meta?: Record<string, unknown>
+    meta?: Record<string, unknown>,
+    details?: LogDetails
   ) => void | Promise<void>
   flush?: (options?: { signal?: AbortSignal }) => void | Promise<void>
   close?: (options?: { signal?: AbortSignal }) => void | Promise<void>
   minLevel?: LogLevel
 }
+
+type LogDetails = {
+  time: Date
+}
 ```
 
 `minLevel` is the lowest level the transport receives. Quieter records skip it and are not counted as dropped; see [Minimum Level](/docs/features/transports#minimum-level). `flush` drains entries the transport has queued or batched; the shutdown flush calls it when the app stops. `close` releases held sockets, timers and buffers, and is reached only through `flushLogixlysia(options, { close: true })`. Under a deadline both receive `{ signal }`, which aborts when it passes; a transport may ignore it.
+
+`LogDetails` is importable from `logixlysia`. Its `time` is when the record was logged, which for a line replayed by tail sampling or delayed by `withRedaction` is earlier than when `log` is called. A transport that declares three parameters ignores it.
 
 ### `LogRotationConfig`
 

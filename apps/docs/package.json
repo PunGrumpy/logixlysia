@@ -16,7 +16,7 @@
   },
   "devDependencies": {
     "@repo/typescript-config": "workspace:*",
-    "@types/node": "^26.6.3",
+    "@types/node": "^26.6.11",
     "simple-icons": "^16.38.1",
     "typescript": "^6.0.3"
   }

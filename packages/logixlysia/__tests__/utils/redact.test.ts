@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test'
+import { describe, expect, spyOn, test } from 'bun:test'
 import { HttpError } from '../../src/interfaces'
 import {
   buildPinoRedactPaths,
@@ -7,6 +7,21 @@ import {
   redactRequest,
   redactString
 } from '../../src/utils/redact'
+
+const pemLine = (kind: 'BEGIN' | 'END', label: string): string =>
+  `${'-'.repeat(5)}${kind} ${label}${'-'.repeat(5)}`
+
+const pemBlock = (label: string): string =>
+  [pemLine('BEGIN', label), 'MIIEow'.repeat(10), pemLine('END', label)].join(
+    '\n'
+  )
+
+/** Joined at runtime: a secret scanner reads a whole JWT literal as a leaked token. */
+const FAKE_JWT = [
+  'eyJhbGciOiJIUzI1NiJ9',
+  'eyJzdWIiOiIxIn0',
+  'c2lnbmF0dXJl'
+].join('.')
 
 describe('redact patterns', () => {
   const rules = { patterns: [/cust_[a-z0-9]+/gu] }
@@ -186,6 +201,435 @@ describe('redactString', () => {
     const result = redactString(`${word} postgres://app:hunter2@db/main`)
     expect(performance.now() - start).toBeLessThan(500)
     expect(result).toBe(`${word} postgres://app:[REDACTED]@db/main`)
+  })
+
+  test('masks a token with a known prefix', () => {
+    const alnum36 = 'a1B2'.repeat(9)
+    const tokens = [
+      `ghp_${alnum36}`,
+      `gho_${alnum36}`,
+      `ghu_${alnum36}`,
+      `ghs_${alnum36}`,
+      `ghr_${alnum36}`,
+      `github_pat_${'aB3_c'.repeat(6)}`,
+      `npm_${alnum36}`,
+      `sk-ant-${'aB3-x_9Z'.repeat(5)}`,
+      `sk-proj-${'aB3-x_9Z'.repeat(5)}`,
+      `sk_live_${'a1B2'.repeat(6)}`,
+      `rk_live_${'a1B2'.repeat(6)}`,
+      `xoxb-${'a1B2-'.repeat(6)}`,
+      `xoxp-${'a1B2-'.repeat(6)}`,
+      `xoxa-${'a1B2-'.repeat(6)}`,
+      ['xapp', '1', 'A0B1C2D3E4F', '1234567890123', 'abcdef01'.repeat(8)].join(
+        '-'
+      ),
+      `AKIA${'A1B2'.repeat(4)}`,
+      `ASIA${'A1B2'.repeat(4)}`
+    ]
+    for (const token of tokens) {
+      expect(redactString(`upstream said: ${token} is invalid`)).toBe(
+        'upstream said: [REDACTED] is invalid'
+      )
+      expect(redactString(token)).toBe('[REDACTED]')
+    }
+  })
+
+  test('masks the shortest key on its own', () => {
+    const token = `xoxb-${'a1B2c'.repeat(2)}`
+    expect(token).toHaveLength(15)
+    expect(redactString(token)).toBe('[REDACTED]')
+  })
+
+  test('leaves look-alikes alone', () => {
+    const lookAlikes = [
+      'ghp_short',
+      'npm_install',
+      'sk_live_',
+      'task-ant-hill-is-a-word-with-many-letters-in-it',
+      'AKIAsomething',
+      '550e8400-e29b-41d4-a716-446655440000',
+      `M${'AKIA'}1234567890ABCDEF`
+    ]
+    for (const text of lookAlikes) {
+      expect(redactString(text)).toBe(text)
+    }
+  })
+
+  test('leaves a name that starts with xapp- alone', () => {
+    for (const text of [
+      'xapp-production',
+      'xapp-staging-api',
+      'xapp-health-check',
+      '/services/xapp-gateway-v2'
+    ]) {
+      expect(redactString(text)).toBe(text)
+    }
+  })
+
+  test('masks a whole key whose digits pass the card check', () => {
+    // Each holds a digit run that passes the Luhn check, alone or with the next.
+    const tokens = [
+      ['xoxb', '214748364700', '1700000000004', 'AbCdEfGhIjKlMnOpQrStUvWx'],
+      ['xoxb', '411111111111', '1111', 'SuperSecretBotToken24Ch'],
+      [
+        'xapp',
+        '1',
+        'A0123456789',
+        '1700000000004',
+        'abcdef0123456789abcdef0123456789'
+      ],
+      ['sk', 'proj', 'aB3xaB3xaB3x', '4111111111111111', 'Zq9w'.repeat(5)]
+    ].map(parts => parts.join('-'))
+    for (const token of tokens) {
+      expect(redactString(token)).toBe('[REDACTED]')
+      expect(redactString(`upstream said: ${token} is invalid`)).toBe(
+        'upstream said: [REDACTED] is invalid'
+      )
+    }
+  })
+
+  test('masks a whole token used as the user part of a URL', () => {
+    const token = `github_pat_${'aB3c'.repeat(5)}x1_${'Zq9w'.repeat(14)}abc`
+    expect(token).toHaveLength(93)
+    expect(redactString(`clone https://${token}@github.com/org/repo.git`)).toBe(
+      'clone https://[REDACTED]@github.com/org/repo.git'
+    )
+  })
+
+  test('masks a whole JWT whose signature starts like a key', () => {
+    const jwt = `eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.${'AKIA'}${'A1B2'.repeat(4)}-${'x9'.repeat(10)}`
+    const key = `ghp_${'a1B2'.repeat(9)}`
+    expect(redactString(jwt)).toBe('[REDACTED]')
+    expect(redactString(`${jwt} ${key}`)).toBe('[REDACTED] [REDACTED]')
+  })
+
+  test('masks a whole Bearer or Basic credential that starts like a key', () => {
+    const key = `sk-ant-${'aB3-x_9Z'.repeat(5)}`
+    expect(redactString(`Authorization: Bearer ${key}`)).toBe(
+      'Authorization: Bearer [REDACTED]'
+    )
+    const basic = `${'AKIA'}${'A1B2'.repeat(4)}+/dXNlcjpwYXNz`
+    expect(redactString(`Authorization: Basic ${basic}`)).toBe(
+      'Authorization: Basic [REDACTED]'
+    )
+  })
+
+  test('masks a Bearer, Basic or JWT value that runs into an email, IP or card', () => {
+    const card = '4111 1111 1111 1111'
+    const jwt = FAKE_JWT
+    const cases = [
+      [
+        `Paid with basic card-${card} exp 12/29`,
+        'Paid with basic [REDACTED] exp 12/29'
+      ],
+      [
+        `Authorization: Bearer abc123/${card}`,
+        'Authorization: Bearer [REDACTED]'
+      ],
+      [
+        'impersonating Bearer my-service@my-project.iam.gserviceaccount.com',
+        'impersonating Bearer [REDACTED]'
+      ],
+      ['bearer token-value-123:fe80::1', 'bearer [REDACTED]'],
+      [`${jwt}-8.8.8.8`, '[REDACTED][REDACTED]']
+    ]
+    for (const [input, expected] of cases) {
+      expect(redactString(input)).toBe(expected)
+    }
+  })
+
+  test('masks a credential that follows another credential', () => {
+    const cases = [
+      [
+        'Bearer alice@example.com-Bearer abcDEF123456789xyz',
+        'Bearer [REDACTED]Bearer [REDACTED]'
+      ],
+      [
+        'Bearer 203.0.113.42/Basic dXNlcjpwYXNzd29yZA==',
+        'Bearer [REDACTED]Basic [REDACTED]'
+      ],
+      [
+        'Bearer abcdefgh-Bearer abcDEF123456789xyz',
+        'Bearer [REDACTED]Bearer [REDACTED]'
+      ],
+      // The first token is short only once the second scheme is cut off it.
+      [
+        'Bearer abc123/Basic dXNlcjpwYXNzd29yZA==',
+        'Bearer [REDACTED]Basic [REDACTED]'
+      ],
+      ['Bearer abc1-Basic and more', 'Bearer [REDACTED]Basic and more']
+    ]
+    for (const [input, expected] of cases) {
+      expect(redactString(input)).toBe(expected)
+    }
+  })
+
+  test('a JWT does not run on through a value masked after it', () => {
+    const jwt = FAKE_JWT
+    expect(
+      redactString(`${jwt}-1-::ffff:c000:280-1-Bearer 0123456789abcdef`)
+    ).toBe('[REDACTED][REDACTED]-1-Bearer [REDACTED]')
+    expect(redactString(`${jwt}[REDACTED]${jwt}`)).toBe(
+      '[REDACTED][REDACTED][REDACTED]'
+    )
+  })
+
+  test('masks a Bearer credential whose key is followed by more token', () => {
+    const key = `sk-ant-${'aB3-x_9Z'.repeat(5)}`
+    expect(redactString(`Authorization: Bearer ${key}/tail==`)).toBe(
+      'Authorization: Bearer [REDACTED]'
+    )
+  })
+
+  test('masks a whole key that a redactPatterns entry also matches', () => {
+    const token = [
+      'xoxb',
+      '123456789012',
+      '1234567890123',
+      'AbCdEfGhIjKlMnOpQrStUvWx'
+    ].join('-')
+    const patterns = [/\b\d{13}\b/gu]
+    expect(redactString(`slack said: ${token} is invalid`, patterns)).toBe(
+      'slack said: [REDACTED] is invalid'
+    )
+    expect(redactString(token, patterns)).toBe('[REDACTED]')
+  })
+
+  test('runs the value rules on what redactPatterns leave', () => {
+    expect(redactString('x4111111111111111', [/x/gu])).toBe(
+      '[REDACTED][REDACTED]'
+    )
+  })
+
+  test('returns a short clean string before any value rule runs', () => {
+    const includes = spyOn(String.prototype, 'includes')
+    try {
+      const uuid = '550e8400-e29b-41d4-a716-446655440000'
+      expect(redactString(uuid)).toBe(uuid)
+      expect(redactString(uuid, [/cust_[a-z0-9]+/gu])).toBe(uuid)
+      expect(includes).not.toHaveBeenCalled()
+    } finally {
+      includes.mockRestore()
+    }
+  })
+
+  test('masks a PEM private key block', () => {
+    const body = ['MIIEow', 'IBAAKC', 'AQEAx9'].map(line => line.repeat(10))
+    for (const label of [
+      'RSA PRIVATE KEY',
+      'PRIVATE KEY',
+      'OPENSSH PRIVATE KEY'
+    ]) {
+      const block = [
+        pemLine('BEGIN', label),
+        ...body,
+        pemLine('END', label)
+      ].join('\n')
+      expect(redactString(`loaded key:\n${block}\nfrom disk`)).toBe(
+        'loaded key:\n[REDACTED]\nfrom disk'
+      )
+    }
+  })
+
+  test('masks a private key block written into a JSON string', () => {
+    const block = [
+      pemLine('BEGIN', 'PRIVATE KEY'),
+      'MIIEow'.repeat(10),
+      pemLine('END', 'PRIVATE KEY')
+    ].join('\n')
+    expect(redactString(JSON.stringify({ key: block }))).toBe(
+      '{"key":"[REDACTED]"}'
+    )
+  })
+
+  test('leaves a begin line whose header does not close on that line', () => {
+    const text = `note ${pemLine('BEGIN', 'something').slice(0, -5)}\nnormal log line\nwe mention PRIVATE KEY${'-'.repeat(5)}\nrest of log`
+    expect(redactString(text)).toBe(text)
+    expect(
+      redactString(`${text}\n${pemLine('BEGIN', 'PRIVATE KEY')}\nabc`)
+    ).toBe(`${text}\n[REDACTED]`)
+  })
+
+  test('masks to the end when a private key block has no end line', () => {
+    expect(redactString(`key: ${pemLine('BEGIN', 'PRIVATE KEY')}\nabc`)).toBe(
+      'key: [REDACTED]'
+    )
+  })
+
+  test('masks to the end when an end line does not close', () => {
+    const text = [
+      pemLine('BEGIN', 'PRIVATE KEY'),
+      'AAAA',
+      pemLine('END', 'PRIVATE KEY').slice(0, -5),
+      `log ${pemLine('BEGIN', 'PRIVATE KEY')}`,
+      'SECRETBODY2',
+      pemLine('END', 'PRIVATE KEY'),
+      'trailer'
+    ].join('\n')
+    expect(redactString(text)).toBe('[REDACTED]')
+  })
+
+  test('leaves a public key and a certificate alone', () => {
+    for (const label of ['PUBLIC KEY', 'CERTIFICATE']) {
+      const block = [
+        pemLine('BEGIN', label),
+        'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA',
+        pemLine('END', label)
+      ].join('\n')
+      expect(redactString(block)).toBe(block)
+    }
+  })
+
+  test('stays fast on adversarial input', () => {
+    for (const input of [
+      'ghp_'.repeat(50_000),
+      pemLine('BEGIN', 'PRIVATE KEY').repeat(20_000)
+    ]) {
+      const start = performance.now()
+      redactString(input)
+      expect(performance.now() - start).toBeLessThan(500)
+    }
+  })
+})
+
+describe('a redactPatterns match that includes a key', () => {
+  /** Joined at runtime: a secret scanner reads a whole key id literal as a leaked key. */
+  const awsKeyId = ['AK', 'IA', 'Q7ZX2M9PLT4RW8YB'].join('')
+  const awsSecret = 'wJalr'.padEnd(40, 'Xq7/')
+  const githubToken = `${['gh', 'p_'].join('')}${'A1b2'.repeat(9)}`
+  const slackToken = [
+    'xoxb',
+    '123456789012',
+    '1234567890123',
+    'AbCdEfGhIjKlMnOpQrStUvWx'
+  ].join('-')
+
+  test('masks a key id and the secret a pattern pairs with it', () => {
+    expect(
+      redactString(`S3 sign failed for ${awsKeyId}:${awsSecret}`, [
+        /A[KS]IA[A-Z0-9]{16}[:/ ][A-Za-z0-9/+=]{40}/gu
+      ])
+    ).toBe('S3 sign failed for [REDACTED]')
+  })
+
+  test('masks a secret a pattern finds by looking behind at a key id', () => {
+    expect(
+      redactString(`S3 sign failed for ${awsKeyId}:${awsSecret}`, [
+        /(?<=A[KS]IA[A-Z0-9]{16}:)[A-Za-z0-9/+=]{40}/gu
+      ])
+    ).toBe('S3 sign failed for [REDACTED]:[REDACTED]')
+  })
+
+  test('masks a token a pattern matches from a key prefix to its end', () => {
+    expect(
+      redactString(`push rejected for ${githubToken}-internal-7731 by policy`, [
+        /ghp_\w+-internal-\w+/gu
+      ])
+    ).toBe('push rejected for [REDACTED] by policy')
+  })
+
+  test('masks a whole key when a pattern matches a piece inside it', () => {
+    expect(
+      redactString(`slack said: ${slackToken} is invalid`, [/\d{6,}/gu])
+    ).toBe('slack said: [REDACTED] is invalid')
+  })
+
+  test('masks a key and a pattern match elsewhere in the text', () => {
+    expect(
+      redactString(`${slackToken} rejected for cust_abc123`, [
+        /cust_[a-z0-9]+/gu
+      ])
+    ).toBe('[REDACTED] rejected for [REDACTED]')
+  })
+
+  test('masks a pattern match between two keys', () => {
+    expect(
+      redactString(
+        `${slackToken} rejected for cust_abc123, retried with ${githubToken}`,
+        [/cust_[a-z0-9]+/gu]
+      )
+    ).toBe('[REDACTED] rejected for [REDACTED], retried with [REDACTED]')
+  })
+
+  test('masks a whole key when a pattern match ends inside it', () => {
+    expect(redactString(`token ${githubToken}-suffix`, [/token \S{4}/gu])).toBe(
+      '[REDACTED]-suffix'
+    )
+  })
+
+  test('does not run a pattern on the markers it wrote', () => {
+    // `[A-Z0-9]{8,}` matches the word inside `[REDACTED]`. Run twice, it wraps
+    // its own marker, and the Bearer rule then leaves the rest of the value.
+    expect(
+      redactString(
+        `key=${awsKeyId} Authorization: Bearer ORDER123/secret_tail`,
+        [/[A-Z0-9]{8,}/gu]
+      )
+    ).toBe('key=[REDACTED] Authorization: Bearer [REDACTED]')
+  })
+
+  test('runs the patterns in order beside a key, as it does without one', () => {
+    const patterns = [/cust_[a-z0-9]+/gu, /\[REDACTED\]:secret_[a-z0-9]+/gu]
+    expect(redactString('cust_123:secret_abc', patterns)).toBe('[REDACTED]')
+    expect(redactString(`${awsKeyId} cust_123:secret_abc`, patterns)).toBe(
+      '[REDACTED] [REDACTED]'
+    )
+  })
+
+  test('applies the patterns alone to text without a key', () => {
+    const text = 'order 1234567 for cust_abc123 shipped'
+    const patterns = [/cust_[a-z0-9]+/gu, /\d{6,}/gu]
+    let expected = text
+    for (const pattern of patterns) {
+      expected = expected.replaceAll(pattern, '[REDACTED]')
+    }
+    expect(redactString(text, patterns)).toBe(expected)
+  })
+})
+
+describe('a private key block ends on a private key end line', () => {
+  const dashes = '-'.repeat(5)
+
+  test('runs past an end line of another label', () => {
+    const text = [
+      pemLine('BEGIN', 'PRIVATE KEY'),
+      'MIIEow'.repeat(10),
+      `${dashes}END sk-proj-abc${dashes}TAILSECRET0123456789abcdef`
+    ].join('\n')
+    expect(redactString(`key: ${text}`)).toBe('key: [REDACTED]')
+  })
+
+  test('runs past an end line that a later header closes', () => {
+    const text = [
+      pemLine('BEGIN', 'RSA PRIVATE KEY'),
+      'AAAA',
+      pemLine('END', 'RSA PRIVATE KEY').slice(0, -5),
+      pemLine('BEGIN', 'EC PRIVATE KEY'),
+      'ECSECRETBODY'.repeat(4),
+      pemLine('END', 'EC PRIVATE KEY')
+    ].join('\n')
+    expect(redactString(JSON.stringify({ key: text }))).toBe(
+      '{"key":"[REDACTED]"}'
+    )
+  })
+
+  test('keeps the text after a well-formed block', () => {
+    const block = [
+      pemLine('BEGIN', 'PRIVATE KEY'),
+      'MIIEow'.repeat(10),
+      pemLine('END', 'PRIVATE KEY')
+    ].join('\n')
+    expect(redactString(`${block}\nloaded from disk`)).toBe(
+      '[REDACTED]\nloaded from disk'
+    )
+  })
+
+  test('masks two well-formed blocks and keeps the text between them', () => {
+    expect(
+      redactString(
+        `${pemBlock('RSA PRIVATE KEY')}\nthen\n${pemBlock('EC PRIVATE KEY')}\nend`
+      )
+    ).toBe('[REDACTED]\nthen\n[REDACTED]\nend')
   })
 })
 
