@@ -314,7 +314,7 @@ contextDepth: 3
 
 It must be a non-negative integer or `Infinity`; a negative or fractional number or `NaN` throws at startup. `0` hides the context rows but keeps the error rows. An object that contains itself renders the repeat as `[Circular]`.
 
-On a TTY, a string value longer than 200 characters is cut to 200 and ends in `… (<length> chars)`. Piped stdout, files and transports always get the whole string.
+On a TTY, a string value longer than 200 characters is cut to 200 and ends in `… (<length> chars)`. On piped stdout, a value longer than 2048 characters is cut to 2048 and ends in `…`. A text line cuts its message at 2048 characters too, on any console and in the file, but a text file line keeps its context whole. JSON lines and transports keep the whole string.
 
 ## Output Options
 

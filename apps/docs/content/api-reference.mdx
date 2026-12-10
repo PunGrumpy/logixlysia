@@ -83,7 +83,7 @@ function createLogger(options?: Options): Logger
 
 ### `resolveOptions`
 
-Applies a preset's defaults under the explicit `config` and validates the result, the same way the plugin does with the options you pass it. It throws where the plugin would: an unknown preset, or an invalid rotation, sampling, threshold, `logFilter`, `redactKeys`, `customLogFormat` or output setting.
+Applies a preset's defaults under the explicit `config` and validates the result, the same way the plugin does with the options you pass it. It throws where the plugin would: an unknown preset; an invalid rotation, sampling, `customLogFormat`, `timestamp`, `consoleFormat`, `fileFormat`, threshold, `logFilter`, transport, `flushTimeoutMs`, `waitUntil`, enricher, `requestId`, `redactKeys` or `redactPatterns` setting; `useTransportsOnly` with no transport; a `contextDepth`, `logDirMode`, `logFileMode` or `startupMessageFormat` outside its allowed values; or an option of the wrong type, such as a flag that is not a boolean, a `service` or `logFilePath` that is not a string, or an `onError` that is not a function.
 
 ```ts check=skip
 function resolveOptions(options?: Options): Options
