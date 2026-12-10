@@ -88,6 +88,8 @@ app.get('/user/:id', ({ log, params }) => {
 
 This handler logs two lines. The custom one comes first and shows `-` where the status goes, because the response does not exist yet. The access line follows with the status the client got.
 
+`log.discard()` drops that access line for the current request when it has nothing worth keeping; see [Dropping one request's line](/docs/features/filtering#dropping-one-requests-line).
+
 `log.error` also takes whatever you caught. A non-string is serialized like a thrown error, with its name, `HttpError` fields and cause:
 
 ```ts
