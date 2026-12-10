@@ -71,6 +71,8 @@ exports[`published declaration files a NodeNext consumer of every subpath compil
   "./ai": [
     "AIMetrics",
     "AIMiddleware",
+    "AIMiddlewareOptions",
+    "AIModelPrice",
     "aiMiddleware",
     "mergeAIMetrics",
   ],
@@ -252,6 +254,8 @@ exports[`published declaration files a Bundler consumer of every subpath compile
   "./ai": [
     "AIMetrics",
     "AIMiddleware",
+    "AIMiddlewareOptions",
+    "AIModelPrice",
     "aiMiddleware",
     "mergeAIMetrics",
   ],
