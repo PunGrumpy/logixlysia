@@ -1653,3 +1653,27 @@ describe('keeps the serialized shape of an Error', () => {
     )
   })
 })
+
+describe('unboxes primitive wrappers as JSON does', () => {
+  test('redacts a String object as one string', async () => {
+    const redactor = createStubRedactor()
+    const meta = await deliveredMeta(
+      { value: new Object('Anna Müller') },
+      redactor
+    )
+
+    expect(meta.value).toBe('[GIVEN_NAME_1]')
+    expect(redactor.calls.map(call => call.text)).toEqual(['ok', 'Anna Müller'])
+  })
+
+  test('delivers Number, Boolean and BigInt objects as their primitives', async () => {
+    const meta = await deliveredMeta({
+      big: new Object(12n),
+      flag: new Object(false),
+      count: new Object(3)
+    })
+
+    expect(meta).toEqual({ big: 12n, count: 3, flag: false })
+    expect(stringifyForLog(meta)).toBe('{"big":"12","flag":false,"count":3}')
+  })
+})

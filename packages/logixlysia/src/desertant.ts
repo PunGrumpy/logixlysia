@@ -222,7 +222,8 @@ interface ErrorSnapshot {
 
 /**
  * An object as JSON.stringify reads it. `as-is` is delivered by reference,
- * and `serialized` is what `toJSON` returned.
+ * and `serialized` is what `toJSON` returned or the primitive inside a
+ * wrapper object.
  */
 type Shape =
   | { error: ErrorSnapshot; kind: 'error' }
@@ -232,6 +233,15 @@ type Shape =
   | { kind: 'serialized'; value: unknown }
 
 type ToJson = (this: object) => unknown
+
+// The tag names the wrapper and the prototype's valueOf checks it is one, as
+// JSON.stringify unboxes by internal slot rather than by `instanceof`.
+const BOXED_VALUE_OF = new Map<string, (this: object) => unknown>([
+  ['[object BigInt]', BigInt.prototype.valueOf],
+  ['[object Boolean]', Boolean.prototype.valueOf],
+  ['[object Number]', Number.prototype.valueOf],
+  ['[object String]', String.prototype.valueOf]
+])
 
 const readError = (error: Error): ErrorSnapshot => {
   const record = error as unknown as Record<string, unknown>
@@ -271,6 +281,10 @@ const readShape = (value: object): Shape => {
     return plain === value
       ? { fields: Object.entries(value), kind: 'fields' }
       : { kind: 'serialized', value: plain }
+  }
+  const unbox = BOXED_VALUE_OF.get(Object.prototype.toString.call(value))
+  if (unbox !== undefined) {
+    return { kind: 'serialized', value: unbox.call(value) }
   }
   if (value instanceof Map) {
     return {
