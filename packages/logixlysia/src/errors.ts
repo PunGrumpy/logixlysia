@@ -63,10 +63,13 @@ const MIN_RESPONSE_STATUS = 200
 const MAX_RESPONSE_STATUS = 599
 const FALLBACK_RESPONSE_STATUS = 500
 
-const responseStatus = (status: number): number =>
+const isResponseStatus = (status: number): boolean =>
+  Number.isInteger(status) &&
   status >= MIN_RESPONSE_STATUS &&
-  status <= MAX_RESPONSE_STATUS &&
-  !NULL_BODY_STATUSES.has(status)
+  status <= MAX_RESPONSE_STATUS
+
+const responseStatus = (status: number): number =>
+  isResponseStatus(status) && !NULL_BODY_STATUSES.has(status)
     ? status
     : FALLBACK_RESPONSE_STATUS
 
@@ -90,7 +93,8 @@ const responseStatus = (status: number): number =>
  *
  * A bare `new HttpError(404, 'Not found')` responds with the plain message.
  * Only an error that carries at least one client-facing field responds as
- * JSON.
+ * JSON. A status no response can carry, such as `700`, is sent as 500; the
+ * error's own `status` keeps the value it was given.
  */
 export class HttpError extends Error {
   readonly code?: string
@@ -99,9 +103,11 @@ export class HttpError extends Error {
   readonly link?: string
   readonly status: number
   /**
-   * Present only when the error carries a client-facing field, so a plain
-   * `new HttpError(404, 'Not found')` still renders as the bare message.
-   * Elysia calls it to build the response.
+   * Present only when the error carries a client-facing field, or when its
+   * status is not an integer from 200 to 599, in which case the bare message
+   * is sent with status 500. A plain `new HttpError(404, 'Not found')` has
+   * none and still renders as the bare message. Elysia calls it to build the
+   * response.
    */
   declare readonly toResponse?: () => Response
   readonly why?: string
@@ -138,6 +144,14 @@ export class HttpError extends Error {
           Response.json(this.toJSON(), {
             status: responseStatus(this.status)
           }),
+        writable: true
+      })
+    } else if (!isResponseStatus(status)) {
+      Object.defineProperty(this, 'toResponse', {
+        configurable: true,
+        enumerable: false,
+        value: (): Response =>
+          new Response(this.message, { status: FALLBACK_RESPONSE_STATUS }),
         writable: true
       })
     }
