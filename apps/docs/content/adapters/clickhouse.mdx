@@ -70,13 +70,15 @@ const clickhouse = createClickHouseTransport({
 })
 ```
 
-| Option     | Type     | Default                 | Description             |
-| ---------- | -------- | ----------------------- | ----------------------- |
-| `url`      | `string` | `http://localhost:8123` | HTTP interface base URL |
-| `database` | `string` | `default`               | Target database         |
-| `table`    | `string` | `logs`                  | Target table            |
-| `username` | `string` | `CLICKHOUSE_USERNAME`   | Username                |
-| `password` | `string` | `CLICKHOUSE_PASSWORD`   | Password                |
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `url` | `string` | `http://localhost:8123` | HTTP interface base URL |
+| `database` | `string` | `default` | Target database |
+| `table` | `string` | `logs` | Target table |
+| `username` | `string` | `CLICKHOUSE_USERNAME` | Username |
+| `password` | `string` | `CLICKHOUSE_PASSWORD` | Password |
+| `asyncInsert` | `boolean` | the server's setting | Turn ClickHouse's asynchronous inserts on or off for these inserts |
+| `waitForAsyncInsert` | `boolean` | `true` | With `asyncInsert: true`, wait until the data is written; ignored otherwise |
 
 Plus the shared options in the [overview table](/docs/adapters/overview#shared-behavior).
 
@@ -103,10 +105,23 @@ Each log becomes one `JSONEachRow` row. Meta flattens into the `attributes` map 
 
 Query attributes with map access, e.g. `WHERE attributes['status'] = '500'`. The insert URL includes `date_time_input_format=best_effort` so ISO 8601 timestamps parse into `DateTime64` directly.
 
-ClickHouse loves large batches — for high-volume services, raise `maxBatchSize` (e.g. 500) and `flushIntervalMs` (e.g. 5000) to cut down on tiny inserts.
+ClickHouse loves large batches — for high-volume services, raise `maxBatchSize` (e.g. 500) and `flushIntervalMs` (e.g. 5000) to cut down on tiny inserts. When many instances each send small batches, [asynchronous inserts](#asynchronous-inserts) are the alternative.
+
+## Asynchronous inserts
+
+```ts
+const clickhouse = createClickHouseTransport({ asyncInsert: true })
+```
+
+`asyncInsert: true` adds `async_insert=1` and `wait_for_async_insert=1` to the insert URL. The server buffers small inserts from every instance and writes them together, which makes `TOO_MANY_PARTS` less likely.
+
+With the default wait, the server answers once the data is written, so an insert that fails is still reported through `onError` and counted by `onDropped`. `waitForAsyncInsert: false` sends `wait_for_async_insert=0` instead: the server answers once the data is queued, and an insert that fails later is not reported. `waitForAsyncInsert` does nothing unless `asyncInsert` is `true`.
+
+Without `asyncInsert`, the transport sends neither setting and the server's own apply. ClickHouse 26.2 and later turn asynchronous inserts on by default and wait for the write, and a user or profile setting can change both. `asyncInsert: false` sends `async_insert=0`, so these inserts are synchronous on any server. See [ClickHouse's asynchronous inserts guide](https://clickhouse.com/docs/optimize/asynchronous-inserts).
 
 ## Troubleshooting
 
 - **`404` / `UNKNOWN_TABLE`** — create the table first (DDL above), or check `CLICKHOUSE_DATABASE` / `CLICKHOUSE_TABLE`.
 - **`403` with `Code: 516` in the body** — the login failed. Check the `username` and the `password`.
 - **`Cannot parse` errors** — the table schema doesn't match the row shape; align it with the DDL above or adjust column types.
+- **`TOO_MANY_PARTS`** — too many small inserts. Raise `maxBatchSize` and `flushIntervalMs`, or set `asyncInsert: true`.

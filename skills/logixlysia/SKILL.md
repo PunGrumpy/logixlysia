@@ -206,6 +206,8 @@ The available destinations: `logixlysia/axiom`, `logixlysia/better-stack`, `logi
 
 `createOtlpTransport` and `createHyperDXTransport` take `semanticConventions: true` to also send OpenTelemetry semantic-convention names (`http.request.method`, `http.response.status_code`, `exception.*`, `gen_ai.*`) next to the usual attributes. Nothing is renamed, and the `gen_ai.*` names are still in development upstream.
 
+`createClickHouseTransport({ asyncInsert: true })` uses ClickHouse's asynchronous inserts and still waits for the write by default, so failed inserts are reported; add `waitForAsyncInsert: false` to answer as soon as the data is queued, without that report.
+
 `logixlysia/http` exports `createHttpTransport`, the batching, retrying core the built-in destinations share. For a backend that takes an HTTP POST, describe the request body and it gives you batching, retry with backoff, a bounded queue, `onDropped`, `flush` and `close`. A `log` you write yourself gets none of that.
 
 ```typescript

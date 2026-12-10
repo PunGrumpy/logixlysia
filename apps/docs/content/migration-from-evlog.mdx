@@ -124,7 +124,7 @@ evlog **drains** map to Logixlysia **adapters**, which are transports:
 | --- | --- |
 | `evlog/axiom` | `createAxiomTransport()` from `logixlysia/axiom` |
 | `evlog/better-stack` | `createBetterStackTransport()` from `logixlysia/better-stack` |
-| `evlog/clickhouse` | `createClickHouseTransport()` from `logixlysia/clickhouse` |
+| `evlog/clickhouse` | `createClickHouseTransport()` from `logixlysia/clickhouse`. The drain inserts asynchronously and does not wait by default; pass `asyncInsert: true, waitForAsyncInsert: false` for the same behaviour, or `asyncInsert: true` alone to keep failed inserts reported |
 | `evlog/datadog` | `createDatadogTransport()` from `logixlysia/datadog` |
 | `evlog/hyperdx` | `createHyperDXTransport()` from `logixlysia/hyperdx` |
 | `evlog/loki` | `createLokiTransport()` from `logixlysia/loki` |

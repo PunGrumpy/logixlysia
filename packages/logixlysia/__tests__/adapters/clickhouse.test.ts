@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { createClickHouseTransport } from '../../src/clickhouse'
+import type { ClickHouseTransportOptions } from '../../src/clickhouse'
 import { stubEnv, stubFetch } from './helpers'
 
 const CLEAR_ENV = {
@@ -8,6 +9,22 @@ const CLEAR_ENV = {
   CLICKHOUSE_TABLE: undefined,
   CLICKHOUSE_URL: undefined,
   CLICKHOUSE_USERNAME: undefined
+}
+
+const insertUrl = async (
+  options: ClickHouseTransportOptions
+): Promise<string | undefined> => {
+  const restoreEnv = stubEnv(CLEAR_ENV)
+  const stub = stubFetch()
+  try {
+    const transport = createClickHouseTransport(options)
+    transport.log('INFO', 'hi')
+    await transport.flush()
+    return stub.calls[0]?.url
+  } finally {
+    stub.restore()
+    restoreEnv()
+  }
 }
 
 describe('logixlysia/clickhouse', () => {
@@ -115,6 +132,70 @@ describe('logixlysia/clickhouse', () => {
       )
     } finally {
       stub.restore()
+      restoreEnv()
+    }
+  })
+
+  test('the default insert URL is unchanged', async () => {
+    expect(await insertUrl({})).toBe(
+      'http://localhost:8123/?date_time_input_format=best_effort&query=INSERT+INTO+default.logs+FORMAT+JSONEachRow'
+    )
+  })
+
+  test.each([
+    [{ asyncInsert: true }, '1', '1'],
+    [{ asyncInsert: true, waitForAsyncInsert: true }, '1', '1'],
+    [{ asyncInsert: true, waitForAsyncInsert: false }, '1', '0'],
+    [{ asyncInsert: false }, '0', null],
+    [{ waitForAsyncInsert: false }, null, null],
+    [{ asyncInsert: false, waitForAsyncInsert: true }, '0', null]
+  ] as const)(
+    'with %p sends async_insert=%p and wait_for_async_insert=%p',
+    async (options, asyncInsert, waitForAsyncInsert) => {
+      const url = new URL((await insertUrl(options)) ?? '')
+      expect(url.searchParams.get('async_insert')).toBe(asyncInsert)
+      expect(url.searchParams.get('wait_for_async_insert')).toBe(
+        waitForAsyncInsert
+      )
+    }
+  )
+
+  test('waitForAsyncInsert alone leaves the URL as it is by default', async () => {
+    expect(await insertUrl({ waitForAsyncInsert: false })).toBe(
+      await insertUrl({})
+    )
+  })
+
+  test('async inserts keep the other parameters', async () => {
+    const url = new URL(
+      (await insertUrl({
+        asyncInsert: true,
+        database: 'observability',
+        table: 'app_logs'
+      })) ?? ''
+    )
+    expect(url.searchParams.get('query')).toBe(
+      'INSERT INTO observability.app_logs FORMAT JSONEachRow'
+    )
+    expect(url.searchParams.get('date_time_input_format')).toBe('best_effort')
+    expect(url.searchParams.get('async_insert')).toBe('1')
+  })
+
+  test.each([
+    [{ asyncInsert: 'true' }, 'asyncInsert must be true or false, got string'],
+    [{ asyncInsert: 1 }, 'asyncInsert must be true or false, got number'],
+    [{ asyncInsert: null }, 'asyncInsert must be true or false, got null'],
+    [
+      { waitForAsyncInsert: 'false' },
+      'waitForAsyncInsert must be true or false, got string'
+    ]
+  ])('rejects options that are not booleans: %p', (options, detail) => {
+    const restoreEnv = stubEnv(CLEAR_ENV)
+    try {
+      expect(() => createClickHouseTransport(options as never)).toThrow(
+        `[logixlysia] ClickHouse transport: ${detail}`
+      )
+    } finally {
       restoreEnv()
     }
   })
