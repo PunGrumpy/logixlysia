@@ -254,7 +254,7 @@ logixlysia({
 
 ### Serverless delivery
 
-Destinations send in batches, so a serverless function that freezes after its response loses the batch. Pass the platform's `waitUntil` function, such as the one from `@vercel/functions`, as `config.waitUntil`. After each request or `runJob` job, the plugin flushes every transport and the file sink, bounded by `flushTimeoutMs`, and hands the promise to `waitUntil`, so the function stays alive until that request's logs are delivered. Leave it unset on a long-running server.
+Destinations send in batches, so a serverless function that freezes after its response loses the batch. Pass the platform's `waitUntil` function, such as the one from `@vercel/functions`, as `config.waitUntil`. After each request or `runJob` job, the plugin flushes every transport and the file sink, bounded by `flushTimeoutMs`, and hands the promise to `waitUntil`, so the function stays alive until that request's logs are delivered. A `log.fork()` hands `waitUntil` its promise as soon as it starts. Leave it unset on a long-running server.
 
 ```typescript
 import { waitUntil } from '@vercel/functions'
@@ -540,6 +540,18 @@ await flushLogixlysia(options)
 ```
 
 To give up on a backend that does not answer, pass `{ close: true, timeoutMs }`: the call returns within `timeoutMs`, and each adapter reports what it dropped through its `onDropped`.
+
+From a handler, `log.fork(label, fn)` runs work the handler does not wait for as a job (`JOB /<label>`, one final line). Its lines carry `parentRequestId` when request ids are on, and `parentRequest` (`method`, `path` without the query) otherwise. Inside `fn`, `useLogger()` returns the fork's logger. The returned promise resolves once the fork's line is written and never rejects, so `void` it or `await` it. `config.waitUntil` is called as soon as the fork starts.
+
+```typescript
+app.post('/signup', ({ log }) => {
+  void log.fork('welcome-email', async child => {
+    await sendToService('welcome')
+    child.mergeContext({ sent: true })
+  })
+  return 'ok'
+})
+```
 
 ---
 

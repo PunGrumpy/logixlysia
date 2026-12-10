@@ -68,6 +68,33 @@ export const markSynced = (count: number): void => {
 }
 ```
 
+## From a request
+
+A handler often starts work it does not wait for, such as a welcome email. Run it with `log.fork(label, fn)` so its lines link back to the request that started it:
+
+```ts
+declare function sendToService(event: string): Promise<void>
+
+app.post('/signup', ({ log }) => {
+  void log.fork('welcome-email', async child => {
+    await sendToService('welcome')
+    child.mergeContext({ sent: true })
+  })
+  return 'ok'
+})
+```
+
+A fork is a job. It writes one final line, `JOB /welcome-email`, with status `200` when `fn` returns and `500` when it throws.
+
+- Its lines carry `parentRequestId` when [request ids](/docs/configuration#requestid) are on. Otherwise they carry `parentRequest`, the parent's `method` and its `path` without the query string. With request ids on, the fork also gets an id of its own.
+- `useLogger()` inside `fn` returns the fork's logger. The handler keeps its own.
+- `fn` starts at once and runs up to its first `await` before `fork` returns. Put slow synchronous work behind an `await`.
+- The handler does not wait for the fork, and the request's line is written without it.
+- The promise `fork` returns resolves once the fork's line is written and never rejects. A fork that throws is logged, not rethrown. `void` the promise or `await` it.
+- [`config.waitUntil`](/docs/configuration#waituntil) is called as soon as the fork starts, with a promise that settles once the fork's line is flushed. `flushTimeoutMs` limits that flush, not the fork: the promise stays pending for as long as `fn` runs.
+- Path filters do not apply to a fork, as to any job. `child.discard()` drops the fork's success line and leaves the request's line alone.
+- An empty label or a missing function throws a `TypeError` at the call.
+
 ## Scripts
 
 A script exits as soon as the job returns, and a batching transport has no other chance to send. End the script with `flushLogixlysia`, passing the same `options` object you gave the plugin:
