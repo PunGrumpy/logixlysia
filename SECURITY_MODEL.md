@@ -34,7 +34,7 @@ Critical assets across the maintainer's projects, in the maintainer's words: sec
 
 ## Existing controls
 
-- `autoRedact` masks sensitive keys, signatures and session ids among them, and checks the query parameters of a URL inside any logged string by the same key names.
+- `autoRedact` masks sensitive keys, signatures and session ids among them, and checks each `name=` pair after `?`, `&` or `;` in any logged string by the same key names, including a URL nested in another parameter's value.
 - Disclosure through private advisories (`SECURITY.md`).
 - `redactPatterns` adds value patterns that `autoRedact` masks in every string a record carries, on top of the built-in patterns for emails, IP addresses, Luhn-valid card numbers, JWTs, API keys with a well-known prefix (GitHub, npm, Anthropic, OpenAI project keys, Stripe live keys, Slack tokens that start with `xoxa-`, `xoxb-`, `xoxp-` or `xapp-`, AWS access key ids) and PEM private key blocks. Private key blocks and those API keys are masked first. In a string that holds one, each of the `redactPatterns` is also matched on the string as it was logged, so a pattern that covers a key and the text beside it masks all of it. A private key block ends on an end line that ends in `PRIVATE KEY-----`, and a private key header with no such end line masks the rest of the string.
 - A failed validation's payload (`found`/`errors`) is logged only with `logErrorPayload: true`.
