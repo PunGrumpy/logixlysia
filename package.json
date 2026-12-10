@@ -13,7 +13,7 @@
     "bump-deps": "bunx npm-check-updates --deep -u && bun install",
     "changeset": "changeset",
     "changeset:publish": "bun run build && changeset publish",
-    "changeset:version": "changeset version",
+    "changeset:version": "changeset version && bun scripts/sync-lockfile-versions.ts",
     "check": "bun run lint && bun run typecheck && bun run test",
     "clean": "git clean -xdf .turbo node_modules",
     "dev": "turbo run dev",
