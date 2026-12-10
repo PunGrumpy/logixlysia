@@ -351,7 +351,35 @@ throw new HttpError(402, 'Card declined', {
 
 A bare `new HttpError(404, 'Not found')` still responds with the plain message.
 
-`logixlysia/errors` exports `HttpError` and `isHttpErrorPayload` without pulling in Elysia or pino; use it in shared or client code.
+When a failure is thrown from more than one place, declare it once with `defineErrors`. Each entry becomes a factory that builds an `HttpError` with the code `prefix + key`; a function `message` makes the factory take typed params, and the call site may add only `cause` and `internal`.
+
+```typescript
+import { defineErrors } from 'logixlysia'
+
+const PaymentErrors = defineErrors(
+  {
+    CARD_DECLINED: { message: 'Card declined', status: 402 },
+    INSUFFICIENT_FUNDS: {
+      message: (params: { required: number }) =>
+        `This order needs ${params.required} credits`,
+      status: 402
+    }
+  },
+  { prefix: 'PAYMENT_' }
+)
+
+try {
+  throw PaymentErrors.INSUFFICIENT_FUNDS({ required: 10 })
+} catch (error) {
+  if (PaymentErrors.CARD_DECLINED.is(error)) {
+    // error is an HttpError with code 'PAYMENT_CARD_DECLINED'
+  }
+}
+```
+
+`listErrors(PaymentErrors)` returns each code with its status and client-facing fields as plain data, for a docs page.
+
+`logixlysia/errors` exports `HttpError`, `isHttpErrorPayload`, `defineErrors` and `listErrors` without pulling in Elysia or pino; use it in shared or client code.
 
 ---
 
