@@ -470,6 +470,7 @@ describe('aiMiddleware', () => {
       debug: mock(),
       discard: mock(),
       error: mock(),
+      fork: mock(),
       info: mock(),
       mergeContext: mock(),
       warn: mock()

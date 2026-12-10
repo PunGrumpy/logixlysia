@@ -8,10 +8,37 @@ const writeNothing = (): void => {
   // Outside a request there is no log to write into.
 }
 
+export const assertForkArguments = (label: unknown, fn: unknown): void => {
+  if (typeof label !== 'string' || label.length === 0) {
+    throw new TypeError(
+      "logixlysia: log.fork(label, fn) expects a non-empty label first, e.g. log.fork('send-email', async log => {})"
+    )
+  }
+  if (typeof fn !== 'function') {
+    throw new TypeError(
+      "logixlysia: log.fork(label, fn) expects a function second, e.g. log.fork('send-email', async log => {})"
+    )
+  }
+}
+
+const runOutsideRequest = async (
+  fn: (log: RequestScopedLogger) => unknown
+): Promise<void> => {
+  try {
+    await fn(noopRequestLogger)
+  } catch (error) {
+    console.error('[logixlysia] log.fork() outside a request failed:', error)
+  }
+}
+
 export const noopRequestLogger: RequestScopedLogger = {
   debug: writeNothing,
   discard: writeNothing,
   error: writeNothing,
+  fork: (label, fn) => {
+    assertForkArguments(label, fn)
+    return runOutsideRequest(fn)
+  },
   info: writeNothing,
   mergeContext: writeNothing,
   warn: writeNothing

@@ -106,6 +106,16 @@ export interface RequestScopedLogger<TFields extends object = LogFields> {
    * carries no status.
    */
   error: (error: unknown, context?: DeepPartial<TFields>) => void
+  /**
+   * Runs `fn` as a job linked to this request: its lines carry
+   * `parentRequestId`, or `parentRequest` when request ids are off, and it
+   * writes one final `JOB` line when `fn` settles. Resolves then; never
+   * rejects. `config.waitUntil` is called at once.
+   */
+  fork: (
+    label: string,
+    fn: (log: RequestScopedLogger<TFields>) => unknown
+  ) => Promise<void>
   info: (message: string, context?: DeepPartial<TFields>) => void
   mergeContext: (partial: DeepPartial<TFields>) => void
   warn: (message: string, context?: DeepPartial<TFields>) => void
