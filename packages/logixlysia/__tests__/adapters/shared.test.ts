@@ -601,10 +601,12 @@ describe('a 413 response', () => {
       for (const message of messages) {
         transport.log('INFO', message)
       }
-      const flushed = await transport.flush().then(
-        () => {},
-        (error: unknown) => error as Error
-      )
+      let flushed: Error | undefined
+      try {
+        await transport.flush()
+      } catch (error) {
+        flushed = error as Error
+      }
       return { flushed, onDropped, onError, requests }
     } finally {
       globalThis.fetch = original
@@ -1367,9 +1369,10 @@ describe('createBatchQueue', () => {
 
     queue.push(entry())
     let flushed = false
-    const flushing = queue.flush().then(() => {
+    const flushing = (async () => {
+      await queue.flush()
       flushed = true
-    })
+    })()
 
     await Promise.resolve()
     expect(flushed).toBe(false)
@@ -1397,9 +1400,10 @@ describe('createBatchQueue', () => {
     queue.push(entry({ message: 'a' }))
     await Promise.resolve()
     let flushed = false
-    const flushing = queue.flush().then(() => {
+    const flushing = (async () => {
+      await queue.flush()
       flushed = true
-    })
+    })()
     queue.push(entry({ message: 'b' }))
     sends[0]?.resolve()
     await settle()

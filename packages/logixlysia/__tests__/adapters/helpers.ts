@@ -186,10 +186,7 @@ export const settlesWithin = async (
   ms: number
 ): Promise<boolean> => {
   const outcome = await Promise.race([
-    promise.then(
-      () => 'settled' as const,
-      () => 'settled' as const
-    ),
+    promise.then(() => 'settled' as const).catch(() => 'settled' as const),
     sleep(ms).then(() => PENDING)
   ])
   return outcome !== PENDING

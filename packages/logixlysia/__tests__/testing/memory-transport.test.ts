@@ -367,10 +367,8 @@ describe('MemoryTransport.waitFor', () => {
 
     const outcome = await memory
       .waitFor(record => record.message === 'missing', { timeoutMs: 20 })
-      .then(
-        () => 'resolved',
-        (error: Error) => error.message
-      )
+      .then(() => 'resolved')
+      .catch((error: Error) => error.message)
 
     expect(outcome).toContain('no record matched within 20ms')
     expect(outcome).toContain('2 records seen')
@@ -383,10 +381,8 @@ describe('MemoryTransport.waitFor', () => {
 
     const outcome = await memory
       .waitFor(() => true, { timeoutMs: 10 })
-      .then(
-        () => 'resolved',
-        (error: Error) => error.message
-      )
+      .then(() => 'resolved')
+      .catch((error: Error) => error.message)
 
     expect(outcome).toContain('no records were logged')
   })
@@ -399,10 +395,8 @@ describe('MemoryTransport.waitFor', () => {
 
     const outcome = await memory
       .waitFor(() => false, { timeoutMs: 10 })
-      .then(
-        () => 'resolved',
-        (error: Error) => error.message
-      )
+      .then(() => 'resolved')
+      .catch((error: Error) => error.message)
 
     expect(outcome).toContain('15 records seen (last 10 shown)')
     expect(outcome).toContain('"line 15"')
