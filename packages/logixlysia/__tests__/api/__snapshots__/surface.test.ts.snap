@@ -8,11 +8,9 @@ exports[`published API surface every exports subpath resolves and its named expo
     "createPluginLogger",
     "createWsHandlerWrapper",
     "default",
-    "defineErrors",
     "flushLogixlysia",
     "getOrCreateRequestId",
     "isHttpErrorPayload",
-    "listErrors",
     "logixlysia",
     "resolveOptions",
     "resolveRequestIdConfig",
@@ -47,9 +45,7 @@ exports[`published API surface every exports subpath resolves and its named expo
   ],
   "./errors": [
     "HttpError",
-    "defineErrors",
     "isHttpErrorPayload",
-    "listErrors",
   ],
   "./http": [
     "createHttpTransport",

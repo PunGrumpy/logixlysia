@@ -1190,21 +1190,8 @@ export const flushLogixlysia = (
 
 export { resolveOptions } from './config/resolve-options'
 export { useLogger } from './context/storage'
-export type {
-  ErrorCatalog,
-  ErrorDefinition,
-  ErrorFactory,
-  ErrorFactoryInit,
-  ErrorListEntry,
-  HttpErrorInit,
-  HttpErrorPayload
-} from './errors'
-export {
-  defineErrors,
-  HttpError,
-  isHttpErrorPayload,
-  listErrors
-} from './errors'
+export type { HttpErrorInit, HttpErrorPayload } from './errors'
+export { HttpError, isHttpErrorPayload } from './errors'
 export type {
   DeepPartial,
   Enricher,
