@@ -206,13 +206,18 @@ const redactText = async (
   return redactedText
 }
 
+interface ErrorField {
+  enumerable: boolean
+  key: string
+  value: unknown
+}
+
 interface ErrorSnapshot {
   code?: number
-  fields: [string, unknown][]
-  message: string
-  name: string
+  fields: ErrorField[]
+  message: unknown
+  name: unknown
   prototype: object | null
-  stack?: string
 }
 
 /**
@@ -232,13 +237,14 @@ const readError = (error: Error): ErrorSnapshot => {
   const record = error as unknown as Record<string, unknown>
   return {
     code: error instanceof DOMException ? error.code : undefined,
-    fields: Object.getOwnPropertyNames(error)
-      .filter(key => key !== 'message' && key !== 'name' && key !== 'stack')
-      .map(key => [key, record[key]]),
+    fields: Object.getOwnPropertyNames(error).map(key => ({
+      enumerable: Object.prototype.propertyIsEnumerable.call(error, key),
+      key,
+      value: record[key]
+    })),
     message: error.message,
     name: error.name,
-    prototype: Object.getPrototypeOf(error) as object | null,
-    stack: error.stack
+    prototype: Object.getPrototypeOf(error) as object | null
   }
 }
 
@@ -291,31 +297,37 @@ const walker = {
       Record<string, unknown>
     // Defined, not assigned: DOMException's name and message are getter-only
     // accessors on the prototype, and assigning through them throws.
-    const defineOwn = (key: string, value: unknown): void => {
+    const define = (key: string, value: unknown, enumerable: boolean): void => {
       Object.defineProperty(clone, key, {
         configurable: true,
-        enumerable: false,
+        enumerable,
         value,
         writable: true
       })
     }
-    defineOwn('name', snapshot.name)
-    defineOwn('message', await redactText(snapshot.message, context))
-    if (snapshot.stack !== undefined) {
-      defineOwn('stack', await redactText(snapshot.stack, context))
+    const values = await Promise.all(
+      snapshot.fields.map(({ key, value }) =>
+        key === 'name' ? value : walker.value(value, context, depth + 1)
+      )
+    )
+    // Same keys, order and enumerability as the original, so a transport
+    // serializes the copy exactly as it would the original.
+    for (const [index, { enumerable, key }] of snapshot.fields.entries()) {
+      define(key, values[index], enumerable)
+    }
+    if (!Object.hasOwn(clone, 'name')) {
+      define('name', snapshot.name, false)
+    }
+    if (!Object.hasOwn(clone, 'message')) {
+      define(
+        'message',
+        await walker.value(snapshot.message, context, depth + 1),
+        false
+      )
     }
     if (snapshot.code !== undefined) {
       // The clone has no DOMException internal slot for the `code` getter.
-      defineOwn('code', snapshot.code)
-    }
-
-    const values = await Promise.all(
-      snapshot.fields.map(([, value]) =>
-        walker.value(value, context, depth + 1)
-      )
-    )
-    for (const [index, [key]] of snapshot.fields.entries()) {
-      clone[key] = values[index]
+      define('code', snapshot.code, false)
     }
     return clone
   },

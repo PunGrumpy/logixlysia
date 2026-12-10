@@ -8,6 +8,7 @@ import { withRedaction } from '../../src/desertant'
 import { createHttpTransport } from '../../src/http'
 import type { LogDetails, LogLevel, Transport } from '../../src/interfaces'
 import { normalizeLoggedError } from '../../src/utils/error'
+import { stringifyForLog } from '../../src/utils/json'
 import { spyConsole } from '../_helpers/console'
 import { sleep } from '../_helpers/sleep'
 import { waitFor } from '../_helpers/wait-for'
@@ -1548,6 +1549,10 @@ describe('walks what a transport serializes', () => {
   })
 })
 
+const IDENTITY_REDACTOR: NeuralRedactor = {
+  redaction: (text: string) => Promise.resolve({ redactedText: text })
+}
+
 const throwing = (message: string) => (): never => {
   throw new Error(message)
 }
@@ -1604,5 +1609,47 @@ describe('reads what a transport would fail to serialize', () => {
     await transport.flush()
 
     expect(sink.records).toHaveLength(0)
+  })
+})
+
+const errorShapes: [string, () => Error][] = [
+  ['a plain Error', () => new Error('Anna Müller failed')],
+  [
+    'an Error with a cause',
+    () => new Error('outer', { cause: new Error('Anna Müller inner') })
+  ],
+  [
+    'an Error subclass with its own name and fields',
+    () =>
+      Object.assign(new TypeError('Anna Müller'), {
+        name: 'NotFoundError',
+        status: 404
+      })
+  ],
+  [
+    'an Error with an extra own field',
+    () => Object.assign(new Error('failed'), { user: 'Anna Müller' })
+  ]
+]
+
+describe('keeps the serialized shape of an Error', () => {
+  test.each(errorShapes)(
+    '%s inside a Map serializes as the original does',
+    async (_label, create) => {
+      const original = new Map([['error', create()]])
+      const meta = await deliveredMeta({ value: original }, IDENTITY_REDACTOR)
+
+      expect(stringifyForLog(meta.value)).toBe(stringifyForLog(original))
+    }
+  )
+
+  test('a redacted Error inside a Set serializes without the source location', async () => {
+    const meta = await deliveredMeta({
+      value: new Set([new Error('Anna Müller failed')])
+    })
+
+    expect(stringifyForLog(meta.value)).toBe(
+      '[{"message":"[GIVEN_NAME_1] failed","name":"Error"}]'
+    )
   })
 })
