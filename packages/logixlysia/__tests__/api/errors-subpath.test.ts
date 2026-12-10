@@ -94,4 +94,24 @@ describe('logixlysia/errors', () => {
     },
     CHILD_PROCESS_TIMEOUT_MS
   )
+
+  test.skipIf(!distReady)(
+    'defineErrors from logixlysia/errors builds the root HttpError',
+    () => {
+      const output = runInPackage(`
+        const a = await import('./dist/errors.js')
+        const b = await import('./dist/index.js')
+        const catalog = a.defineErrors({ A: { message: 'x', status: 400 } })
+        const error = catalog.A()
+        console.log(error instanceof b.HttpError)
+        console.log(JSON.stringify(a.listErrors(catalog)))
+      `)
+
+      expect(output.trim().split('\n')).toEqual([
+        'true',
+        '[{"code":"A","message":"x","status":400}]'
+      ])
+    },
+    CHILD_PROCESS_TIMEOUT_MS
+  )
 })
