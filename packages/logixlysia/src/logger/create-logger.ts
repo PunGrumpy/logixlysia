@@ -461,27 +461,41 @@ const shortenForTty = (value: unknown, text: string): string =>
     ? `${text.slice(0, MAX_TTY_VALUE_LENGTH)}… (${value.length} chars)`
     : text
 
+const CIRCULAR_REF = '[Circular]'
+
+/** `ancestors` holds only the objects on the current path, so a shared sibling still expands. */
 const collectContextEntries = (
   obj: Record<string, unknown>,
   prefix: string,
   depthRemaining: number,
-  shortenStrings: boolean
+  shortenStrings: boolean,
+  ancestors = new WeakSet<object>()
 ): [string, string][] => {
   const out: [string, string][] = []
+  ancestors.add(obj)
   for (const [k, v] of Object.entries(obj)) {
     const safeKey = sanitizeLogText(k, MAX_KEY_LENGTH)
     const key = prefix ? `${prefix}.${safeKey}` : safeKey
     const expandable = isExpandableObject(v) && depthRemaining > 1
 
-    if (expandable) {
+    if (expandable && ancestors.has(v)) {
+      out.push([key, CIRCULAR_REF])
+    } else if (expandable) {
       out.push(
-        ...collectContextEntries(v, key, depthRemaining - 1, shortenStrings)
+        ...collectContextEntries(
+          v,
+          key,
+          depthRemaining - 1,
+          shortenStrings,
+          ancestors
+        )
       )
     } else {
       const text = stringifyTreeValue(v)
       out.push([key, shortenStrings ? shortenForTty(v, text) : text])
     }
   }
+  ancestors.delete(obj)
   return out
 }
 
