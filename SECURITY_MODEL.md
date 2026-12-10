@@ -42,7 +42,7 @@ Critical assets across the maintainer's projects, in the maintainer's words: sec
 - Adapter endpoints must use `http:` or `https:`, and adapter requests do not follow redirects (`redirect: 'error'`).
 - Credentials in an endpoint URL are sent as a Basic `Authorization` header and removed from the request URL.
 - An error from a failed send never carries the endpoint URL: a network failure is reported as `request failed` with its code, without the runtime's original error.
-- Line breaks and tabs in request-controlled text are escaped and other control characters, including the escape that starts an ANSI sequence, are removed before a text sink prints it (`sanitizeLogText`).
+- Before a text sink prints request-controlled text (`sanitizeLogText`), line breaks and tabs are escaped. The line and paragraph separators (U+2028, U+2029), the bidirectional marks and controls (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069), the zero-width space, the word joiner and the byte order mark are written as visible `\u` escapes in lowercase hex, such as `\u202e`. Other control characters, including the escape that starts an ANSI sequence, are removed.
 - An inbound request id is used only when it matches `^[A-Za-z0-9._-]{1,128}$`; otherwise a new one is generated.
 - Log files are created with mode `0o600` unless `logFileMode` says otherwise.
 - Path globs reject repeated `**` and more than two `*` per segment, and a pathname longer than 2048 characters is not matched, so a request path cannot make matching slow.
