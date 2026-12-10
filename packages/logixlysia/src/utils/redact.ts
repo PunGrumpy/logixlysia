@@ -53,7 +53,6 @@ const QUERY_NAME_REGEX = /[?&;](?<name>[^\s=&;#?"'<>]+)=/gu
  * holds unescaped, so a URL quoted in JSON or HTML keeps its closing quote.
  */
 const QUERY_VALUE_REGEX = /[^\s&;#"<>]*/uy
-const QUERY_MARK_REGEX = /\?/u
 /**
  * `://user:password@` in free text (the user part may be empty, as in a Redis
  * URL); a password is a secret whatever it looks like. The scheme in front is
@@ -741,11 +740,7 @@ export const redactString = (
   }
 
   if (result === text ? !textMayHoldSecret : !mayHoldSecret(result)) {
-    // Only text with a `?` holds a query. Text here has at most 256
-    // characters, where one regex test costs about what `includes` does.
-    return QUERY_MARK_REGEX.test(result)
-      ? replaceSensitiveQueryValues(result, keyNames)
-      : result
+    return maskSensitiveQueryValues(result, keyNames)
   }
 
   // A pattern is skipped only when the text lacks what every match contains.
