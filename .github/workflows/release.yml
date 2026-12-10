@@ -101,8 +101,8 @@ jobs:
           set -euo pipefail
           tag="logixlysia@${VERSION}"
           if ! git ls-remote --exit-code --tags origin "refs/tags/${tag}" > /dev/null; then
-            # The commit that set this version: HEAD on the release merge, an older one when a later run finishes the release.
-            commit="$(git log -1 --format=%H -S"\"version\": \"${VERSION}\"" -- packages/logixlysia/package.json)"
+            # The commit on main that set this version: HEAD on the release merge, an older one when a later run finishes the release.
+            commit="$(git log -1 --first-parent --format=%H -S"\"version\": \"${VERSION}\"" -- packages/logixlysia/package.json)"
             git tag "$tag" "$commit"
             git push origin "refs/tags/${tag}"
           fi
