@@ -274,7 +274,8 @@ const readShape = (value: object, { callToJson, key }: Slot): Shape => {
     return { error: readError(value), kind: 'error' }
   }
   if (callToJson) {
-    // Before toJSON: a Buffer has one, and binary data holds no free text.
+    // Before toJSON, since a Buffer has one. The model reads only strings,
+    // so binary data is delivered unredacted rather than decoded.
     if (
       value instanceof Date ||
       value instanceof ArrayBuffer ||
@@ -590,7 +591,10 @@ const describeFailure = (
  * objects, arrays, errors, `Map` and `Set` contents, class instance fields and
  * the result of `toJSON`, down to `maxDepth` levels of `meta`. A `Map`, `Set`
  * or class instance therefore reaches the transport as the plain object or
- * array it serializes to. A `Date` and binary data pass through untouched.
+ * array it serializes to, and a `String`, `Number` or `Boolean` object as its
+ * primitive. Object and `Map` keys are not redacted. A `Date` is delivered as
+ * it is, and binary data (`Buffer`, typed arrays, `ArrayBuffer`) is delivered
+ * unredacted, so do not log text as bytes.
  *
  * @param transport The transport to protect. Its `flush`, if any, is preserved.
  * @param source The model, a promise for it, or a loader run on the first record.
