@@ -42,7 +42,7 @@ const NOT_IN_SKILL: Record<string, string> = {
 const SUBPATH_LINE = /^ {2}"(?<subpath>\.[^"]*)": \[$/u
 const NAME_LINE = /^ {4}"(?<name>[^"]+)",$/u
 const IDENTIFIER_CHAR = /[A-Za-z0-9_$]/u
-const FENCE = /^ {0,3}(?<marker>`{3,}|~{3,})/u
+const FENCE = /^ {0,3}(?<marker>`{3,}|~{3,})(?<rest>.*)$/u
 const LINE_BREAK = /\r?\n/u
 const HEADING = /^#{1,6}\s+(?<text>.*)$/u
 const MARKUP = /[`*~]/gu
@@ -154,22 +154,35 @@ interface Link {
   target: string
 }
 
-// A fence closes on the same character, repeated at least as many times.
-const closes = (marker: string, open: string): boolean =>
-  marker.startsWith(open.charAt(0)) && marker.length >= open.length
+interface Fence {
+  marker: string
+  rest: string
+}
+
+const fenceOf = (line: string): Fence | undefined => {
+  const groups = FENCE.exec(line)?.groups
+  return groups && { marker: groups.marker ?? '', rest: groups.rest ?? '' }
+}
+
+// A fence closes on the same character, repeated at least as many times,
+// with nothing after it. A fence line with an info string is content.
+const closes = (fence: Fence, open: string): boolean =>
+  fence.marker.startsWith(open.charAt(0)) &&
+  fence.marker.length >= open.length &&
+  fence.rest.trim() === ''
 
 const linesOutsideFences = (text: string): [number, string][] => {
   const kept: [number, string][] = []
   let open: string | undefined
   for (const [index, line] of text.split(LINE_BREAK).entries()) {
-    const marker = FENCE.exec(line)?.groups?.marker
+    const fence = fenceOf(line)
     if (open === undefined) {
-      if (marker === undefined) {
+      if (fence === undefined) {
         kept.push([index + 1, line])
       } else {
-        open = marker
+        open = fence.marker
       }
-    } else if (marker !== undefined && closes(marker, open)) {
+    } else if (fence !== undefined && closes(fence, open)) {
       open = undefined
     }
   }
@@ -187,17 +200,23 @@ const slug = (heading: string): string =>
 
 // Blume slugs headings with github-slugger and drops trailing dashes. The
 // rule above matches it for plain text and code spans, not for a heading
-// that holds a tag. Repeated headings get -1, -2 and so on.
+// that holds a tag. A repeated heading gets -1, -2 and so on, skipping any
+// id an earlier heading already took.
 const headingIds = (page: string): Set<string> => {
   const ids = new Set<string>()
-  const seen = new Map<string, number>()
+  const repeats = new Map<string, number>()
   for (const [, line] of linesOutsideFences(page)) {
     const text = HEADING.exec(line)?.groups?.text
     if (text !== undefined) {
       const base = slug(text)
-      const count = seen.get(base) ?? 0
-      seen.set(base, count + 1)
-      ids.add(count === 0 ? base : `${base}-${count}`)
+      let id = base
+      let repeat = repeats.get(base) ?? 0
+      while (ids.has(id)) {
+        repeat += 1
+        id = `${base}-${repeat}`
+      }
+      repeats.set(base, repeat)
+      ids.add(id)
     }
   }
   return ids
