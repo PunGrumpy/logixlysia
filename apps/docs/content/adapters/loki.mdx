@@ -62,14 +62,14 @@ const loki = createLokiTransport({
 | --- | --- | --- | --- |
 | `url` | `string` | `LOKI_URL` | Loki base URL, or the full push URL |
 | `serviceName` | `string` | `logixlysia` | `service_name` stream label. Falls back to `labels.service_name`, then `LOKI_SERVICE_NAME`, then `OTEL_SERVICE_NAME`, then the plugin's `service` |
-| `labels` | `Record<string, string>` | — | Extra **static** stream labels. `level` is always the record's level |
+| `labels` | `Record<string, string>` | — | Extra **static** stream labels. `level` is always the record's level. Names must match `[a-zA-Z_][a-zA-Z0-9_]*` and not start with `__`; an invalid name throws when the transport is created |
 | `username` | `string` | `LOKI_USERNAME` | Basic-auth username |
 | `password` | `string` | `LOKI_PASSWORD` | With `username`, the basic-auth password; alone, a token sent as `Authorization: Bearer` |
 | `tenantId` | `string` | `LOKI_TENANT_ID` | `X-Scope-OrgID` header |
 
 Plus the shared options in the [overview table](/docs/adapters/overview#shared-behavior).
 
-Keep `labels` low-cardinality (environment, region) — per-request values like request IDs belong in the log line, where LogQL can still filter them, not in labels, where they explode Loki's index.
+Keep `labels` low-cardinality (environment, region) — per-request values like request IDs belong in the log line, where LogQL can still filter them, not in labels, where they explode Loki's index. Loki rejects a push that has an invalid label name and does not accept a retry of it, so the adapter checks names up front.
 
 ## Payload
 

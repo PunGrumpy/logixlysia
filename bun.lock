@@ -59,7 +59,7 @@
     },
     "packages/logixlysia": {
       "name": "logixlysia",
-      "version": "6.15.0",
+      "version": "6.16.0",
       "dependencies": {
         "chalk": "^6.0.1",
         "pino": "^10.4.0",

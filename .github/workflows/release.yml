@@ -65,14 +65,14 @@ jobs:
         uses: changesets/action@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
-          version-script: bun run changeset version
+          version-script: bun run changeset:version
       - name: 🎟️ Publish to NPM
         id: changesets
         if: ${{ startsWith(github.event.head_commit.message, 'Version Packages') }}
         uses: changesets/action@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
-          version-script: bun run changeset version
+          version-script: bun run changeset:version
           publish-script: bun run changeset publish
 
   deploy-docs:

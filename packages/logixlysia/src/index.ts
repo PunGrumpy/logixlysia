@@ -60,6 +60,7 @@ export interface EmptyElysiaSlot {
 }
 
 const DEFAULT_STATUS = 200
+const SWITCHING_PROTOCOLS_STATUS = 101
 const CLIENT_ERROR_STATUS = 400
 const SERVER_ERROR_STATUS = 500
 const reportWaitUntilError = createErrorReporter('shutdown', 'waitUntil failed')
@@ -108,6 +109,37 @@ const requestStarts = new WeakMap<Request, bigint>()
  * and keeps its own here.
  */
 const lineOwners = new WeakMap<object, symbol>()
+
+const upgradedRequests = new WeakSet<Request>()
+const patchedServers = new WeakSet<object>()
+
+/**
+ * Records each request the server upgrades to a WebSocket. After an upgrade
+ * Elysia hands Bun a placeholder response that carries 200, while the client
+ * got 101.
+ */
+const trackUpgrades = (server: unknown): void => {
+  if (typeof server !== 'object' || server === null) {
+    return
+  }
+  const original: unknown = Reflect.get(server, 'upgrade')
+  if (typeof original !== 'function' || patchedServers.has(server)) {
+    return
+  }
+  patchedServers.add(server)
+  Reflect.set(
+    server,
+    'upgrade',
+    function upgrade(this: unknown, ...args: unknown[]): unknown {
+      const upgraded: unknown = Reflect.apply(original, this, args)
+      const [request] = args
+      if (upgraded === true && request instanceof Request) {
+        upgradedRequests.add(request)
+      }
+      return upgraded
+    }
+  )
+}
 
 interface ChosenRequestId {
   /** The header key, as the instance that chose the id spelled it. */
@@ -725,12 +757,15 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
   const finishRequest = (
     request: Request,
     record: RequestRecord,
-    status: number,
+    givenStatus: number,
     responseHeaders?: Headers
   ): void => {
     if (record.phase === 'closed') {
       return
     }
+    const status = upgradedRequests.has(request)
+      ? SWITCHING_PROTOCOLS_STATUS
+      : givenStatus
     record.phase = 'closed'
     const answered = threwAnswer(record.error)
     const error = answered ? undefined : record.error
@@ -1017,6 +1052,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       return { log: getRequestScopedLogger(request) }
     })
     .onStart(({ server }): void => {
+      trackUpgrades(server)
       startServer(server ?? undefined, options)
     })
     .onStop(async () => {
@@ -1154,8 +1190,21 @@ export const flushLogixlysia = (
 
 export { resolveOptions } from './config/resolve-options'
 export { useLogger } from './context/storage'
-export type { HttpErrorInit, HttpErrorPayload } from './errors'
-export { HttpError, isHttpErrorPayload } from './errors'
+export type {
+  ErrorCatalog,
+  ErrorDefinition,
+  ErrorFactory,
+  ErrorFactoryInit,
+  ErrorListEntry,
+  HttpErrorInit,
+  HttpErrorPayload
+} from './errors'
+export {
+  defineErrors,
+  HttpError,
+  isHttpErrorPayload,
+  listErrors
+} from './errors'
 export type {
   DeepPartial,
   Enricher,

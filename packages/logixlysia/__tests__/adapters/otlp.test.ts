@@ -1,4 +1,7 @@
 import { describe, expect, mock, test } from 'bun:test'
+import { Elysia } from 'elysia'
+import { logixlysia } from '../../src'
+import type { LogLevel } from '../../src/interfaces'
 import { createOtlpTransport } from '../../src/otlp'
 import type { OtlpTransportOptions } from '../../src/otlp'
 import { stubEnv, stubFetch } from './helpers'
@@ -541,6 +544,339 @@ describe('logixlysia/otlp', () => {
       expect(call?.headers['x-api-key']).toBe('logs/key')
     } finally {
       stub.restore()
+      restoreEnv()
+    }
+  })
+})
+
+const ACCESS_META = {
+  request: { method: 'GET', url: 'https://api.example.com/users/42' },
+  status: 200,
+  durationMs: 12.5,
+  context: {
+    ai: {
+      model: 'm1',
+      provider: 'p1',
+      inputTokens: 10,
+      outputTokens: 5,
+      finishReason: 'stop'
+    }
+  }
+}
+
+const sentRecord = async (
+  meta: Record<string, unknown>,
+  options: OtlpTransportOptions = {},
+  level: LogLevel = 'INFO',
+  message = 'hi'
+) => {
+  const restoreEnv = stubEnv(CLEAR_ENV)
+  const stub = stubFetch()
+  try {
+    const transport = createOtlpTransport({
+      endpoint: 'http://collector:4318',
+      ...options
+    })
+    transport.log(level, message, meta, { time: new Date(0) })
+    await transport.flush()
+    const body = stub.calls[0]?.body ?? '{}'
+    const payload = JSON.parse(body) as OtlpPayload
+    const attributes =
+      payload.resourceLogs[0]?.scopeLogs[0]?.logRecords[0]?.attributes ?? []
+    return { attributes, body }
+  } finally {
+    stub.restore()
+    restoreEnv()
+  }
+}
+
+const keysOf = (attributes: OtlpAttribute[]) =>
+  attributes.map(attribute => attribute.key)
+
+const valueOf = (attributes: OtlpAttribute[], key: string) =>
+  attributes.find(attribute => attribute.key === key)?.value
+
+const sentThroughPlugin = async (logQueryParams: boolean) => {
+  const restoreEnv = stubEnv(CLEAR_ENV)
+  const stub = stubFetch()
+  try {
+    const transport = createOtlpTransport({
+      endpoint: 'http://collector:4318',
+      semanticConventions: true
+    })
+    const app = new Elysia()
+      .use(
+        logixlysia({
+          config: {
+            autoRedact: true,
+            logQueryParams,
+            transports: [transport],
+            useTransportsOnly: true
+          }
+        })
+      )
+      .get('/ok', () => 'ok')
+    await app.handle(
+      new Request('http://localhost/ok?token=sk_live_abc&q=hello')
+    )
+    await transport.flush()
+    const body = stub.calls[0]?.body ?? '{}'
+    const payload = JSON.parse(body) as OtlpPayload
+    const attributes =
+      payload.resourceLogs[0]?.scopeLogs[0]?.logRecords[0]?.attributes ?? []
+    return { attributes, body }
+  } finally {
+    stub.restore()
+    restoreEnv()
+  }
+}
+
+describe('semanticConventions', () => {
+  test('off by default: the body is the same as with the option false', async () => {
+    const omitted = await sentRecord(ACCESS_META)
+    const off = await sentRecord(ACCESS_META, { semanticConventions: false })
+
+    expect(omitted.body).toBe(off.body)
+    expect(keysOf(omitted.attributes)).toEqual([
+      'request.method',
+      'request.url',
+      'status',
+      'durationMs',
+      'context.ai.model',
+      'context.ai.provider',
+      'context.ai.inputTokens',
+      'context.ai.outputTokens',
+      'context.ai.finishReason'
+    ])
+  })
+
+  test('adds the HTTP and URL attributes to an access line', async () => {
+    const { attributes } = await sentRecord(
+      {
+        durationMs: 12.5,
+        request: { method: 'GET', url: 'https://api.example.com/users/42' },
+        status: 200
+      },
+      { semanticConventions: true }
+    )
+
+    expect(valueOf(attributes, 'http.request.method')).toEqual({
+      stringValue: 'GET'
+    })
+    expect(valueOf(attributes, 'url.path')).toEqual({
+      stringValue: '/users/42'
+    })
+    expect(valueOf(attributes, 'url.scheme')).toEqual({ stringValue: 'https' })
+    expect(valueOf(attributes, 'http.response.status_code')).toEqual({
+      intValue: '200'
+    })
+    expect(keysOf(attributes)).not.toContain('url.query')
+    expect(valueOf(attributes, 'request.method')).toEqual({
+      stringValue: 'GET'
+    })
+    expect(valueOf(attributes, 'request.url')).toEqual({
+      stringValue: 'https://api.example.com/users/42'
+    })
+    expect(valueOf(attributes, 'status')).toEqual({ intValue: '200' })
+  })
+
+  test('adds url.query from the logged URL', async () => {
+    const { attributes } = await sentRecord(
+      {
+        request: {
+          method: 'GET',
+          url: 'http://localhost/search?q=shoes&token=redacted'
+        }
+      },
+      { semanticConventions: true }
+    )
+
+    expect(valueOf(attributes, 'url.query')).toEqual({
+      stringValue: 'q=shoes&token=redacted'
+    })
+    expect(valueOf(attributes, 'url.path')).toEqual({ stringValue: '/search' })
+  })
+
+  test('url.query holds only what request.url already sends', async () => {
+    const withQuery = await sentThroughPlugin(true)
+    const query = valueOf(withQuery.attributes, 'url.query')?.stringValue
+
+    expect(query).toContain('token=redacted')
+    expect(query).toContain('q=hello')
+    expect(withQuery.body).not.toContain('sk_live_abc')
+
+    const withoutQuery = await sentThroughPlugin(false)
+
+    expect(keysOf(withoutQuery.attributes)).toContain('url.path')
+    expect(keysOf(withoutQuery.attributes)).not.toContain('url.query')
+  })
+
+  test('does not overwrite a key the record already has', async () => {
+    const { attributes } = await sentRecord(
+      {
+        http: { request: { method: 'CUSTOM' } },
+        request: { method: 'GET', url: 'http://x/a' },
+        url: { path: '/mine' }
+      },
+      { semanticConventions: true }
+    )
+
+    const named = (key: string) =>
+      attributes.filter(attribute => attribute.key === key)
+    expect(named('http.request.method')).toEqual([
+      { key: 'http.request.method', value: { stringValue: 'CUSTOM' } }
+    ])
+    expect(named('url.path')).toEqual([
+      { key: 'url.path', value: { stringValue: '/mine' } }
+    ])
+    expect(valueOf(attributes, 'url.scheme')).toEqual({ stringValue: 'http' })
+  })
+
+  test.each(['JOB', 'WS'])(
+    'a %s record gets no HTTP or URL attributes',
+    async method => {
+      const { attributes } = await sentRecord(
+        {
+          error: { message: 'kaboom', name: 'Error' },
+          request: { method, url: 'http://logixlysia.local/nightly-sync' },
+          status: 500
+        },
+        { semanticConventions: true },
+        'ERROR',
+        'kaboom'
+      )
+
+      const keys = keysOf(attributes)
+      expect(keys).not.toContain('http.request.method')
+      expect(keys).not.toContain('url.path')
+      expect(keys).not.toContain('url.scheme')
+      expect(keys).not.toContain('http.response.status_code')
+      expect(valueOf(attributes, 'request.method')).toEqual({
+        stringValue: method
+      })
+      expect(valueOf(attributes, 'exception.type')).toEqual({
+        stringValue: 'Error'
+      })
+    }
+  )
+
+  test('adds the exception attributes to an error line', async () => {
+    const stack = 'TypeError: kaboom\n    at x'
+    const { attributes } = await sentRecord(
+      {
+        error: { message: 'kaboom', name: 'TypeError', stack },
+        request: { method: 'POST', url: 'http://localhost/orders' },
+        status: 500
+      },
+      { semanticConventions: true },
+      'ERROR',
+      'kaboom'
+    )
+
+    expect(valueOf(attributes, 'exception.type')).toEqual({
+      stringValue: 'TypeError'
+    })
+    expect(valueOf(attributes, 'exception.message')).toEqual({
+      stringValue: 'kaboom'
+    })
+    expect(valueOf(attributes, 'exception.stacktrace')).toEqual({
+      stringValue: stack
+    })
+    expect(valueOf(attributes, 'http.response.status_code')).toEqual({
+      intValue: '500'
+    })
+    expect(keysOf(attributes)).toEqual(
+      expect.arrayContaining(['error.message', 'error.name', 'error.stack'])
+    )
+  })
+
+  test('adds the gen_ai attributes to a line with AI usage', async () => {
+    const { attributes } = await sentRecord(
+      {
+        context: {
+          ai: {
+            finishReason: 'stop',
+            inputTokens: 1200,
+            model: 'claude-sonnet',
+            outputTokens: 400,
+            provider: 'anthropic.messages'
+          }
+        }
+      },
+      { semanticConventions: true }
+    )
+
+    expect(valueOf(attributes, 'gen_ai.request.model')).toEqual({
+      stringValue: 'claude-sonnet'
+    })
+    expect(valueOf(attributes, 'gen_ai.provider.name')).toEqual({
+      stringValue: 'anthropic.messages'
+    })
+    expect(valueOf(attributes, 'gen_ai.usage.input_tokens')).toEqual({
+      intValue: '1200'
+    })
+    expect(valueOf(attributes, 'gen_ai.usage.output_tokens')).toEqual({
+      intValue: '400'
+    })
+    expect(valueOf(attributes, 'gen_ai.response.finish_reasons')).toEqual({
+      arrayValue: { values: [{ stringValue: 'stop' }] }
+    })
+  })
+
+  test('skips a source that has the wrong type', async () => {
+    const { attributes } = await sentRecord(
+      {
+        context: { ai: { inputTokens: 12.5 } },
+        request: { method: 'GET', url: 'not a url' },
+        status: '200'
+      },
+      { semanticConventions: true }
+    )
+
+    const keys = keysOf(attributes)
+    for (const key of [
+      'http.response.status_code',
+      'url.path',
+      'url.scheme',
+      'url.query',
+      'gen_ai.usage.input_tokens'
+    ]) {
+      expect(keys).not.toContain(key)
+    }
+    expect(valueOf(attributes, 'http.request.method')).toEqual({
+      stringValue: 'GET'
+    })
+  })
+
+  test('a line with none of the source keys gets no new attribute', async () => {
+    const { attributes } = await sentRecord(
+      { user: 'a' },
+      { semanticConventions: true }
+    )
+
+    expect(keysOf(attributes)).toEqual(['user'])
+  })
+
+  test('rejects a value that is not a boolean', () => {
+    const restoreEnv = stubEnv(CLEAR_ENV)
+    try {
+      expect(() =>
+        createOtlpTransport({
+          endpoint: 'http://collector:4318',
+          semanticConventions: 'yes'
+        } as never)
+      ).toThrow(
+        '[logixlysia] OTLP transport: semanticConventions must be true or false, got string'
+      )
+      expect(() =>
+        createOtlpTransport({
+          endpoint: 'http://collector:4318',
+          semanticConventions: null
+        } as never)
+      ).toThrow(
+        '[logixlysia] OTLP transport: semanticConventions must be true or false, got null'
+      )
+    } finally {
       restoreEnv()
     }
   })
