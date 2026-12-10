@@ -104,6 +104,15 @@ const resolveHandledStatus = (
 const requestStarts = new WeakMap<Request, bigint>()
 
 /**
+ * What `log.discard()` was called for: a dispatch, keyed like `lineOwners`
+ * below so a Request forwarded to another app's `handle()` keeps its line
+ * there, or the Request itself for a job and for a call made before the
+ * dispatch is known. Shared by every instance: the instance that writes the
+ * line is not always the one whose `log` the handler held.
+ */
+const discarded = new WeakSet<object>()
+
+/**
  * The instance that writes a dispatch's line, keyed like `chosenRequestIds`
  * below: a Request forwarded to another app's `handle()` gets a line there
  * and keeps its own here.
@@ -540,9 +549,17 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
   }
   const logFilter = options.config?.logFilter
   const hidesAccessLinePath = resolveAccessLineFilter(logFilter?.accessLine)
-  const hidesAccessLine = (request: Request, status: number): boolean =>
+  const isDiscarded = (request: Request, record: RequestRecord): boolean =>
+    discarded.has(request) ||
+    (record.setHeaders !== undefined && discarded.has(record.setHeaders))
+  const hidesAccessLine = (
+    request: Request,
+    record: RequestRecord,
+    status: number
+  ): boolean =>
     status < CLIENT_ERROR_STATUS &&
-    hidesAccessLinePath?.(parseRequestUrlOnce(request).pathname) === true
+    (isDiscarded(request, record) ||
+      hidesAccessLinePath?.(parseRequestUrlOnce(request).pathname) === true)
   const isExcluded = (request: Request): boolean =>
     isExcludedRequest(sinks, request)
 
@@ -612,6 +629,9 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     const log: RequestScopedLogger = {
       debug: (message, context) =>
         emitCustomLog('DEBUG', request, message, context),
+      discard: () => {
+        discarded.add(records.get(request)?.setHeaders ?? request)
+      },
       error: (error, context) => {
         if (typeof error === 'string') {
           emitCustomLog('ERROR', request, error, context)
@@ -804,7 +824,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
           : record.error !== undefined
         if (thrownLine) {
           logger.handleHttpError(request, record.error, { ...store, status })
-        } else if (!hidesAccessLine(request, status)) {
+        } else if (!hidesAccessLine(request, record, status)) {
           emitAccessLine(request, status, store)
         }
       }
@@ -934,7 +954,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       const store = closeRequest(request, {}, status, undefined, error)
       if (status >= CLIENT_ERROR_STATUS) {
         logger.handleHttpError(request, error, { ...store, status })
-      } else if (successLine) {
+      } else if (successLine && !isDiscarded(request, record)) {
         emitAccessLine(request, status, store)
       }
     } catch (failure) {
