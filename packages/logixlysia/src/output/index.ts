@@ -85,11 +85,14 @@ export const toRecordMeta = ({
 }: Omit<LogToTransportsInput, 'level' | 'store'>): Record<string, unknown> => {
   // The record's request wins over a `request` key in the data.
   const { request: _dataRequest, ...ownData } = data
-  const recordRequest = {
+  const recordRequest: { method: string; route?: string; url: string } = {
     method: request.method,
     url: options.config?.logQueryParams
       ? request.url
       : withoutQuery(request.url)
+  }
+  if (precomputed.route !== undefined) {
+    recordRequest.route = precomputed.route
   }
   const service = configuredService(options)
   if (service === undefined) {

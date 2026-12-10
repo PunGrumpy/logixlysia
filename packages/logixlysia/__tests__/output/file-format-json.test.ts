@@ -4,6 +4,7 @@ import path from 'node:path'
 import { Elysia } from 'elysia'
 import { flushLogixlysia, logixlysia } from '../../src'
 import type { Options } from '../../src/interfaces'
+import { staticRoute } from '../_helpers/elysia'
 import { createTempDir, removeTempDir } from '../_helpers/tmp'
 
 const ISO = String.raw`\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z`
@@ -78,6 +79,7 @@ describe("fileFormat: 'json'", () => {
     expect(record.message).toBe('')
     expect(record.request).toEqual({
       method: 'GET',
+      ...staticRoute('/ok'),
       url: 'http://localhost/ok'
     })
     expect(record.status).toBe(200)

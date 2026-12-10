@@ -4,6 +4,7 @@ import { logixlysia } from '../../src'
 import type { LogLevel } from '../../src/interfaces'
 import { createOtlpTransport } from '../../src/otlp'
 import type { OtlpTransportOptions } from '../../src/otlp'
+import { staticRoute } from '../_helpers/elysia'
 import { stubEnv, stubFetch } from './helpers'
 
 const CLEAR_ENV = {
@@ -671,6 +672,7 @@ describe('semanticConventions', () => {
       intValue: '200'
     })
     expect(keysOf(attributes)).not.toContain('url.query')
+    expect(keysOf(attributes)).not.toContain('http.route')
     expect(valueOf(attributes, 'request.method')).toEqual({
       stringValue: 'GET'
     })
@@ -678,6 +680,27 @@ describe('semanticConventions', () => {
       stringValue: 'https://api.example.com/users/42'
     })
     expect(valueOf(attributes, 'status')).toEqual({ intValue: '200' })
+  })
+
+  test('adds http.route from the matched route', async () => {
+    const { attributes } = await sentRecord(
+      {
+        request: {
+          method: 'GET',
+          route: '/users/:id',
+          url: 'http://localhost/users/42'
+        },
+        status: 200
+      },
+      { semanticConventions: true }
+    )
+
+    expect(valueOf(attributes, 'http.route')).toEqual({
+      stringValue: '/users/:id'
+    })
+    expect(valueOf(attributes, 'request.route')).toEqual({
+      stringValue: '/users/:id'
+    })
   })
 
   test('adds url.query from the logged URL', async () => {
@@ -704,6 +727,9 @@ describe('semanticConventions', () => {
     expect(query).toContain('token=redacted')
     expect(query).toContain('q=hello')
     expect(withQuery.body).not.toContain('sk_live_abc')
+    expect(valueOf(withQuery.attributes, 'http.route')?.stringValue).toBe(
+      staticRoute('/ok').route
+    )
 
     const withoutQuery = await sentThroughPlugin(false)
 

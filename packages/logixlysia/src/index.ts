@@ -8,6 +8,7 @@ import {
 import { LINE_SETTLED } from './context/line-settled'
 import { createRequestContextStore } from './context/request-context'
 import { REQUEST_LOGGER } from './context/request-logger'
+import { rememberRoute } from './context/route'
 import {
   assertForkArguments,
   loggerStorage,
@@ -1127,7 +1128,10 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     // merged global hook, which would remove the per-module derive below.
     .use(
       new Elysia({ name: 'Logixlysia/log' })
-        .derive(({ request }) => ({ log: getRequestScopedLogger(request) }))
+        .derive(({ request, route }) => {
+          rememberRoute(request, route)
+          return { log: getRequestScopedLogger(request) }
+        })
         .as('global')
     )
     .derive(({ request, set }) => {
@@ -1177,7 +1181,9 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
         return wrapped
       }
     })
-    .onError(({ request, error, set }) => {
+    .onError(({ request, error, route, set }) => {
+      // A body that fails to parse ends the request before any derive runs.
+      rememberRoute(request, route)
       const record = openRecord(request)
       record.error = error
       if (record.seenByWrap) {
