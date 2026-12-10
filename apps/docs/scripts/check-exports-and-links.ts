@@ -45,7 +45,6 @@ const IDENTIFIER_CHAR = /[A-Za-z0-9_$]/u
 const FENCE = /^ {0,3}(?<marker>`{3,}|~{3,})/u
 const LINE_BREAK = /\r?\n/u
 const HEADING = /^#{1,6}\s+(?<text>.*)$/u
-const HTML_TAG = /<[^>]*>/gu
 const MARKUP = /[`*~]/gu
 const NOT_SLUG_CHAR = /[^\p{L}\p{M}\p{N}\s_-]/gu
 const TRAILING_DASHES = /-+$/u
@@ -181,15 +180,14 @@ const slug = (heading: string): string =>
   heading
     .trim()
     .toLowerCase()
-    .replaceAll(HTML_TAG, '')
     .replaceAll(MARKUP, '')
     .replaceAll(NOT_SLUG_CHAR, '')
     .replaceAll(SLUG_SPACE, '-')
     .replace(TRAILING_DASHES, '')
 
 // Blume slugs headings with github-slugger and drops trailing dashes. The
-// rule above matches it for plain text and code spans. Repeated headings get
-// -1, -2 and so on.
+// rule above matches it for plain text and code spans, not for a heading
+// that holds a tag. Repeated headings get -1, -2 and so on.
 const headingIds = (page: string): Set<string> => {
   const ids = new Set<string>()
   const seen = new Map<string, number>()
