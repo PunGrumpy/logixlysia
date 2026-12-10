@@ -3,7 +3,6 @@ import {
   defaultBody,
   envString,
   flattenMeta,
-  getPath,
   transportError,
   tryParseUrl
 } from './adapters/shared'
@@ -13,11 +12,11 @@ import type {
   FlatValue,
   LogEntry
 } from './adapters/shared'
+import { traceIds } from './adapters/trace-ids'
 import type { LogLevel } from './interfaces'
 
 const MILLIS_PER_SECOND = 1000
 const TRACE_ID_BYTES = 16
-const TRACE_ID_PATTERN = /^[0-9a-fA-F]{32}$/u
 
 export interface SentryTransportOptions extends BatchTransportOptions {
   /**
@@ -75,14 +74,6 @@ const randomTraceId = (): string => {
     hex += byte.toString(16).padStart(2, '0')
   }
   return hex
-}
-
-const traceIdFor = (entry: LogEntry): string => {
-  const fromContext = getPath(entry.meta, 'context.trace_id')
-  if (typeof fromContext === 'string' && TRACE_ID_PATTERN.test(fromContext)) {
-    return fromContext.toLowerCase()
-  }
-  return randomTraceId()
 }
 
 interface ParsedDsn {
@@ -173,12 +164,14 @@ export const createSentryTransport = (
         ),
         ...namedAttributes
       }
+      const { spanId, traceId } = traceIds(entry.meta)
       return {
         attributes,
         body: defaultBody(entry),
         level: SENTRY_LEVEL[entry.level],
         timestamp: entry.timestamp.getTime() / MILLIS_PER_SECOND,
-        trace_id: traceIdFor(entry)
+        trace_id: traceId ?? randomTraceId(),
+        ...(traceId && spanId && { span_id: spanId })
       }
     })
     return [
