@@ -31,7 +31,6 @@ const contextRows = [
     barPct: 2,
     duration: '3ms',
     durationCls: c.mint,
-    ip: '10.0.0.42',
     method: 'GET',
     methodCls: c.mint,
     path: '/',
@@ -44,7 +43,6 @@ const contextRows = [
     barPct: 6,
     duration: '38ms',
     durationCls: c.mint,
-    ip: '10.0.0.17',
     method: 'POST',
     methodCls: c.blue,
     path: '/auth/login',
@@ -57,7 +55,6 @@ const contextRows = [
     barPct: 55,
     duration: '613ms',
     durationCls: c.orange,
-    ip: '172.16.4.9',
     method: 'GET',
     methodCls: c.mint,
     path: '/reports',
@@ -70,7 +67,6 @@ const contextRows = [
     barPct: 92,
     duration: '1.2s',
     durationCls: c.red,
-    ip: '10.0.0.42',
     method: 'GET',
     methodCls: c.mint,
     path: '/export',
@@ -84,7 +80,6 @@ const contextRows = [
     duration: '2ms',
     durationCls: c.mint,
     errorRow: true,
-    ip: '203.0.113.5',
     method: 'GET',
     methodCls: c.mint,
     path: '/crash',
@@ -251,14 +246,13 @@ const files = [
       linkLabel="Explore request context"
       title="See every request, end to end"
     >
-      Method, path, status, duration, and client IP land on one readable line —
-      captured automatically for every request, with no wrappers and no
-      middleware chains.
+      Method, path, status and duration land on one readable line for every
+      request, with no wrappers and no middleware chains.
     </SectionHeading>
     <FeatureFigure data-tail label="Access log">
       <span class="whitespace-nowrap rounded-sm px-2 py-0.5 font-mono text-[11px] text-foreground ring-1 ring-border ring-inset" slot="chips">.use(logixlysia())</span>
       <table
-        aria-label="Example access log: five requests, each with its time, method, path, status, duration, and client IP"
+        aria-label="Example access log: five requests, each with its time, method, path, status and duration"
         class="w-full border-separate border-spacing-0 font-mono text-[0.8rem] leading-relaxed"
       >
         <thead>
@@ -267,8 +261,7 @@ const files = [
             <th class={th} scope="col">Method</th>
             <th class={th} scope="col">Path</th>
             <th class={th} scope="col">Status</th>
-            <th class={th} scope="col">Duration</th>
-            <th scope="col" class:list={[th, 'pr-0']}>IP</th>
+            <th scope="col" class:list={[th, 'pr-0']}>Duration</th>
           </tr>
         </thead>
         <tbody>
@@ -290,12 +283,12 @@ const files = [
       linkLabel="Explore filtering"
       title="Keep the noise out"
     >
-      Filter by level, HTTP method, or status code. Health checks and favicons
-      fade away — warnings and errors stay loud.
+      Filter by level or by path. Health checks fade away, and warnings and
+      errors stay loud.
     </SectionHeading>
     <FeatureFigure data-filter-demo label="Console">
       <span class="whitespace-nowrap rounded-sm px-2 py-0.5 font-mono text-[11px] text-foreground ring-1 ring-border ring-inset transition-[background-color] duration-200 ease-[ease]" data-filter-chip slot="chips">
-        filter: &lbrace; level: ['warn', 'error'] &rbrace;
+        logFilter: &lbrace; level: ['WARNING', 'ERROR'] &rbrace;
       </span>
       <table
         aria-label="Example filter config keeping only warnings and errors; filtered-out request logs appear dimmed"
@@ -380,7 +373,7 @@ const files = [
     </SectionHeading>
     <FeatureFigure data-enrichers-demo label="Enriched request">
       <span class="whitespace-nowrap rounded-sm px-2 py-0.5 font-mono text-[11px] text-foreground ring-1 ring-border ring-inset transition-[background-color] duration-200 ease-[ease]" data-enrichers-chip slot="chips">
-        enrichers: [traceparentEnricher(), geoEnricher()]
+        enrichers: [traceparentEnricher(), geoEnricher(), userAgentEnricher()]
       </span>
       <table
         aria-label="Example enricher config: a table of fields attached to one request — trace id, geo city and country, browser, and device"
