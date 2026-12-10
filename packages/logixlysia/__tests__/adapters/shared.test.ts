@@ -1086,9 +1086,10 @@ describe('createBatchQueue', () => {
 
     queue.push(entry())
     let flushed = false
-    const flushing = queue.flush().then(() => {
+    const flushing = (async () => {
+      await queue.flush()
       flushed = true
-    })
+    })()
 
     await Promise.resolve()
     expect(flushed).toBe(false)
@@ -1116,9 +1117,10 @@ describe('createBatchQueue', () => {
     queue.push(entry({ message: 'a' }))
     await Promise.resolve()
     let flushed = false
-    const flushing = queue.flush().then(() => {
+    const flushing = (async () => {
+      await queue.flush()
       flushed = true
-    })
+    })()
     queue.push(entry({ message: 'b' }))
     sends[0]?.resolve()
     await settle()

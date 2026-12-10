@@ -54,14 +54,15 @@ const createGate = (): { gate: Gate; held: HeldCall } => {
   let heldCall: Promise<unknown> | null = null
   const gate: Gate = {
     afterCall: react => {
-      heldCall?.then(react, react)
+      heldCall?.finally(react)
     },
     reachedBy: async operation => {
-      const finished = operation.then(() => {
+      const finished = (async () => {
+        await operation
         if (heldCall === null) {
           throw new Error('the operation finished without reaching the gate')
         }
-      })
+      })()
       await Promise.race([reached.promise, finished])
     },
     release: opened.resolve
@@ -424,9 +425,10 @@ describe('file sink lifecycle', () => {
       const closing = sink.close()
       await gate.reachedBy(closing)
       let flushed = false
-      const flushing = flushAllFileSinks().then(() => {
+      const flushing = (async () => {
+        await flushAllFileSinks()
         flushed = true
-      })
+      })()
       // A flush that does not wait for the close settles within microtasks,
       // so one turn of the event loop is enough to catch it.
       await nextTurn()
