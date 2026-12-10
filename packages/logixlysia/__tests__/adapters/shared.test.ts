@@ -19,7 +19,9 @@ import type {
   HttpTransportInput,
   LogEntry
 } from '../../src/adapters/shared'
+import { createDatadogTransport } from '../../src/datadog'
 import type { LogDetails } from '../../src/interfaces'
+import { createLokiTransport } from '../../src/loki'
 import { spyConsole } from '../_helpers/console'
 import { sleep } from '../_helpers/sleep'
 import { waitFor } from '../_helpers/wait-for'
@@ -1937,6 +1939,96 @@ describe('createHttpTransport', () => {
     } finally {
       stub.restore()
     }
+  })
+})
+
+const fakeKey = (): string => ['test', 'key', 'x'.repeat(8)].join('-')
+
+const creationMessage = (create: () => unknown): string => {
+  try {
+    create()
+  } catch (error) {
+    return (error as Error).message
+  }
+  throw new Error('expected the transport factory to throw')
+}
+
+const headerMessage = (headers: Record<string, string>): string =>
+  creationMessage(() =>
+    createHttpTransport({
+      body: () => '',
+      headers,
+      name: 'Test',
+      options: {},
+      url: 'https://ingest.test/v1'
+    })
+  )
+
+const expectNoPartOf = (message: string, parts: string[]): void => {
+  for (const part of parts) {
+    expect(part.length).toBeGreaterThan(0)
+    expect(message).not.toContain(part)
+  }
+}
+
+describe('headers checked at creation', () => {
+  test.each([
+    ['a line break', '\n'],
+    ['a NUL', '\0'],
+    ['a character above U+00FF', String.fromCodePoint(0x1_00)]
+  ])('rejects a value holding %s without printing it', (_label, bad) => {
+    const head = fakeKey()
+    const tail = fakeKey().toUpperCase()
+    const message = headerMessage({ 'X-Token': `${head}${bad}${tail}` })
+
+    expect(message).toContain("'X-Token'")
+    expect(message).toContain('not valid in an HTTP header')
+    expectNoPartOf(message, [head, tail])
+  })
+
+  test.each(['bad name', ''])('rejects the header name %p', name => {
+    const message = headerMessage({ [name]: 'x' })
+
+    expect(message).toContain(`header name '${name}'`)
+    expect(message).toContain('not a valid HTTP header name')
+  })
+
+  // fetch trims leading and trailing whitespace, a trailing newline included,
+  // so these values reach the backend intact.
+  test.each([
+    ['leading and trailing spaces', (key: string) => `  ${key}  `],
+    ['a trailing newline', (key: string) => `${key}\n`]
+  ])('accepts a value with %s', (_label, wrap) => {
+    expect(() =>
+      createHttpTransport({
+        body: () => '',
+        headers: { 'X-Token': wrap(fakeKey()) },
+        name: 'Test',
+        options: {},
+        url: 'https://ingest.test/v1'
+      })
+    ).not.toThrow()
+  })
+
+  test('a built-in adapter rejects a bad header at creation', () => {
+    const head = fakeKey()
+    const tail = fakeKey().toUpperCase()
+    const datadog = creationMessage(() =>
+      createDatadogTransport({ apiKey: `${head}\n${tail}` })
+    )
+    expect(datadog).toContain('Datadog transport')
+    expect(datadog).toContain("'DD-API-KEY'")
+    expectNoPartOf(datadog, [head, tail])
+
+    const loki = creationMessage(() =>
+      createLokiTransport({
+        tenantId: 'tenant-head\ntenant-tail',
+        url: 'http://loki.test'
+      })
+    )
+    expect(loki).toContain('Loki transport')
+    expect(loki).toContain("'X-Scope-OrgID'")
+    expectNoPartOf(loki, ['tenant-head', 'tenant-tail'])
   })
 })
 

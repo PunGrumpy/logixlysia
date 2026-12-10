@@ -484,3 +484,51 @@ describe('logixlysia/loki', () => {
     }
   })
 })
+
+const creationError = (labels: Record<string, string>): string => {
+  try {
+    createLokiTransport({ labels, url: 'http://loki.test' })
+  } catch (error) {
+    return (error as Error).message
+  }
+  throw new Error('expected createLokiTransport to throw')
+}
+
+describe('labels checked at creation', () => {
+  test.each([
+    'app-name',
+    'k8s.namespace',
+    '1st',
+    '__internal',
+    '',
+    'with space',
+    'région',
+    'a:b'
+  ])('rejects the label name %p', name => {
+    const message = creationError({ [name]: 'x' })
+    expect(message).toContain('invalid label name')
+    expect(message).toContain(`'${name}'`)
+    expect(message).toContain('[a-zA-Z_][a-zA-Z0-9_]*')
+  })
+
+  test.each(['env', '_team', 'A1_b', 'service_name', 'level'])(
+    'accepts the label name %p',
+    name => {
+      expect(() =>
+        createLokiTransport({
+          labels: { [name]: 'x' },
+          url: 'http://loki.test'
+        })
+      ).not.toThrow()
+    }
+  )
+
+  test('rejects a label value that is not a string', () => {
+    const message = creationError({ env: 3 } as unknown as Record<
+      string,
+      string
+    >)
+    expect(message).toContain("'env'")
+    expect(message).toContain('must have a string value')
+  })
+})
