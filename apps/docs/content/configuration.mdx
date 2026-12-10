@@ -20,7 +20,7 @@ logixlysia({
 
 See [Presets](/docs/features/presets) for defaults per environment.
 
-Every option is checked when the plugin is created. A value of the wrong type, such as the string `'false'` read from an environment variable for a boolean option, throws an error that names the option. Nothing is converted for you.
+Options are checked when the plugin is created. A value of the wrong type throws an error that names the option. Values are not coerced: the string `'false'` read from an environment variable is not read as `false`, so `logQueryParams: 'false'` throws. The one exception is a file mode: `logFileMode` and `logDirMode` read a string of octal digits such as `'0640'` as octal. A `null` value counts as unset and gets the default, except `requestId: null`, which throws. The [`pino`](#pino) object is passed to pino unchecked.
 
 ## Startup Options
 
@@ -310,7 +310,7 @@ How many levels of nested objects to expand in the context tree. At the default,
 contextDepth: 3
 ```
 
-It must be an integer from `0` to `8`; any other value throws at startup. `0` hides the context rows but keeps the error rows.
+It must be a non-negative integer or `Infinity`; a negative or fractional number or `NaN` throws at startup. `0` hides the context rows but keeps the error rows. An object that contains itself renders the repeat as `[Circular]`.
 
 On a TTY, a string value longer than 200 characters is cut to 200 and ends in `… (<length> chars)`. Piped stdout, files and transports always get the whole string.
 
