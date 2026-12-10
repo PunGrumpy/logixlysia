@@ -52,7 +52,7 @@ The URL comes from the server Elysia hands to its start hooks. When no server is
 | `showStartupMessage` | `boolean` | Whether to show the startup message | `true`; `false` with a JSON or disabled console |
 | `startupMessageFormat` | `'simple' \| 'banner'` | The format of the startup message | `'banner'` |
 
-A JSON console (`consoleFormat: 'json'`) or a disabled one (`useTransportsOnly` or `disableInternalLogger`) keeps the startup message off unless you set `showStartupMessage: true`, so stdout stays machine-readable.
+A JSON console (`consoleFormat: 'json'`) or a disabled one (`useTransportsOnly` or `disableInternalLogger`) keeps the startup message off unless you set `showStartupMessage: true` or use `preset: 'dev'`, which sets it, so stdout stays machine-readable.
 
 ## Best Practices
 

@@ -260,7 +260,7 @@ export interface FormattingConfig {
   /**
    * Print the startup message when the server starts. Defaults to `true`, or
    * `false` when `consoleFormat` is `'json'` or `useTransportsOnly` or
-   * `disableInternalLogger` is `true`.
+   * `disableInternalLogger` is `true`. The `dev` preset sets it to `true`.
    */
   showStartupMessage?: boolean
   /**
