@@ -393,8 +393,19 @@ const HEADER_NAME_REGEX = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/u
 
 const validateRequestId = (config: Options['config']): void => {
   const requestId = config?.requestId
-  if (typeof requestId !== 'object' || requestId === null) {
+  if (requestId === undefined || typeof requestId === 'boolean') {
     return
+  }
+  if (typeof requestId !== 'object' || requestId === null) {
+    throw new TypeError(
+      `logixlysia: invalid requestId config — must be a boolean or an object, got ${describeType(requestId)}`
+    )
+  }
+  const enabled: unknown = requestId.enabled
+  if (enabled !== undefined && typeof enabled !== 'boolean') {
+    throw new TypeError(
+      `logixlysia: invalid requestId config — enabled must be a boolean, got ${describeType(enabled)}`
+    )
   }
   const generator: unknown = requestId.generator
   if (generator !== undefined && typeof generator !== 'function') {
@@ -549,9 +560,20 @@ const mergeConfig = (
 
 const OPTION_TYPES = {
   autoRedact: 'boolean',
+  disableFileLogging: 'boolean',
+  disableInternalLogger: 'boolean',
+  disableWebSocketLogging: 'boolean',
+  ip: 'boolean',
+  logErrorPayload: 'boolean',
   logFilePath: 'string',
+  logQueryParams: 'boolean',
   onError: 'function',
-  useAsyncLocalStorage: 'boolean'
+  service: 'string',
+  showContextTree: 'boolean',
+  showStartupMessage: 'boolean',
+  useAsyncLocalStorage: 'boolean',
+  useColors: 'boolean',
+  useTransportsOnly: 'boolean'
 } as const
 
 const validateOptionTypes = (config: Options['config']): void => {
@@ -562,6 +584,104 @@ const validateOptionTypes = (config: Options['config']): void => {
         `logixlysia: invalid ${option} config — must be a ${expected}, got ${describeType(value)}`
       )
     }
+  }
+}
+
+/** The context tree has no cycle guard, so its depth is bounded like the context merge. */
+const MAX_CONTEXT_DEPTH = 8
+const MAX_FILE_MODE = 0o7777
+const OCTAL_MODE = /^[0-7]{1,4}$/u
+
+type ValueCheck = 'valid' | 'wrong type' | 'out of range'
+
+const checkStartupMessageFormat = (value: unknown): ValueCheck => {
+  if (typeof value !== 'string') {
+    return 'wrong type'
+  }
+  return value === 'simple' || value === 'banner' ? 'valid' : 'out of range'
+}
+
+const checkContextDepth = (value: unknown): ValueCheck => {
+  if (typeof value !== 'number') {
+    return 'wrong type'
+  }
+  return Number.isInteger(value) && value >= 0 && value <= MAX_CONTEXT_DEPTH
+    ? 'valid'
+    : 'out of range'
+}
+
+const checkFileMode = (value: unknown): ValueCheck => {
+  if (typeof value === 'string') {
+    return OCTAL_MODE.test(value) ? 'valid' : 'out of range'
+  }
+  if (typeof value !== 'number') {
+    return 'wrong type'
+  }
+  return Number.isInteger(value) && value >= 0 && value <= MAX_FILE_MODE
+    ? 'valid'
+    : 'out of range'
+}
+
+const FILE_MODE_RULE = {
+  check: checkFileMode,
+  expected: 'an integer from 0 to 0o7777 or a string of octal digits'
+}
+
+const OPTION_VALUES = {
+  contextDepth: {
+    check: checkContextDepth,
+    expected: `an integer from 0 to ${MAX_CONTEXT_DEPTH}`
+  },
+  logDirMode: FILE_MODE_RULE,
+  logFileMode: FILE_MODE_RULE,
+  startupMessageFormat: {
+    check: checkStartupMessageFormat,
+    expected: "'simple' or 'banner'"
+  }
+} as const
+
+/** `JSON.stringify` writes `NaN` and `Infinity` as `null`. */
+const showValue = (value: unknown): string =>
+  typeof value === 'number' && !Number.isFinite(value)
+    ? String(value)
+    : JSON.stringify(value)
+
+const validateOptionValues = (config: Options['config']): void => {
+  for (const [option, { check, expected }] of Object.entries(OPTION_VALUES)) {
+    const value: unknown = config?.[option as keyof typeof OPTION_VALUES]
+    if (value === undefined) {
+      continue
+    }
+    const result = check(value)
+    const detail = `logixlysia: invalid ${option} config — must be ${expected}`
+    if (result === 'wrong type') {
+      throw new TypeError(`${detail}, got ${describeType(value)}`)
+    }
+    if (result === 'out of range') {
+      throw new RangeError(`${detail}, got ${showValue(value)}`)
+    }
+  }
+}
+
+const FILE_MODE_OPTIONS = ['logDirMode', 'logFileMode'] as const
+
+/**
+ * `fs` accepts an octal string such as `'0640'`, which is what an environment
+ * variable gives, so it is read here and the rest of the code gets a number.
+ */
+const normalizeFileModes = (options: Options): Options => {
+  const parsed = FILE_MODE_OPTIONS.flatMap(option => {
+    const mode: unknown = options.config?.[option]
+    return typeof mode === 'string'
+      ? [[option, Number.parseInt(mode, 8)] as const]
+      : []
+  })
+  if (parsed.length === 0) {
+    return options
+  }
+  return {
+    ...options,
+    config: { ...options.config, ...Object.fromEntries(parsed) }
   }
 }
 
@@ -588,5 +708,6 @@ export const resolveOptions = (options: Options = {}): Options => {
   validateRequestId(resolved.config)
   validateRedactKeys(resolved.config)
   validateOptionTypes(resolved.config)
-  return normalizeRedactPatterns(resolved)
+  validateOptionValues(resolved.config)
+  return normalizeRedactPatterns(normalizeFileModes(resolved))
 }
