@@ -148,7 +148,7 @@ describe('option types checked when the plugin is created', () => {
     ).not.toThrow()
   })
 
-  test.each(['prod', 'json'] as const)('accepts preset %p', preset => {
+  test.each(['dev', 'json', 'prod'] as const)('accepts preset %p', preset => {
     expect(() => logixlysia({ preset })).not.toThrow()
   })
 
@@ -338,13 +338,6 @@ describe('option types checked when the plugin is created', () => {
     ).not.toThrow()
   })
 
-  test.each(['dev', 'json', 'prod'] as const)(
-    'accepts every value preset %p sets',
-    preset => {
-      expect(() => logixlysia({ preset })).not.toThrow()
-    }
-  )
-
   test('reads a string file or directory mode as octal', () => {
     const { config } = resolveOptions({
       config: { logDirMode: '750' as never, logFileMode: '0640' as never }
@@ -366,8 +359,9 @@ describe('option types checked when the plugin is created', () => {
   )
 
   test('rejects logQueryParams read as the string "false" from the environment', () => {
-    expect(() =>
-      logixlysia({ config: { logQueryParams: 'false' as never } })
-    ).toThrow()
+    expectTypeError(
+      { config: { logQueryParams: 'false' as never } },
+      'logixlysia: invalid logQueryParams config — must be a boolean, got string'
+    )
   })
 })
