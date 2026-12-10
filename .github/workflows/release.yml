@@ -96,13 +96,19 @@ jobs:
         if: steps.decide.outputs.publish == 'true' || steps.decide.outputs.on_npm == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PUBLISHED_HERE: ${{ steps.decide.outputs.publish }}
           VERSION: ${{ steps.decide.outputs.version }}
         run: |
           set -euo pipefail
           tag="logixlysia@${VERSION}"
           if ! git ls-remote --exit-code --tags origin "refs/tags/${tag}" > /dev/null; then
-            # The commit on main that set this version: HEAD on the release merge, an older one when a later run finishes the release.
-            commit="$(git log -1 --first-parent --format=%H -S"\"version\": \"${VERSION}\"" -- packages/logixlysia/package.json)"
+            if [[ "$PUBLISHED_HERE" == 'true' ]]; then
+              # The package was built from this commit.
+              commit="$GITHUB_SHA"
+            else
+              # An earlier run published and did not tag. The commit on main that set the version is the closest known one.
+              commit="$(git log -1 --first-parent --format=%H -S"\"version\": \"${VERSION}\"" -- packages/logixlysia/package.json)"
+            fi
             git tag "$tag" "$commit"
             git push origin "refs/tags/${tag}"
           fi
@@ -132,7 +138,8 @@ jobs:
   deploy-docs:
     name: ▲ Deploy docs
     needs: publish
-    if: needs.publish.outputs.published == 'true'
+    # Not only on success: the release PR step can fail after the release was made.
+    if: ${{ !cancelled() && needs.publish.outputs.published == 'true' }}
     runs-on: ubuntu-latest
     # Runs a third-party CLI, so no id-token and no write scopes.
     permissions:
