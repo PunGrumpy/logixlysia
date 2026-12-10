@@ -77,6 +77,12 @@ cd packages/logixlysia && bun run build && bun test
 
 The build comes first because the tests of the published artifact (the export snapshot and the `logixlysia/errors` bundle) are skipped when `dist/` is missing.
 
+`bun test` reports only whether the tests pass, so you can also run a single file or folder of them. To apply the coverage threshold that CI enforces, run `bun run test` instead:
+
+```bash
+cd packages/logixlysia && bun run build && bun run test
+```
+
 Watch mode:
 
 ```bash
