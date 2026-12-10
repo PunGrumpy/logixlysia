@@ -540,6 +540,12 @@ describe('redactString: query values by name', () => {
     }
   )
 
+  test('masks a value that holds an apostrophe whole', () => {
+    expect(redactString("fetch failed https://h.example/?token=abc'def")).toBe(
+      'fetch failed https://h.example/?token=[REDACTED]'
+    )
+  })
+
   test('masks a sensitive value that holds a ? as one value', () => {
     expect(redactString('/cb?token=abc?def')).toBe('/cb?token=[REDACTED]')
   })

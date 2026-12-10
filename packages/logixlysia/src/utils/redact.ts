@@ -48,11 +48,11 @@ const JWT_REGEX = new RegExp(
 const QUERY_NAME_REGEX = /[?&;](?<name>[^\s=&;#?"'<>]+)=/gu
 /**
  * A sensitive value, read from right after its `=` up to the next separator.
- * It keeps `?`, so `?token=abc?def` is masked whole. It leaves out quotes and
- * angle brackets, which a URL never holds unescaped, so a URL quoted in JSON
- * or HTML keeps its closing quote.
+ * It keeps `?`, so `?token=abc?def` is masked whole, and `'`, which a URL may
+ * hold unescaped. It leaves out `"` and angle brackets, which a URL never
+ * holds unescaped, so a URL quoted in JSON or HTML keeps its closing quote.
  */
-const QUERY_VALUE_REGEX = /[^\s&;#"'<>]*/uy
+const QUERY_VALUE_REGEX = /[^\s&;#"<>]*/uy
 const QUERY_MARK_REGEX = /\?/u
 /**
  * `://user:password@` in free text (the user part may be empty, as in a Redis
