@@ -416,6 +416,7 @@ describe('store.pino under autoRedact leaves what is not plain data to path reda
     )
     expect(lines).toEqual(pathLines)
     expect(pluginCalls).toBe(1)
+    expect(pathsCalls).toBe(1)
     expect(lines.join('')).toContain(FAKE)
   })
 
