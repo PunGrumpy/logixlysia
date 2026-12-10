@@ -587,8 +587,6 @@ const validateOptionTypes = (config: Options['config']): void => {
   }
 }
 
-/** The context tree has no cycle guard, so its depth is bounded like the context merge. */
-const MAX_CONTEXT_DEPTH = 8
 const MAX_FILE_MODE = 0o7777
 const OCTAL_MODE = /^[0-7]{1,4}$/u
 
@@ -605,7 +603,8 @@ const checkContextDepth = (value: unknown): ValueCheck => {
   if (typeof value !== 'number') {
     return 'wrong type'
   }
-  return Number.isInteger(value) && value >= 0 && value <= MAX_CONTEXT_DEPTH
+  return (Number.isInteger(value) || value === Number.POSITIVE_INFINITY) &&
+    value >= 0
     ? 'valid'
     : 'out of range'
 }
@@ -630,7 +629,7 @@ const FILE_MODE_RULE = {
 const OPTION_VALUES = {
   contextDepth: {
     check: checkContextDepth,
-    expected: `an integer from 0 to ${MAX_CONTEXT_DEPTH}`
+    expected: 'a non-negative integer or Infinity'
   },
   logDirMode: FILE_MODE_RULE,
   logFileMode: FILE_MODE_RULE,

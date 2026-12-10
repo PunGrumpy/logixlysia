@@ -189,20 +189,19 @@ describe('option types checked when the plugin is created', () => {
   test('rejects a contextDepth that is not a number', () => {
     expectTypeError(
       { config: { contextDepth: '3' as never } },
-      'logixlysia: invalid contextDepth config — must be an integer from 0 to 8, got string'
+      'logixlysia: invalid contextDepth config — must be a non-negative integer or Infinity, got string'
     )
   })
 
   test.each([
     [-1, '-1'],
     [1.5, '1.5'],
-    [9, '9'],
     [Number.NaN, 'NaN'],
-    [Number.POSITIVE_INFINITY, 'Infinity']
+    [Number.NEGATIVE_INFINITY, '-Infinity']
   ])('rejects contextDepth %p', (value, shown) => {
     expectRangeError(
       { config: { contextDepth: value } },
-      `logixlysia: invalid contextDepth config — must be an integer from 0 to 8, got ${shown}`
+      `logixlysia: invalid contextDepth config — must be a non-negative integer or Infinity, got ${shown}`
     )
   })
 
@@ -266,9 +265,12 @@ describe('option types checked when the plugin is created', () => {
     ).not.toThrow()
   })
 
-  test.each([0, 2, 8])('accepts contextDepth %p', contextDepth => {
-    expect(() => logixlysia({ config: { contextDepth } })).not.toThrow()
-  })
+  test.each([0, 2, 8, 12, Number.POSITIVE_INFINITY])(
+    'accepts contextDepth %p',
+    contextDepth => {
+      expect(() => logixlysia({ config: { contextDepth } })).not.toThrow()
+    }
+  )
 
   test('accepts numeric file and directory modes', () => {
     expect(() =>

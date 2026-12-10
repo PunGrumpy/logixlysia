@@ -112,6 +112,42 @@ describe('logging never fails a request', () => {
     }
   })
 
+  test('a context that refers to itself with contextDepth Infinity keeps the access line', async () => {
+    const { restore, spies } = spyConsole()
+    try {
+      const onError = mock<(context: SinkErrorContext) => void>(() => {})
+      const node: Record<string, unknown> = { id: 'n1' }
+      node.self = node
+
+      const app = new Elysia()
+        .use(
+          logixlysia({
+            config: {
+              contextDepth: Number.POSITIVE_INFINITY,
+              onError,
+              useColors: false
+            }
+          })
+        )
+        .get('/loop', ({ log }) => {
+          log.mergeContext({ node })
+          return 'ok'
+        })
+
+      const res = await app.handle(new Request('http://localhost/loop'))
+
+      expect(res.status).toBe(200)
+      expect(onError).not.toHaveBeenCalled()
+      const access = capturedText(spies).find(line =>
+        line.includes('GET     /loop 200')
+      )
+      expect(access).toContain('node.id  n1')
+      expect(access).toContain('[Circular]')
+    } finally {
+      restore()
+    }
+  })
+
   test('a failure while formatting is reported to onError as sink format', async () => {
     const { restore } = spyConsole()
     try {
