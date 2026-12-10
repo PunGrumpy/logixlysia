@@ -664,7 +664,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     error?: unknown
   ): StoreData => {
     if (requestIdConfig) {
-      const id = contextStore.getContext(request).requestId as
+      const id = contextStore.peekContext(request).requestId as
         | string
         | undefined
       if (id) {
@@ -709,13 +709,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     status: number,
     store: StoreData
   ): void => {
-    const accumulated = contextStore.getContext(request)
-    const data: Record<string, unknown> = { status }
-    if (Object.keys(accumulated).length > 0) {
-      data.context = { ...accumulated }
-    }
-
-    logger.log(levelForStatus(status), request, data, store)
+    logger.log(levelForStatus(status), request, { status }, store)
   }
 
   /**
