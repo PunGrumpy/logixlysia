@@ -1,0 +1,5 @@
+---
+'logixlysia': patch
+---
+
+Every remaining option with a fixed type is now checked when the plugin is created, with an error that names the option: the boolean switches (`logQueryParams`, `disableInternalLogger`, `disableFileLogging`, `disableWebSocketLogging`, `useTransportsOnly`, `showContextTree`, `showStartupMessage`, `useColors`, `logErrorPayload`, `ip`), `service`, `startupMessageFormat`, `requestId` and its `enabled`, `contextDepth` (an integer from 0 to 8), and `logFileMode` and `logDirMode` (an integer up to `0o7777`; a string of octal digits such as `'0640'` still works and is read as octal). Before, a string read from an environment variable was taken three different ways: `logQueryParams: 'false'` logged query strings, secrets included; `disableInternalLogger: 'true'` was ignored; `service: 123` and `requestId: null` threw an error that named no option; and `contextDepth: Infinity` with a context that refers to itself lost every line of the request. TypeScript callers are not affected.
