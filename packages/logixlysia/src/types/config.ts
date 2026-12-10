@@ -257,6 +257,11 @@ export interface FormattingConfig {
   service?: string
   /** Render `data.context` as tree lines under the main log line; default true. */
   showContextTree?: boolean
+  /**
+   * Print the startup message when the server starts. Defaults to `true`, or
+   * `false` when `consoleFormat` is `'json'` or `useTransportsOnly` or
+   * `disableInternalLogger` is `true`.
+   */
   showStartupMessage?: boolean
   /**
    * Duration (ms) below this uses green; default 500. Must be a finite

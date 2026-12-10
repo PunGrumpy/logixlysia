@@ -1,13 +1,19 @@
 import type { Options } from '../interfaces'
 import { getLogixlysiaVersionLine, renderBanner } from './banner'
 
+const quietConsole = (config: Options['config']): boolean =>
+  config?.consoleFormat === 'json' ||
+  config?.useTransportsOnly === true ||
+  config?.disableInternalLogger === true
+
 export const startServer = (
   server:
     | { port?: number; hostname?: string; protocol?: string | null }
     | undefined,
   options: Options
 ): void => {
-  const showStartupMessage = options.config?.showStartupMessage ?? true
+  const showStartupMessage =
+    options.config?.showStartupMessage ?? !quietConsole(options.config)
   if (!showStartupMessage) {
     return
   }
