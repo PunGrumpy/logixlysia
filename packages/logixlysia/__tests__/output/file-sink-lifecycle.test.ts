@@ -809,6 +809,44 @@ describe('compression and retention off the write chain', () => {
     }
   })
 
+  test('an onRotationError that throws does not stop later archives', async () => {
+    const dir = await createTempDir()
+    const restore = failArchives()
+    const consoleError = spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const filePath = path.join(dir, 'logs', 'throwing-reporter.log')
+      const options: FileSinkOptions = {
+        ...compressing,
+        onRotationError: error => {
+          throw error
+        }
+      }
+      const sink = getFileSink(filePath)
+      expect(
+        await settlesWithin(sink.write(rotatingBatch('first'), options), 1000)
+      ).toBe('settled')
+      expect(await settlesWithin(sink.flush(), 1000)).toBe('settled')
+      expect(consoleError).toHaveBeenCalledTimes(1)
+
+      restore()
+      const second = rotatingBatch('second')
+      expect(await settlesWithin(sink.write(second, options), 1000)).toBe(
+        'settled'
+      )
+      expect(await settlesWithin(sink.flush(), 1000)).toBe('settled')
+      const rotated = await rotatedNames(filePath)
+      const archives = rotated.filter(name => name.endsWith('.gz'))
+      expect(archives).toHaveLength(1)
+      const archive = await readFile(path.join(dir, 'logs', archives[0] ?? ''))
+      expect(gunzipSync(archive).toString('utf-8')).toBe(second)
+    } finally {
+      restore()
+      consoleError.mockRestore()
+      await closeAllFileSinks()
+      await removeTempDir(dir)
+    }
+  })
+
   test('count retention keeps the newest rotation when its compression fails after a slow one', async () => {
     const dir = await createTempDir()
     const slow: PromiseWithResolvers<void> = Promise.withResolvers()

@@ -11,6 +11,7 @@ import {
   parseSize,
   shouldRotateBySize
 } from '../utils/rotation'
+import { settle } from '../utils/settle'
 import { createKeyedMutex } from './keyed-mutex'
 
 // Required on first use because only a rotation that compresses needs them.
@@ -78,8 +79,12 @@ const reportRotationError = (
   onError?: RotationErrorReporter
 ): void => {
   if (onError) {
-    onError(error)
-    return
+    try {
+      onError(error)
+      return
+    } catch {
+      // A reporter that throws must not stop the archive queue behind it.
+    }
   }
   console.error(message, error)
 }
@@ -254,7 +259,7 @@ export const queueArchive = (
   queue.waiting.add(rotated)
   const prior = queue.tail
   queue.tail = (async () => {
-    await prior
+    await settle(prior)
     try {
       await archiveRotated(
         filePath,
