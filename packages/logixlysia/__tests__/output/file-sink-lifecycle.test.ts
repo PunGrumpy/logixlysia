@@ -1,4 +1,5 @@
 import { describe, expect, mock, spyOn, test } from 'bun:test'
+import { promises as fs } from 'node:fs'
 import type { FileHandle } from 'node:fs/promises'
 import {
   chmod,
@@ -189,6 +190,80 @@ const readLiveLines = async (filePath: string): Promise<string[]> => {
   } catch {
     return []
   }
+}
+
+type Outcome = 'settled' | 'timeout'
+
+// Fails a test that would otherwise hang on a held compression.
+const settlesWithin = async (
+  operation: Promise<unknown>,
+  ms: number
+): Promise<Outcome> => {
+  const { promise: timedOut, resolve }: PromiseWithResolvers<Outcome> =
+    Promise.withResolvers()
+  const timer = setTimeout(() => resolve('timeout'), ms)
+  try {
+    return await Promise.race([
+      (async (): Promise<Outcome> => {
+        await operation
+        return 'settled'
+      })(),
+      timedOut
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+interface ArchiveGate {
+  release: () => void
+  restore: () => void
+}
+
+// Holds every compression where it opens its archive, the way a gzip of a
+// large file would, until release().
+const holdArchives = (): ArchiveGate => {
+  const opened: PromiseWithResolvers<void> = Promise.withResolvers()
+  const originalOpen = fs.open.bind(fs)
+  const openSpy = spyOn(fs, 'open').mockImplementation(
+    async (target, ...args) => {
+      if (String(target).endsWith('.gz')) {
+        await opened.promise
+      }
+      return await originalOpen(target, ...args)
+    }
+  )
+  return {
+    release: () => opened.resolve(),
+    restore: () => openSpy.mockRestore()
+  }
+}
+
+const failArchives = (): (() => void) => {
+  const originalOpen = fs.open.bind(fs)
+  const openSpy = spyOn(fs, 'open').mockImplementation(
+    async (target, ...args) => {
+      if (String(target).endsWith('.gz')) {
+        throw new Error('ENOSPC: no space left on device')
+      }
+      return await originalOpen(target, ...args)
+    }
+  )
+  return () => openSpy.mockRestore()
+}
+
+const rotatedNames = async (filePath: string): Promise<string[]> => {
+  const base = path.basename(filePath)
+  const entries = await readdir(path.dirname(filePath))
+  return entries.filter(name => name.startsWith(`${base}.`))
+}
+
+// More than the 1k maxSize the tests below use, so each one rotates.
+const rotatingBatch = (marker: string): string =>
+  `${marker}\n${'x'.repeat(1100)}\n`
+
+const compressing: FileSinkOptions = {
+  logRotation: { compress: true, maxSize: '1k' }
 }
 
 describe('file sink lifecycle', () => {
@@ -548,6 +623,188 @@ describe('file sink lifecycle', () => {
       expect(archived).toBe(`${'x'.repeat(2048)}next\n`)
     } finally {
       await sink.close()
+      await removeTempDir(dir)
+    }
+  })
+})
+
+describe('compression and retention off the write chain', () => {
+  test('a write after a rotating batch does not wait for compression', async () => {
+    const dir = await createTempDir()
+    const gate = holdArchives()
+    try {
+      const filePath = path.join(dir, 'logs', 'next.log')
+      const sink = getFileSink(filePath)
+
+      const first = rotatingBatch('first')
+      expect(await settlesWithin(sink.write(first, compressing), 1000)).toBe(
+        'settled'
+      )
+      expect(await settlesWithin(sink.write('next\n', compressing), 1000)).toBe(
+        'settled'
+      )
+      expect(await readLines(filePath)).toEqual(['next'])
+
+      gate.release()
+      await sink.flush()
+      const rotated = await rotatedNames(filePath)
+      expect(rotated).toHaveLength(1)
+      expect(rotated[0]).toEndWith('.gz')
+      const archive = await readFile(path.join(dir, 'logs', rotated[0] ?? ''))
+      expect(gunzipSync(archive).toString('utf-8')).toBe(first)
+    } finally {
+      gate.release()
+      gate.restore()
+      await closeAllFileSinks()
+      await removeTempDir(dir)
+    }
+  })
+
+  test('flush() waits for a compression in progress', async () => {
+    const dir = await createTempDir()
+    const gate = holdArchives()
+    try {
+      const filePath = path.join(dir, 'logs', 'flush-archive.log')
+      const sink = getFileSink(filePath)
+      const rotating = sink.write(rotatingBatch('first'), compressing)
+      expect(await settlesWithin(rotating, 1000)).toBe('settled')
+
+      const flushing = sink.flush()
+      expect(await settlesWithin(flushing, 200)).toBe('timeout')
+
+      gate.release()
+      await flushing
+      const rotated = await rotatedNames(filePath)
+      expect(rotated).toHaveLength(1)
+      expect(rotated[0]).toEndWith('.gz')
+    } finally {
+      gate.release()
+      gate.restore()
+      await closeAllFileSinks()
+      await removeTempDir(dir)
+    }
+  })
+
+  test('close() waits for a compression in progress', async () => {
+    const dir = await createTempDir()
+    const gate = holdArchives()
+    try {
+      const filePath = path.join(dir, 'logs', 'close-archive.log')
+      const sink = getFileSink(filePath)
+      const rotating = sink.write(rotatingBatch('first'), compressing)
+      expect(await settlesWithin(rotating, 1000)).toBe('settled')
+
+      const closing = sink.close()
+      // What is on disk at the moment closeAllFileSinks() resolves.
+      const closingAll = (async () => {
+        await closeAllFileSinks()
+        return await rotatedNames(filePath)
+      })()
+      expect(await settlesWithin(closing, 200)).toBe('timeout')
+
+      gate.release()
+      await closing
+      const rotatedWhenAllClosed = await closingAll
+      expect(rotatedWhenAllClosed).toHaveLength(1)
+      expect(rotatedWhenAllClosed[0]).toEndWith('.gz')
+    } finally {
+      gate.release()
+      gate.restore()
+      await closeAllFileSinks()
+      await removeTempDir(dir)
+    }
+  })
+
+  test('count retention never deletes a rotation still waiting to be compressed', async () => {
+    const dir = await createTempDir()
+    const gate = holdArchives()
+    try {
+      const filePath = path.join(dir, 'logs', 'retention.log')
+      const options: FileSinkOptions = {
+        logRotation: { compress: true, maxFiles: 1, maxSize: '1k' }
+      }
+      const sink = getFileSink(filePath)
+      const writeFirst = sink.write(rotatingBatch('first'), options)
+      expect(await settlesWithin(writeFirst, 1000)).toBe('settled')
+      const writeSecond = sink.write(rotatingBatch('second'), options)
+      expect(await settlesWithin(writeSecond, 1000)).toBe('settled')
+      const writeThird = sink.write(rotatingBatch('third'), options)
+      expect(await settlesWithin(writeThird, 1000)).toBe('settled')
+
+      gate.release()
+      await sink.flush()
+      const rotated = await rotatedNames(filePath)
+      expect(rotated).toHaveLength(1)
+      expect(rotated[0]).toEndWith('.gz')
+      const archive = await readFile(path.join(dir, 'logs', rotated[0] ?? ''))
+      expect(gunzipSync(archive).toString('utf-8')).toBe(rotatingBatch('third'))
+    } finally {
+      gate.release()
+      gate.restore()
+      await closeAllFileSinks()
+      await removeTempDir(dir)
+    }
+  })
+
+  test('a failed compression is reported and later writes go on', async () => {
+    const dir = await createTempDir()
+    const restore = failArchives()
+    try {
+      const filePath = path.join(dir, 'logs', 'failed-archive.log')
+      const onRotationError = mock((_error: unknown) => {})
+      const options: FileSinkOptions = { ...compressing, onRotationError }
+      const sink = getFileSink(filePath)
+
+      const first = rotatingBatch('first')
+      expect(await settlesWithin(sink.write(first, options), 1000)).toBe(
+        'settled'
+      )
+      expect(await settlesWithin(sink.write('next\n', options), 1000)).toBe(
+        'settled'
+      )
+      await sink.flush()
+
+      expect(onRotationError).toHaveBeenCalledTimes(1)
+      const rotated = await rotatedNames(filePath)
+      expect(rotated).toHaveLength(1)
+      expect(rotated[0]).not.toEndWith('.gz')
+      expect(
+        await readFile(path.join(dir, 'logs', rotated[0] ?? ''), 'utf-8')
+      ).toBe(first)
+    } finally {
+      restore()
+      await closeAllFileSinks()
+      await removeTempDir(dir)
+    }
+  })
+
+  test('waiting is per path, not per sink instance', async () => {
+    const dir = await createTempDir()
+    const gate = holdArchives()
+    try {
+      const filePath = path.join(dir, 'logs', 'per-path.log')
+      const a = getFileSink(filePath)
+      const rotating = a.write(rotatingBatch('first'), compressing)
+      expect(await settlesWithin(rotating, 1000)).toBe('settled')
+
+      const closing = a.close()
+      const b = getFileSink(filePath)
+      expect(await settlesWithin(b.write('later\n', compressing), 1000)).toBe(
+        'settled'
+      )
+      const flushing = b.flush()
+      expect(await settlesWithin(flushing, 200)).toBe('timeout')
+
+      gate.release()
+      await closing
+      await flushing
+      const rotated = await rotatedNames(filePath)
+      expect(rotated).toHaveLength(1)
+      expect(rotated[0]).toEndWith('.gz')
+    } finally {
+      gate.release()
+      gate.restore()
+      await closeAllFileSinks()
       await removeTempDir(dir)
     }
   })

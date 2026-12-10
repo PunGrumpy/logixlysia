@@ -58,6 +58,18 @@ const DEFAULT_FILE_MODE = 0o600
 
 const compressionLock = createKeyedMutex()
 
+const GZ_SUFFIX_REGEX = /\.gz$/u
+
+interface ArchiveQueue {
+  tail: Promise<void>
+  /** Rotated files queued for compression and not yet compressed. */
+  waiting: Set<string>
+}
+
+// Keyed by the live log path rather than held by a sink, because a closed
+// sink is replaced by a new one for the same path while its archives run.
+const archiveQueues = new Map<string, ArchiveQueue>()
+
 export type RotationErrorReporter = (error: unknown) => void
 
 const reportRotationError = (
@@ -150,9 +162,15 @@ const isFulfilled = <T>(
 const cleanupRotated = async (
   filePath: string,
   retention: { type: 'count' | 'time'; value: number },
-  onError?: RotationErrorReporter
+  onError?: RotationErrorReporter,
+  waiting: ReadonlySet<string> = new Set()
 ): Promise<void> => {
-  const rotated = await getRotatedFiles(filePath)
+  // A file still waiting for compression is neither counted nor deleted; the
+  // task that compresses it runs this cleanup again afterwards.
+  const found = await getRotatedFiles(filePath)
+  const rotated = found.filter(
+    p => !(waiting.has(p) || waiting.has(p.replace(GZ_SUFFIX_REGEX, '')))
+  )
   if (rotated.length === 0) {
     return
   }
@@ -193,6 +211,72 @@ const cleanupRotated = async (
   }
 }
 
+const archiveRotated = async (
+  filePath: string,
+  rotated: string,
+  config: LogRotationConfig,
+  waiting: Set<string>,
+  onError: RotationErrorReporter | undefined,
+  fileMode: number
+): Promise<void> => {
+  if (config.compress === true && (config.compression ?? 'gzip') === 'gzip') {
+    await compressFile(rotated, onError, fileMode)
+  }
+  waiting.delete(rotated)
+  if (config.maxFiles !== undefined) {
+    const retention = parseRetention(config.maxFiles)
+    await cleanupRotated(filePath, retention, onError, waiting)
+  }
+}
+
+/**
+ * Compresses and prunes a file `rotateFile` just renamed, in the background.
+ * Archives of one log path run one at a time, in rotation order;
+ * `archivesSettled` waits for them.
+ */
+export const queueArchive = (
+  filePath: string,
+  rotated: string,
+  config: LogRotationConfig,
+  onError?: RotationErrorReporter,
+  fileMode = DEFAULT_FILE_MODE
+): void => {
+  const queue = archiveQueues.get(filePath) ?? {
+    tail: Promise.resolve(),
+    waiting: new Set<string>()
+  }
+  archiveQueues.set(filePath, queue)
+  queue.waiting.add(rotated)
+  const prior = queue.tail
+  queue.tail = (async () => {
+    await prior
+    try {
+      await archiveRotated(
+        filePath,
+        rotated,
+        config,
+        queue.waiting,
+        onError,
+        fileMode
+      )
+    } catch (error) {
+      reportRotationError(
+        `[logixlysia] Failed to archive rotated log ${filePath}:`,
+        error,
+        onError
+      )
+    }
+    // Every queued file stays in waiting until its own task runs, so an
+    // empty set means no task is chained behind this one.
+    if (queue.waiting.size === 0) {
+      archiveQueues.delete(filePath)
+    }
+  })()
+}
+
+export const archivesSettled = (filePath: string): Promise<void> =>
+  archiveQueues.get(filePath)?.tail ?? Promise.resolve()
+
 export const performRotation = async (
   filePath: string,
   config: LogRotationConfig,
@@ -203,17 +287,6 @@ export const performRotation = async (
   if (!rotated) {
     return
   }
-
-  const shouldCompress = config.compress === true
-  if (shouldCompress) {
-    const algo = config.compression ?? 'gzip'
-    if (algo === 'gzip') {
-      await compressFile(rotated, onError, fileMode)
-    }
-  }
-
-  if (config.maxFiles !== undefined) {
-    const retention = parseRetention(config.maxFiles)
-    await cleanupRotated(filePath, retention, onError)
-  }
+  queueArchive(filePath, rotated, config, onError, fileMode)
+  await archivesSettled(filePath)
 }

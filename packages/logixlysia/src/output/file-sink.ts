@@ -5,7 +5,7 @@ import type { LogRotationConfig } from '../interfaces'
 import { parseInterval, parseSize } from '../utils/rotation'
 import { settle } from '../utils/settle'
 import { ensureDir } from './fs'
-import { performRotation } from './rotation-manager'
+import { archivesSettled, queueArchive, rotateFile } from './rotation-manager'
 
 /**
  * The live file's creation time when the filesystem reports one. Some
@@ -54,9 +54,10 @@ class FileSinkImpl implements FileSink {
   private rotationFailed = false
   private latestOptions: FileSinkOptions = {}
   private pendingBatch: PendingBatch | null = null
-  // Serializes flush and rotation work per path: every batch (and the
-  // rotation it may trigger) is chained onto this so at most one holder of
-  // the file handle is doing I/O at a time.
+  // Serializes writes per path: every batch, and the rename of a rotation
+  // it triggers, is chained onto this so at most one holder of the file
+  // handle is doing I/O at a time. Compression and retention of the renamed
+  // file run off this chain, in rotation-manager's per-path archive queue.
   private flushChain: Promise<void> = Promise.resolve()
 
   constructor(filePath: string) {
@@ -213,12 +214,16 @@ class FileSinkImpl implements FileSink {
       this.bytesWritten = 0
       this.openedAt = Date.now()
       await handle?.close()
-      await performRotation(
-        this.filePath,
-        rotation,
-        options.onRotationError,
-        options.logFileMode
-      )
+      const rotated = await rotateFile(this.filePath)
+      if (rotated) {
+        queueArchive(
+          this.filePath,
+          rotated,
+          rotation,
+          options.onRotationError,
+          options.logFileMode
+        )
+      }
     } catch (error) {
       this.rotationFailed = true
       if (options.onRotationError) {
@@ -237,6 +242,8 @@ class FileSinkImpl implements FileSink {
     // reading the chain or a write issued in the same tick would be missed.
     await Promise.resolve()
     await this.flushChain
+    // Read after the chain: a batch it just wrote may have queued an archive.
+    await archivesSettled(this.filePath)
   }
 
   async close(): Promise<void> {
@@ -249,6 +256,7 @@ class FileSinkImpl implements FileSink {
     const step = settle(closed)
     this.flushChain = step
     await closed
+    await archivesSettled(this.filePath)
     // A write issued while the handle was closing is queued behind that step
     // and reopens the file, so the sink stays registered for the next close.
     const idle = this.flushChain === step && this.pendingBatch === null
