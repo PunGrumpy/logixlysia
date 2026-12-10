@@ -77,7 +77,7 @@ See [Request context](/docs/features/request-context) for details.
 ## Presets
 
 ```ts
-logixlysia({ preset: 'dev' }) // pretty console + banner
+logixlysia({ preset: 'dev' }) // the defaults, plus a pretty-printed store.pino
 logixlysia({ preset: 'prod' }) // one JSON line per record + autoRedact + request IDs
 logixlysia({ preset: 'json' }) // one JSON line per record
 ```
