@@ -302,6 +302,29 @@ describe('logixlysia/sentry', () => {
     expect(item).not.toHaveProperty('span_id')
   })
 
+  test('types only safe integers as integer', async () => {
+    const item = await sentItem({
+      big: 1e21,
+      edge: 2 ** 53,
+      huge: 2 ** 63,
+      neg: -(2 ** 53 - 1),
+      ok: 42,
+      safe: 2 ** 53 - 1
+    })
+    expect(item?.attributes.big).toEqual({ type: 'double', value: 1e21 })
+    expect(item?.attributes.edge).toEqual({ type: 'double', value: 2 ** 53 })
+    expect(item?.attributes.huge).toEqual({ type: 'double', value: 2 ** 63 })
+    expect(item?.attributes.neg).toEqual({
+      type: 'integer',
+      value: -(2 ** 53 - 1)
+    })
+    expect(item?.attributes.ok).toEqual({ type: 'integer', value: 42 })
+    expect(item?.attributes.safe).toEqual({
+      type: 'integer',
+      value: 2 ** 53 - 1
+    })
+  })
+
   test('a throwing getter in the meta does not reject the flush', async () => {
     const restoreEnv = stubEnv(CLEAR_ENV)
     const stub = stubFetch()

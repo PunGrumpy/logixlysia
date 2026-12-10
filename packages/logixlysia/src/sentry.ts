@@ -59,7 +59,7 @@ const toSentryAttribute = (value: FlatValue): SentryAttribute => {
     return { type: 'boolean', value }
   }
   if (typeof value === 'number') {
-    return Number.isInteger(value)
+    return Number.isSafeInteger(value)
       ? { type: 'integer', value }
       : { type: 'double', value }
   }
