@@ -10,7 +10,7 @@ export interface AIMetrics {
   calls?: number
   /**
    * Calls that failed: the call rejected, its stream failed or ended without
-   * a finish, or its finish reason was `error`.
+   * a finish, or its finish reason was `error` or `interrupted`.
    */
   errors?: number
   finishReason?: string
@@ -185,7 +185,8 @@ const recordCall = (
     const msToFinish = performance.now() - startedAt
     const msStreaming =
       msToFirstChunk === undefined ? 0 : msToFinish - msToFirstChunk
-    const failed = finishReason.unified === 'error'
+    const failed =
+      finishReason.unified === 'error' || finishReason.unified === 'interrupted'
     mergeAIMetrics(log, {
       cacheReadTokens: positive(usage.inputTokens.cacheRead),
       cacheWriteTokens: positive(usage.inputTokens.cacheWrite),

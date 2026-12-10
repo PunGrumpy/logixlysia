@@ -31,6 +31,30 @@ new Elysia().use(
 
 `preset: 'prod'` on its own writes JSON lines to the console and sends nothing anywhere else. Add the adapter that matches your drain ([the table below](#drains-vs-transports)) to keep remote delivery. The example uses Axiom, whose adapter reads `AXIOM_API_KEY` and `AXIOM_DATASET` and throws at startup without them.
 
+## Route filters, redaction and serverless delivery
+
+evlog's `include` and `exclude` map to `config.logFilter.include` and `config.logFilter.exclude`. In Logixlysia `exclude` beats `include`, and the verdict covers every line the request writes, not only the access line. See [Choosing which routes are logged](/docs/features/filtering#choosing-which-routes-are-logged).
+
+evlog's `redact: true` maps to `config.autoRedact: true`, which the `prod` preset turns on for you. Put your own key names in `redactKeys` and your own value shapes in `redactPatterns`. See [`autoRedact`](/docs/configuration#autoredact).
+
+evlog's `waitUntil` maps to `config.waitUntil`, which takes the same function. See [`waitUntil`](/docs/configuration#waituntil).
+
+```ts
+import { waitUntil } from '@vercel/functions'
+import logixlysia from 'logixlysia'
+
+logixlysia({
+  config: {
+    autoRedact: true,
+    logFilter: {
+      include: ['/api/**'],
+      exclude: ['/api/internal/**']
+    },
+    waitUntil
+  }
+})
+```
+
 ## Context accumulation
 
 `log` is always on the handler context; outside a handler, `store.logger` takes the `request` explicitly. `useLogger()` needs `useAsyncLocalStorage: true` in a request and works without it inside [`runJob`](/docs/features/background-jobs). Outside both it is a no-op, where evlog's `useLogger()` throws.
@@ -105,7 +129,7 @@ evlog **drains** map to Logixlysia **adapters**, which are transports:
 | `evlog/hyperdx` | `createHyperDXTransport()` from `logixlysia/hyperdx` |
 | `evlog/loki` | `createLokiTransport()` from `logixlysia/loki` |
 | `evlog/otlp` | `createOtlpTransport()` from `logixlysia/otlp` |
-| `evlog/posthog` | `createPostHogTransport()` from `logixlysia/posthog` |
+| `evlog/posthog` | `createPostHogLogsTransport()` from `logixlysia/posthog`, which sends to PostHog Logs as the drain does by default. For the drain's `mode: 'events'`, use `createPostHogTransport()` |
 | `evlog/sentry` | `createSentryTransport()` from `logixlysia/sentry` |
 
 ```ts
@@ -139,7 +163,7 @@ logixlysia({
 
 ## Sampling
 
-evlog's `sampling.rates` maps to `config.sampling.head` with upper-case level names: `debug`, `info`, `warn` and `error` become `DEBUG`, `INFO`, `WARNING` and `ERROR`. Logixlysia has no `trace` or `fatal` level, so an evlog `trace` rate has no counterpart and must be removed, and an evlog `fatal` event, which evlog always keeps, becomes a `log.error` call, which is kept unless you set an `ERROR` rate below 100. An unknown key is rejected at startup. evlog's `sampling.keep` rules map to `config.sampling.tail`: `{ status }` to `status`, `{ duration }` to `durationMs`, `{ path }` to `paths`. A keep callback, which evlog awaits and which sets `shouldKeep` on its argument, becomes `tail.keep`: a synchronous predicate that returns `true` to keep the request and receives `durationMs` and `pathname` where evlog passes `duration` and `path`. [Sampling](/docs/features/sampling) describes it. Like every tail rule, `tail.keep` does nothing without head rates, and it runs only if no status, duration, or path rule matches.
+evlog's `sampling.rates` maps to `config.sampling.head` with upper-case level names: `debug`, `info`, `warn` and `error` become `DEBUG`, `INFO`, `WARNING` and `ERROR`. Logixlysia has no `trace` or `fatal` level, so an evlog `trace` rate has no counterpart and must be removed, and an evlog `fatal` event, which evlog always keeps, becomes a `log.error` call, which is kept unless you set an `ERROR` rate below 100. An unknown key is rejected at startup. evlog's `sampling.keep` rules map to `config.sampling.tail`: `{ status }` to `status`, `{ duration }` to `durationMs`, `{ path }` to `paths`. A keep callback, which evlog awaits and which sets `shouldKeep` on its argument, becomes `tail.keep`: a synchronous predicate that returns `true` to keep the request and receives `durationMs` and `pathname` where evlog passes `duration` and `path`. [Sampling](/docs/features/sampling) describes it. Like every tail rule, `tail.keep` does nothing without head rates, and it runs only if no status, duration, or path rule matches. evlog's `sampling.minLevel` has no single-option counterpart: list the levels to keep in `config.logFilter.level`, so `minLevel: 'warn'` becomes `level: ['WARNING', 'ERROR']`.
 
 ```ts
 logixlysia({

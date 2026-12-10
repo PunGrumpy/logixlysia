@@ -10,6 +10,20 @@ const LINE_OWNED_KEYS: ReadonlySet<string> = new Set([
   'timestamp'
 ])
 
+// JSON allows U+2028 and U+2029 raw inside a string, but a reader that splits
+// on Unicode line boundaries would cut the record in two. The escaped form is
+// the same JSON value.
+const LINE_SEPARATOR = String.fromCodePoint(0x20_28)
+const PARAGRAPH_SEPARATOR = String.fromCodePoint(0x20_29)
+
+// Nearly every line has neither, and two scans cost far less than a replace.
+const escapeLineBreaks = (line: string): string =>
+  line.includes(LINE_SEPARATOR) || line.includes(PARAGRAPH_SEPARATOR)
+    ? line
+        .replaceAll(LINE_SEPARATOR, String.raw`\u2028`)
+        .replaceAll(PARAGRAPH_SEPARATOR, String.raw`\u2029`)
+    : line
+
 export const formatJsonLine = (
   level: LogLevel,
   data: Record<string, unknown>,
@@ -36,9 +50,9 @@ export const formatJsonLine = (
   )
   // Entries, not an object literal, because `bun run format` sorts literal
   // keys and this order is the line's key order.
-  return stringifyForLog(
+  const line = stringifyForLog(
     Object.fromEntries([
-      ['timestamp', new Date().toISOString()],
+      ['timestamp', (precomputed.time ?? new Date()).toISOString()],
       ['level', level],
       ...(service === undefined ? [] : [['service', service]]),
       ['message', typeof message === 'string' ? message : ''],
@@ -50,4 +64,5 @@ export const formatJsonLine = (
       ...restEntries
     ])
   )
+  return escapeLineBreaks(line)
 }

@@ -88,7 +88,7 @@ Automatically redacts sensitive data from log messages, context objects, errors,
 
    Keys ending in `api-key`, `access-key`, `private-key`, or `signing-key` under any prefix are always masked. For example, `x-goog-api-key`, `stripeApiKey`, and `accessKey` match. Keys containing an `authorization` or `jwt` part are also always masked. A bare `key` part is not sensitive, so `cache-key` and `idempotency-key` keep their values.
 
-2. **By value pattern** — emails, IP addresses, Luhn-valid payment card numbers, JWTs, the password part of a URL, and `Bearer`/`Basic` credentials are redacted wherever they appear in strings, even in fields not covered by the key denylist.
+2. **By value pattern** — emails, IP addresses, Luhn-valid payment card numbers, JWTs, the password part of a URL, `Bearer`/`Basic` credentials, API keys with a well-known prefix (GitHub, npm, Anthropic, OpenAI project keys, Stripe live keys, Slack tokens that start with `xoxa-`, `xoxb-`, `xoxp-` or `xapp-`, AWS access key ids) and PEM private key blocks are redacted wherever they appear in strings, even in fields not covered by the key denylist. A value after `Bearer` or `Basic`, capitalized or in lower case, is masked when it is at least eight characters long and holds a digit, one of `-`, `.`, `~`, `+` and `/`, or a capital letter after its first character; a plain word, as in `bearer authentication`, is left alone, and so is a value after any other scheme word. A private key header with no end line masks the rest of the string.
 3. **Through `toJSON`** — a value with a `toJSON` method (Bun's `CookieMap`, your own classes) is redacted as what it serializes to. Errors keep their class.
 
 Redaction also applies inside `Headers`, `URL`, `URLSearchParams`, `Map`, and `Set` values, not only plain objects and arrays.
@@ -98,6 +98,8 @@ The query of a URL in a `referer`, `location` or `content-location` header is ch
 Value-pattern redaction is best-effort — it only catches values matching those specific shapes. Always prefer key-based redaction (`redactKeys`) for known sensitive fields instead of relying on their value happening to match a pattern. For free-text PII that has no fixed shape — names, street addresses, phone numbers, national IDs — see [neural PII redaction](/docs/integrations/desertant), which runs an on-device model over records on their way to a transport.
 
 `store.pino` is masked differently. With `autoRedact` on, the object you pass as the first argument to a `store.pino` call, or to a call on one of its child loggers, is masked by key name with the rule in point 1 and `redactKeys`, at any depth: a matching key is masked whatever its value is, unless the value is `undefined`, which prints nothing. The walk goes through plain data only: an object, or an array inside the logged object, that has the default prototype, no getter or setter among its own properties and no `toJSON` function. It does not look inside anything else: a class instance, an error, a `Map`, an object with a getter or a `toJSON` function, or an array passed as the first argument. A top-level key that has a pino serializer is handed to the serializer as you logged it. Child bindings, `pino.base` and the fields a `mixin` adds are not key-masked either. For all of those only pino's path redaction applies: the built-in key names and `redactKeys` entries as written, at the top level of the line and one level below. Value patterns and `redactPatterns` don't run on `store.pino`. Setting `pino.redact` turns all of this off and masks your paths instead.
+
+An `autoRedact` that is not a boolean, such as the string `'true'` read from an environment variable, is rejected when the plugin is created.
 
 - **Type:** `boolean`
 - **Default:** `false`
@@ -124,7 +126,7 @@ redactKeys: ['x-internal-token', 'customerSsn']
 
 ### `redactPatterns`
 
-Extra value shapes to mask when `autoRedact` is enabled, for ids that only you know the shape of, such as a customer id or a national ID. Each match is replaced with `[REDACTED]`, before the built-in value patterns run.
+Extra value shapes to mask when `autoRedact` is enabled, for ids that only you know the shape of, such as a customer id or a national ID. Each match is replaced with `[REDACTED]`. Your patterns run in the order you list them, each on text where the matches of the ones before it are already `[REDACTED]`. Private key blocks and API keys with a well-known prefix are masked as well, and they do not get in the way of your patterns: in text that holds one, each pattern is also matched on the text as it was logged, and everything matched either way is masked. So a pattern that covers a key and the text beside it, such as an AWS access key id and its secret, masks all of it, and a pattern that matches a piece of a key, such as a run of digits, cannot leave the rest of the key in the log. The other built-in value patterns run after yours, on text where your matches are already `[REDACTED]`, so a pattern that masks only the word `Bearer` or `Basic`, the `@` of an email or the `://` of a URL takes away what the built-in pattern looks for. Match the whole value in such a pattern.
 
 A pattern runs on every string a record carries, and on each URL path segment, each decoded query value and each header value, so a pattern cannot span a `/`. Numbers and object keys are not scanned. It does not apply to `store.pino`: plain objects logged there are masked by key name, and the rest by pino's path redaction. A pattern runs on every string of every record, so keep it simple.
 
@@ -164,7 +166,7 @@ logQueryParams: true
 
 ### `timestamp`
 
-Timestamp configuration for the `{now}` console token.
+Timestamp configuration for the `{now}` console token. A value that is not an object, or a `translateTime` that is not a string, is rejected when the plugin is created.
 
 - **Type:** `{ translateTime?: string }`
 - **Default:** `undefined`
@@ -231,7 +233,7 @@ When `customLogFormat` is omitted, Logixlysia uses a built-in default that inclu
 
 Available placeholders:
 
-- `{now}` - Current timestamp
+- `{now}` - When the record was logged
 - `{level}` - Log level
 - `{duration}` - Request duration (formatted, e.g. `12ms`, `1.5s`)
 - `{method}` - HTTP method
@@ -256,7 +258,7 @@ Service name. The `{service}` placeholder prints it as a `[my-app]` prefix.
 - **Type:** `string`
 - **Default:** `undefined` (no prefix)
 
-The JSON console line and the record a transport receives carry it as the `service` key, and it wins over a `service` key in the logged data. An adapter's own service option (`service` for Datadog, `serviceName` for OTLP, HyperDX and Loki) still names the service in that backend. The Datadog and Loki adapters use the plugin's `service` when their own option and environment variables are unset.
+The JSON console line and the record a transport receives carry it as the `service` key, and it wins over a `service` key in the logged data. An adapter's own service option (`service` for Datadog, `serviceName` for OTLP, HyperDX, Loki and the PostHog Logs transport) still names the service in that backend. The Datadog and Loki adapters use the plugin's `service` when their own option and environment variables are unset.
 
 ```ts
 service: 'my-api'
@@ -381,7 +383,7 @@ disableFileLogging: true
 
 ### `onError`
 
-Called when a sink (transport, file, or rotation) or an [enricher](/docs/features/enrichers) fails, and when a shutdown flush runs out of time (`sink: 'shutdown'`). `sink: 'format'` means building or printing a log record failed. `sink: 'sampling'` means a `sampling.tail.keep` predicate threw. The request itself is unaffected. Errors thrown by the hook itself are swallowed. When absent, failures go to stderr (rate-limited for transports, file writes, rotation, enrichers, and formatting).
+Called when a sink (transport, file, or rotation) or an [enricher](/docs/features/enrichers) fails, and when a shutdown flush runs out of time (`sink: 'shutdown'`). `sink: 'format'` means building or printing a log record failed. `sink: 'sampling'` means a `sampling.tail.keep` predicate threw. The request itself is unaffected. Errors thrown by the hook itself are swallowed. When absent, failures go to stderr (rate-limited for transports, file writes, rotation, enrichers, and formatting). A value that is not a function is rejected when the plugin is created.
 
 - **Type:** `(context: { sink: 'transport' | 'file' | 'rotation' | 'shutdown' | 'enricher' | 'format' | 'sampling'; error: unknown }) => void`
 - **Default:** `undefined`
@@ -456,7 +458,7 @@ A `requestId.generator` that is not a function throws at startup. If a custom `r
 
 ### `useAsyncLocalStorage`
 
-Makes `useLogger()` return the current request's logger from anywhere in the call stack; without it `useLogger()` is a no-op and warns once on stderr outside production. See [request context](/docs/features/request-context).
+Makes `useLogger()` return the current request's logger from anywhere in the call stack; without it `useLogger()` is a no-op and warns once on stderr outside production. See [request context](/docs/features/request-context). A value that is not a boolean, such as the string `'false'`, is rejected when the plugin is created.
 
 - **Type:** `boolean`
 - **Default:** `false`
@@ -524,7 +526,7 @@ Sampling is off unless at least one head rate is below `100` — `tail` alone re
 
 ### `logFilePath`
 
-Path to the log file.
+Path to the log file. A value that is not a string is rejected when the plugin is created.
 
 - **Type:** `string`
 - **Default:** `undefined`

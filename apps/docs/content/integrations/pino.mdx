@@ -44,7 +44,6 @@ import logixlysia from 'logixlysia'
 
 export const logixlysiaIns = logixlysia({
   config: {
-    logFilePath: './logs/app.log',
     pino: {
       level: 'info',
       base: {
@@ -59,6 +58,8 @@ export const logixlysiaIns = logixlysia({
 export const logger = logixlysiaIns.store.pino
 ```
 
+`store.pino` writes to stdout, or to a `pino.transport` you configure; it never writes to `logFilePath`.
+
 ```ts check=skip
 // services/order.service.ts
 import { logger } from '../logger'
@@ -71,7 +72,7 @@ export class OrderService {
       // ... business logic
       logger.info({ orderId }, 'Order processed successfully')
     } catch (error) {
-      logger.error({ orderId, error }, 'Order processing failed')
+      logger.error({ orderId, err: error }, 'Order processing failed')
       throw error
     }
   }

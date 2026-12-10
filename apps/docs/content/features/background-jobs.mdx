@@ -95,7 +95,7 @@ To give up on a backend that does not answer, pass `{ close: true, timeoutMs }`:
 A successful job is head sampled like any other `INFO` line. With `sampling.head: { INFO: 0 }` it writes nothing, so give the jobs you care about a `tail.paths` rule:
 
 ```ts check=skip
-sampling: { head: { INFO: 0 }, tail: { paths: ['/nightly-sync'] } }
+sampling: { head: { INFO: 0 }, tail: { paths: ['/nightly-sync'], status: 500 } }
 ```
 
-A job that throws is kept by the `ERROR` line, along with the lines it buffered. A `tail.keep` predicate receives the thrown value as `error`, the same value `runJob` rethrows, so it can rescue a failed job by error type. See [sampling](/docs/features/sampling).
+A job that throws writes an `ERROR` line, which is kept unless you set an `ERROR` head rate below `100` or filter that level out. The lines it buffered are replayed only when a tail rule matches the job, so add `status: 500` to the rule to keep a failed job's trail. A `tail.keep` predicate receives the thrown value as `error`, the same value `runJob` rethrows, so it can rescue a failed job by error type. See [sampling](/docs/features/sampling).

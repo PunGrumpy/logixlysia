@@ -30,7 +30,7 @@ const app = new Elysia().use(
 
 ## JSON console lines
 
-`prod` and `json` set `consoleFormat: 'json'`. Each record is one line of JSON, the same record a transport receives, so Loki, Datadog or CloudWatch can parse the console output directly. A request under `prod` prints:
+`prod` and `json` set `consoleFormat: 'json'`. Each record is one line of JSON with the same fields a transport receives, plus `timestamp`, `level` and `message` at the top level, so Loki, Datadog or CloudWatch can parse the console output directly. A request under `prod` prints:
 
 ```
 {"timestamp":"2026-11-12T05:43:59.800Z","level":"INFO","message":"","request":{"method":"GET","url":"http://localhost/users/[REDACTED]"},"status":200,"durationMs":0.83,"context":{"requestId":"8623487f-c151-4ccb-ae83-3d708e541e39"}}
@@ -50,7 +50,7 @@ Keys come in this order, and a key with no value is left out:
 | `context` | Request context, with `requestId` when request IDs are on |
 | `error` | `name`, `message` and `cause`, `stack` for a server error, and any `HttpError` fields |
 
-Newlines inside values are escaped, so one record is always one line. Under `autoRedact` the line is redacted exactly as the text line is. As with text, `WARNING` and `ERROR` lines go to stderr and the rest to stdout. The JSON line ignores the text-only settings: `customLogFormat`, `useColors`, `showContextTree`, `contextDepth` and `timestamp`.
+Newlines inside values are escaped, and the Unicode line and paragraph separators are written as `\u2028` and `\u2029`, so one record is always one line, even for a reader that splits on Unicode line boundaries. Under `autoRedact` the line is redacted exactly as the text line is. As with text, `WARNING` and `ERROR` lines go to stderr and the rest to stdout. The JSON line ignores the text-only settings: `customLogFormat`, `useColors`, `showContextTree`, `contextDepth` and `timestamp`.
 
 To keep the text line under a preset, set `consoleFormat: 'text'`:
 

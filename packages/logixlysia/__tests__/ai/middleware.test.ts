@@ -557,6 +557,85 @@ describe('aiMiddleware', () => {
     })
   })
 
+  test('a stream that finishes with reason interrupted counts as an error', async () => {
+    const log = mockLog()
+    const { stream } = await aiMiddleware(log).wrapStream({
+      doStream: () =>
+        Promise.resolve({
+          stream: simulateReadableStream({
+            chunkDelayInMs: null,
+            chunks: [
+              ...streamChunks.slice(0, -1),
+              {
+                finishReason: { raw: undefined, unified: 'interrupted' },
+                type: 'finish' as const,
+                usage
+              }
+            ],
+            initialDelayInMs: null
+          })
+        }),
+      model: { modelId: 'm', provider: 'p' }
+    })
+
+    await Array.fromAsync(stream)
+
+    expect(log.mergeContext).toHaveBeenCalledWith({
+      ai: expect.objectContaining({
+        calls: 1,
+        errors: 1,
+        finishReason: 'interrupted'
+      })
+    })
+  })
+
+  test('a generate call that finishes with reason interrupted counts as an error', async () => {
+    const { lines, plugin } = capturingPlugin()
+    const model = new MockLanguageModelV4({
+      doGenerate: () =>
+        Promise.resolve({
+          content: [],
+          finishReason: { raw: undefined, unified: 'interrupted' },
+          usage,
+          warnings: []
+        })
+    })
+    const app = new Elysia().use(plugin).post('/', async ({ log }) => {
+      await generateText({ model: wrapped(log, model), prompt: 'x' })
+      return 'ok'
+    })
+
+    await app.handle(post('/'))
+
+    expect(lines[0]?.ai).toMatchObject({
+      calls: 1,
+      errors: 1,
+      finishReason: 'interrupted'
+    })
+  })
+
+  test('a finish with reason length is not an error', async () => {
+    const { lines, plugin } = capturingPlugin()
+    const model = new MockLanguageModelV4({
+      doGenerate: () =>
+        Promise.resolve({
+          content: [],
+          finishReason: { raw: 'length', unified: 'length' },
+          usage,
+          warnings: []
+        })
+    })
+    const app = new Elysia().use(plugin).post('/', async ({ log }) => {
+      await generateText({ model: wrapped(log, model), prompt: 'x' })
+      return 'ok'
+    })
+
+    await app.handle(post('/'))
+
+    expect(lines[0]?.ai).toMatchObject({ calls: 1, finishReason: 'length' })
+    expect(lines[0]?.ai).not.toHaveProperty('errors')
+  })
+
   test('a call records the tokens read from and written to the prompt cache', async () => {
     const { lines, plugin } = capturingPlugin()
     const app = new Elysia().use(plugin).post('/', async ({ log }) => {

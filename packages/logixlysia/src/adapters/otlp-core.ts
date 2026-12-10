@@ -5,6 +5,7 @@ import {
   getPath,
   isPlainObject,
   OTEL_SEVERITY,
+  stripTrailingSlashes,
   toUnixNanos
 } from './shared'
 import type {
@@ -14,6 +15,7 @@ import type {
   LogEntry,
   RejectedEntries
 } from './shared'
+import { traceIds } from './trace-ids'
 
 interface OtlpAnyValue {
   boolValue?: boolean
@@ -42,24 +44,8 @@ const toOtlpAttributes = (
     value: toOtlpValue(value)
   }))
 
-const TRACE_ID = /^[\da-f]{32}$/u
-const SPAN_ID = /^[\da-f]{16}$/u
 const TRACE_FLAGS = /^[\da-f]{2}$/u
-const ZERO_TRACE_ID = '0'.repeat(32)
-const ZERO_SPAN_ID = '0'.repeat(16)
 const HEX_RADIX = 16
-
-const hexId = (
-  value: unknown,
-  pattern: RegExp,
-  zero: string
-): string | undefined => {
-  if (typeof value !== 'string') {
-    return
-  }
-  const id = value.toLowerCase()
-  return pattern.test(id) && id !== zero ? id : undefined
-}
 
 const traceFlags = (value: unknown): number | undefined => {
   if (typeof value !== 'string') {
@@ -76,12 +62,7 @@ interface OtlpTraceFields {
 }
 
 const traceFields = (meta: Record<string, unknown>): OtlpTraceFields => {
-  const traceId = hexId(
-    getPath(meta, 'context.trace_id'),
-    TRACE_ID,
-    ZERO_TRACE_ID
-  )
-  const spanId = hexId(getPath(meta, 'context.span_id'), SPAN_ID, ZERO_SPAN_ID)
+  const { spanId, traceId } = traceIds(meta)
   const flags = traceFlags(getPath(meta, 'context.trace_flags'))
   return {
     ...(traceId && { traceId }),
@@ -113,7 +94,15 @@ const rejectedLogRecords = (response: unknown): RejectedEntries | undefined => {
   }
 }
 
+const LOGS_PATH = '/v1/logs'
+
+export const logsUrl = (baseUrl: string): string => {
+  const url = stripTrailingSlashes(baseUrl)
+  return url.endsWith(LOGS_PATH) ? url : `${url}${LOGS_PATH}`
+}
+
 export interface OtlpCoreInput {
+  attributes?: (entry: LogEntry) => Record<string, FlatValue>
   headers: Record<string, string>
   name: string
   options: BatchTransportOptions
@@ -140,6 +129,11 @@ export const createOtlpCore = (input: OtlpCoreInput): AdapterTransport => {
     'service.name': input.serviceName
   })
 
+  const recordAttributes = (entry: LogEntry): Record<string, FlatValue> => {
+    const flat = flattenMeta(entry.meta)
+    return input.attributes ? { ...flat, ...input.attributes(entry) } : flat
+  }
+
   const body = (entries: LogEntry[]): string =>
     JSON.stringify({
       resourceLogs: [
@@ -148,7 +142,7 @@ export const createOtlpCore = (input: OtlpCoreInput): AdapterTransport => {
           scopeLogs: [
             {
               logRecords: entries.map(entry => ({
-                attributes: toOtlpAttributes(flattenMeta(entry.meta)),
+                attributes: toOtlpAttributes(recordAttributes(entry)),
                 body: { stringValue: defaultBody(entry) },
                 ...traceFields(entry.meta),
                 severityNumber: OTEL_SEVERITY[entry.level],

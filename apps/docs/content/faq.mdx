@@ -51,6 +51,8 @@ Yes. An app bundled to CommonJS, for example by esbuild with `--format=cjs` (the
 - [`logRotation.compress`](/docs/configuration#logrotationcompress) does not gzip rotated files. The rotated file is kept uncompressed and the failure is reported through [`onError`](/docs/configuration#onerror) with `sink: 'rotation'`.
 - The [OpenTelemetry enricher](/docs/integrations/otel) adds no `trace_id`, `span_id`, `trace_flags` or `trace_sampled` fields.
 
+The first and third also apply to an ESM bundle deployed without a `node_modules` folder, because `chalk` and `@opentelemetry/api` are loaded from `node_modules` at run time. Keep those two packages installed beside the bundle, or mark them external and ship `node_modules`.
+
 The startup banner also shows no version numbers there.
 
 ### How do I install a preview build for an unreleased fix?
@@ -197,7 +199,6 @@ import logixlysia from 'logixlysia'
 
 export const logixlysiaIns = logixlysia({
   config: {
-    logFilePath: './logs/app.log',
     pino: {
       level: 'info',
       base: { service: 'my-api' }
@@ -323,6 +324,7 @@ Check:
 2. Log filter settings
 3. Output control settings (`disableInternalLogger`, `disableFileLogging`)
 4. File permissions for file logging
+5. On a serverless platform, pass [`waitUntil`](/docs/configuration#waituntil), or batched adapter logs are lost when the function freezes
 
 ### File rotation is not working
 
