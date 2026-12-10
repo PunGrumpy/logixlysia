@@ -550,6 +550,17 @@ describe('redactString: query values by name', () => {
     ).toBe('/cb?customerRef=[REDACTED]')
   })
 
+  test('masks a query name from the redact rules in a record and an error', () => {
+    const rules = { keys: ['customer-ref'] }
+    expect(redact({ note: 'GET /cb?customerRef=abc' }, rules)).toEqual({
+      note: 'GET /cb?customerRef=[REDACTED]'
+    })
+    expect(
+      (redact(new Error('GET /cb?customerRef=abc failed'), rules) as Error)
+        .message
+    ).toBe('GET /cb?customerRef=[REDACTED] failed')
+  })
+
   test('masks a percent-encoded non-ASCII name listed in redactKeys', () => {
     expect(
       redactString('/cb?contrase%C3%B1a=abc', undefined, ['contraseña'])
