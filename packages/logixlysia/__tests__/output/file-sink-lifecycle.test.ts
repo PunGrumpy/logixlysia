@@ -898,7 +898,7 @@ describe('compression and retention off the write chain', () => {
     }
   })
 
-  test('waiting is per path, not per sink instance', async () => {
+  test('a write during a close() that waits for an archive goes on, and flush() waits too', async () => {
     const dir = await createTempDir()
     const gate = holdArchives()
     try {
@@ -908,7 +908,9 @@ describe('compression and retention off the write chain', () => {
       expect(await settlesWithin(rotating, 1000)).toBe('settled')
 
       const closing = a.close()
+      // The closing sink stays registered until its archives settle.
       const b = getFileSink(filePath)
+      expect(b).toBe(a)
       expect(await settlesWithin(b.write('later\n', compressing), 1000)).toBe(
         'settled'
       )
