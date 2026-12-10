@@ -24,6 +24,8 @@
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/packages/logixlysia/src/**",
         "$TURBO_ROOT$/README.md",
+        "$TURBO_ROOT$/packages/logixlysia/README.md",
+        "$TURBO_ROOT$/packages/logixlysia/__tests__/api/__snapshots__/surface.test.ts.snap",
         "$TURBO_ROOT$/skills/logixlysia/SKILL.md"
       ]
     },
