@@ -212,14 +212,16 @@ describe('access line context', () => {
 
   test('a merge after the line is written does not change it', async () => {
     const { app, transport } = captureApp()
+    let mergeLater: ((context: Record<string, unknown>) => void) | undefined
     app.get('/test', ({ request, store }) => {
       store.logger.mergeContext(request, { user: { plan: 'pro' } })
+      mergeLater = context => store.logger.mergeContext(request, context)
       return 'ok'
     })
-    const request = new Request('http://localhost/test')
 
-    await app.handle(request)
-    app.store.logger.mergeContext(request, { user: { plan: 'enterprise' } })
+    await app.handle(new Request('http://localhost/test'))
+    expect(mergeLater).toBeDefined()
+    mergeLater?.({ user: { plan: 'enterprise' } })
 
     expect(accessContext(transport)).toEqual({ user: { plan: 'pro' } })
   })
