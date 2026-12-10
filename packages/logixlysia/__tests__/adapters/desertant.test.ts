@@ -1,11 +1,13 @@
 import { describe, expect, setSystemTime, test } from 'bun:test'
 import type { NeuralCallOptions, NeuralRedactor } from '../../src/desertant'
 import { withRedaction } from '../../src/desertant'
+import { createHttpTransport } from '../../src/http'
 import type { LogDetails, LogLevel, Transport } from '../../src/interfaces'
 import { normalizeLoggedError } from '../../src/utils/error'
 import { spyConsole } from '../_helpers/console'
 import { sleep } from '../_helpers/sleep'
 import { waitFor } from '../_helpers/wait-for'
+import { stubFetch } from './helpers'
 
 interface Recorded {
   level: LogLevel
@@ -337,7 +339,7 @@ describe('logixlysia/desertant', () => {
     expect(original.message).toBe('Anna Müller timed out')
   })
 
-  test('passes non-plain objects such as Date through by reference', async () => {
+  test('passes a Date through by reference', async () => {
     const sink = createSink()
     const at = new Date('2026-01-01T00:00:00.000Z')
     const transport = withRedaction(sink, createStubRedactor())
@@ -1380,5 +1382,162 @@ describe('logixlysia/desertant', () => {
     expect(errors).toHaveLength(1)
     expect((errors[0] as Error).message).toBe('model unavailable')
     expect(dropped).toEqual([{ count: 1, reason: 'redaction-failed' }])
+  })
+})
+
+const EMAIL = ['alice', 'example.com'].join('@')
+const EMAIL_PATTERN = new RegExp(EMAIL.replaceAll('.', '\\.'), 'gu')
+const EMAIL_MASK = '[EMAIL]'
+
+const createEmailRedactor = (): NeuralRedactor => ({
+  redaction: (text: string) =>
+    Promise.resolve({
+      redactedText: text.replaceAll(EMAIL_PATTERN, EMAIL_MASK)
+    })
+})
+
+class Owner {
+  name = 'Anna Müller'
+
+  greet(): string {
+    return `hello ${this.name}`
+  }
+}
+
+const deliveredMeta = async (
+  meta: Record<string, unknown>,
+  redactor: NeuralRedactor = createStubRedactor(),
+  maxDepth?: number
+): Promise<Record<string, unknown>> => {
+  const sink = createSink()
+  const transport = withRedaction(sink, redactor, { maxDepth })
+  transport.log('INFO', 'ok', meta)
+  await transport.flush()
+  return metaOf(sink.records)
+}
+
+describe('walks what a transport serializes', () => {
+  test('redacts the result of toJSON', async () => {
+    const meta = await deliveredMeta({
+      value: { toJSON: () => ({ name: 'Anna Müller' }) }
+    })
+
+    expect(meta.value).toEqual({ name: '[GIVEN_NAME_1]' })
+  })
+
+  test('redacts a Map and delivers it as an object with string keys', async () => {
+    const meta = await deliveredMeta({
+      value: new Map<number | string, string>([
+        ['owner', 'Anna Müller'],
+        [1, 'ok']
+      ])
+    })
+
+    expect(meta.value).toEqual({ '1': 'ok', owner: '[GIVEN_NAME_1]' })
+  })
+
+  test('redacts a Set and delivers it as an array', async () => {
+    const meta = await deliveredMeta({ value: new Set(['Anna Müller', 'ok']) })
+
+    expect(meta.value).toEqual(['[GIVEN_NAME_1]', 'ok'])
+  })
+
+  test('redacts the fields of a class instance', async () => {
+    const meta = await deliveredMeta({ value: new Owner() })
+
+    expect(meta.value).toEqual({ name: '[GIVEN_NAME_1]' })
+  })
+
+  test('redacts a URL as the string it serializes to', async () => {
+    const meta = await deliveredMeta(
+      { value: new URL(`https://x.example/p?who=${EMAIL}`) },
+      createEmailRedactor()
+    )
+
+    expect(meta.value).toBe(`https://x.example/p?who=${EMAIL_MASK}`)
+  })
+
+  test('delivers a toJSON that throws as [Unserializable]', async () => {
+    const meta = await deliveredMeta({
+      user: 'Anna Müller',
+      value: {
+        toJSON: () => {
+          throw new Error('cannot serialize')
+        }
+      }
+    })
+
+    expect(meta).toEqual({ user: '[GIVEN_NAME_1]', value: '[Unserializable]' })
+  })
+
+  test('walks the fields of an object whose toJSON returns itself', async () => {
+    const value = {
+      name: 'Anna Müller',
+      toJSON(): unknown {
+        return this
+      }
+    }
+    const meta = await deliveredMeta({ value })
+
+    expect((meta.value as { name: string }).name).toBe('[GIVEN_NAME_1]')
+  })
+
+  test('passes binary data through by reference', async () => {
+    const bytes = new Uint8Array([1, 2, 3])
+    const buffer = Buffer.from('Anna Müller')
+    const meta = await deliveredMeta({ buffer, bytes })
+
+    expect(meta.bytes).toBe(bytes)
+    expect(meta.buffer).toBe(buffer)
+  })
+
+  test('survives a Map that contains itself', async () => {
+    const map = new Map<string, unknown>([['owner', 'Anna Müller']])
+    map.set('self', map)
+    const meta = await deliveredMeta({ map })
+
+    expect(meta.map).toEqual({ owner: '[GIVEN_NAME_1]', self: '[Circular]' })
+  })
+
+  test('redacts nested shapes and still stops at maxDepth', async () => {
+    const holder = { map: new Map([['owner', 'Anna Müller']]) }
+    const instance = Object.assign(new Owner(), holder)
+    const meta = await deliveredMeta({ outer: { instance } })
+
+    expect(meta.outer).toEqual({
+      instance: { map: { owner: '[GIVEN_NAME_1]' }, name: '[GIVEN_NAME_1]' }
+    })
+
+    const deep = new Map([['owner', 'Anna Müller']])
+    const shallow = await deliveredMeta({ a: deep }, createStubRedactor(), 1)
+    expect(shallow.a).toBe(deep)
+  })
+
+  test('the body a built-in adapter sends holds no unredacted email', async () => {
+    const stub = stubFetch()
+    try {
+      const inner = createHttpTransport({
+        body: entries => JSON.stringify(entries.map(entry => entry.meta)),
+        headers: {},
+        name: 'Test',
+        options: { onError: () => {}, retries: 0 },
+        url: 'https://ingest.example/v1'
+      })
+      const transport = withRedaction(inner, createEmailRedactor())
+
+      transport.log('INFO', 'm', {
+        map: new Map([['k', EMAIL]]),
+        plain: EMAIL,
+        user: Object.assign(new Owner(), { email: EMAIL }),
+        withJson: { toJSON: () => ({ e: EMAIL }) }
+      })
+      await transport.flush()
+
+      const body = stub.calls.map(call => call.body).join('')
+      expect(body).not.toContain(EMAIL)
+      expect(body.split(EMAIL_MASK)).toHaveLength(5)
+    } finally {
+      stub.restore()
+    }
   })
 })

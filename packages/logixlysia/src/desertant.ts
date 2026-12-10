@@ -7,6 +7,7 @@ const MAX_CONCURRENT_CALLS = 8
 const STDERR_REPORT_INTERVAL_MS = 5000
 
 const CIRCULAR_REF = '[Circular]'
+const UNSERIALIZABLE_TEXT = '[Unserializable]'
 
 /** Detection options passed through to the model, mirroring Redact's `Options`. */
 export interface NeuralCallOptions {
@@ -205,9 +206,18 @@ const redactText = async (
   return redactedText
 }
 
-const isPlainObject = (value: object): value is Record<string, unknown> => {
-  const proto = Object.getPrototypeOf(value) as object | null
-  return proto === Object.prototype || proto === null
+const UNREADABLE = Symbol('unreadable')
+
+type ToJson = (this: object) => unknown
+
+// Read in a try: toJSON can be a getter that throws.
+const readToJson = (value: object): ToJson | typeof UNREADABLE | undefined => {
+  try {
+    const { toJSON } = value as { toJSON?: unknown }
+    return typeof toJSON === 'function' ? (toJSON as ToJson) : undefined
+  } catch {
+    return UNREADABLE
+  }
 }
 
 const walker = {
@@ -287,10 +297,63 @@ const walker = {
     if (value instanceof Error) {
       return await walker.error(value, childContext, depth)
     }
-    if (isPlainObject(value)) {
-      return await walker.entries(value, childContext, depth)
+    // Before toJSON: a Buffer has one, and binary data holds no free text.
+    if (
+      value instanceof Date ||
+      value instanceof ArrayBuffer ||
+      ArrayBuffer.isView(value)
+    ) {
+      return value
     }
-    return value
+    const toJson = readToJson(value)
+    if (toJson === UNREADABLE) {
+      return UNSERIALIZABLE_TEXT
+    }
+    if (toJson !== undefined) {
+      return await walker.toJson(value, toJson, childContext, depth)
+    }
+    if (value instanceof Map) {
+      return await walker.entries(
+        Object.fromEntries(
+          Array.from(value, ([key, entry]) => [String(key), entry])
+        ),
+        childContext,
+        depth
+      )
+    }
+    if (value instanceof Set) {
+      return await Promise.all(
+        Array.from(value, item => walker.value(item, childContext, depth + 1))
+      )
+    }
+    // What JSON.stringify writes for any other object: its own enumerable fields.
+    return await walker.entries(
+      value as Record<string, unknown>,
+      childContext,
+      depth
+    )
+  },
+
+  toJson: async (
+    value: object,
+    toJson: ToJson,
+    context: WalkContext,
+    depth: number
+  ): Promise<unknown> => {
+    let plain: unknown
+    try {
+      plain = toJson.call(value)
+    } catch {
+      return UNSERIALIZABLE_TEXT
+    }
+    if (plain === value) {
+      return await walker.entries(
+        value as Record<string, unknown>,
+        context,
+        depth
+      )
+    }
+    return await walker.value(plain, context, depth)
   },
 
   value: (
@@ -445,10 +508,11 @@ const describeFailure = (
  * The wrapper fails closed by default: a record the model could not process is
  * dropped and reported through `onError`, never forwarded unredacted.
  *
- * Strings inside plain objects, arrays and errors are redacted, down to
- * `maxDepth` levels of `meta`. Any other object, such as a `Date`, a `Map` or
- * a class instance, is delivered as it is, so flatten anything that can carry
- * free-text PII into plain fields first.
+ * Strings are redacted in the shape the transport will serialize: plain
+ * objects, arrays, errors, `Map` and `Set` contents, class instance fields and
+ * the result of `toJSON`, down to `maxDepth` levels of `meta`. A `Map`, `Set`
+ * or class instance therefore reaches the transport as the plain object or
+ * array it serializes to. A `Date` and binary data pass through untouched.
  *
  * @param transport The transport to protect. Its `flush`, if any, is preserved.
  * @param source The model, a promise for it, or a loader run on the first record.
