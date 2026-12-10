@@ -556,6 +556,12 @@ describe('redactString: query values by name', () => {
     ).toBe('/cb?customerRef=[REDACTED]')
   })
 
+  test('masks a percent-encoded non-ASCII name listed in redactKeys', () => {
+    expect(
+      redactString('/cb?contrase%C3%B1a=abc', undefined, ['contraseña'])
+    ).toBe('/cb?contrase%C3%B1a=[REDACTED]')
+  })
+
   test.each([
     'what? x=1',
     '/cb?page=2&sort=asc',

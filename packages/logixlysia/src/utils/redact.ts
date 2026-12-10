@@ -668,7 +668,13 @@ const decodeOrRaw = (segment: string): string => {
 const isSensitiveQueryName = (
   name: string,
   keys?: readonly string[]
-): boolean => isSensitiveKey(decodeOrRaw(name.replaceAll('+', ' ')), keys)
+): boolean => {
+  const spaced = name.replaceAll('+', ' ')
+  return isSensitiveKey(
+    spaced.includes('%') ? decodeOrRaw(spaced) : spaced,
+    keys
+  )
+}
 
 const replaceSensitiveQueryValues = (
   text: string,
