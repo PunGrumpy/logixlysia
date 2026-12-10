@@ -32,8 +32,10 @@ jobs:
             command: bun run lint
           - name: Typecheck
             command: bun run typecheck
+            turbo: true
           - name: Test
             command: bun run test
+            turbo: true
     steps:
       - name: 🛫 Checkout Code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -51,11 +53,20 @@ jobs:
         with:
           path: |
             ~/.bun/install/cache
-            .turbo
-          key: ${{ runner.os }}-bun-${{ hashFiles('**/bun.lock') }}-${{ github.sha }}
+          key: ${{ runner.os }}-bun-${{ hashFiles('**/bun.lock') }}
           restore-keys: |
-            ${{ runner.os }}-bun-${{ hashFiles('**/bun.lock') }}-
             ${{ runner.os }}-bun-
+      - name: 🌵 Cache Turbo
+        # The lint leg does not run turbo, so it has no .turbo to save.
+        if: ${{ matrix.turbo }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .turbo
+          # One entry per job: jobs run different tasks, and a shared key is
+          # saved by whichever job finishes first.
+          key: ${{ runner.os }}-turbo-${{ github.job }}-${{ strategy.job-index }}-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-turbo-${{ github.job }}-${{ strategy.job-index }}-
       - name: 🔽 Install Dependencies
         run: bun install --frozen-lockfile
       - name: 🔍 Run ${{ matrix.name }}
@@ -96,11 +107,18 @@ jobs:
         with:
           path: |
             ~/.bun/install/cache
-            .turbo
-          key: ${{ runner.os }}-bun-${{ hashFiles('**/bun.lock') }}-${{ github.sha }}
+          key: ${{ runner.os }}-bun-${{ hashFiles('**/bun.lock') }}
           restore-keys: |
-            ${{ runner.os }}-bun-${{ hashFiles('**/bun.lock') }}-
             ${{ runner.os }}-bun-
+      - name: 🌵 Cache Turbo
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .turbo
+          # The rc leg installs its own Bun, which turbo's hash cannot see,
+          # so its version is part of the key.
+          key: ${{ runner.os }}-turbo-${{ github.job }}-${{ strategy.job-index }}-bun${{ matrix.bun }}-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-turbo-${{ github.job }}-${{ strategy.job-index }}-bun${{ matrix.bun }}-
       - name: 🔽 Install Dependencies
         run: bun install --frozen-lockfile
       - name: 🏷️ Resolve Elysia ${{ matrix.tag }}
@@ -150,11 +168,16 @@ jobs:
         with:
           path: |
             ~/.bun/install/cache
-            .turbo
-          key: ${{ runner.os }}-bun-${{ hashFiles('**/bun.lock') }}-${{ github.sha }}
+          key: ${{ runner.os }}-bun-${{ hashFiles('**/bun.lock') }}
           restore-keys: |
-            ${{ runner.os }}-bun-${{ hashFiles('**/bun.lock') }}-
             ${{ runner.os }}-bun-
+      - name: 🌵 Cache Turbo
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .turbo
+          key: ${{ runner.os }}-turbo-${{ github.job }}-${{ strategy.job-index }}-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-turbo-${{ github.job }}-${{ strategy.job-index }}-
       - name: 🔽 Install Dependencies
         run: bun install --frozen-lockfile
       - name: 🦊 Build Logixlysia

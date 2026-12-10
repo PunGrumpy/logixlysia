@@ -39,11 +39,18 @@ jobs:
         with:
           path: |
             ~/.bun/install/cache
-            .turbo
-          key: ${{ runner.os }}-bun-${{ hashFiles('**/bun.lock') }}-${{ github.sha }}
+          key: ${{ runner.os }}-bun-${{ hashFiles('**/bun.lock') }}
           restore-keys: |
-            ${{ runner.os }}-bun-${{ hashFiles('**/bun.lock') }}-
             ${{ runner.os }}-bun-
+      - name: 🌵 Cache Turbo
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .turbo
+          # One entry per job: jobs run different tasks, and a shared key is
+          # saved by whichever job finishes first.
+          key: ${{ runner.os }}-turbo-${{ github.job }}-${{ strategy.job-index }}-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-turbo-${{ github.job }}-${{ strategy.job-index }}-
       - name: 🔽 Install Dependencies
         run: bun install --frozen-lockfile
       - name: 🦊 Build Logixlysia
