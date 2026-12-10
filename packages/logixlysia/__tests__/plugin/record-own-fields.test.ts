@@ -2,10 +2,15 @@ import { describe, expect, test } from 'bun:test'
 import { Elysia } from 'elysia'
 import { logixlysia } from '../../src'
 import { spyConsole } from '../_helpers/console'
+import { staticRoute } from '../_helpers/elysia'
 import { sleep } from '../_helpers/sleep'
 
 const ISO_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u
-const OWN_REQUEST = { method: 'GET', url: 'http://localhost/orders' }
+const OWN_REQUEST = {
+  method: 'GET',
+  ...staticRoute('/orders'),
+  url: 'http://localhost/orders'
+}
 
 const logDataNamedLikeTheRecord = async () => {
   const metas: Record<string, unknown>[] = []

@@ -1,5 +1,6 @@
 import { mergeLogDataContext } from '../context/request-context'
 import type { RequestContextStore } from '../context/request-context'
+import { routeOf } from '../context/route'
 import type {
   LogFilter,
   LogLevel,
@@ -12,7 +13,7 @@ import { logToFile } from '../output/file'
 import { formatJsonLine } from '../output/json-line'
 import type { SamplingRuntime } from '../sampling'
 import { elapsedMs } from '../utils/duration'
-import { redact, redactRequest } from '../utils/redact'
+import { redact, redactRequest, redactString } from '../utils/redact'
 import type { LoggedRequest } from '../utils/redact'
 import { createErrorReporter } from '../utils/report'
 import type { ErrorReporter } from '../utils/report'
@@ -186,6 +187,13 @@ const writeRecord = ({
     durationOverride,
     loggedAt
   )
+  // Read from `request`: the redacted copy is a different object.
+  const route = routeOf(request)
+  if (route !== undefined) {
+    precomputed.route = redactRules
+      ? redactString(route, redactRules.patterns)
+      : route
+  }
 
   if (sinks.hasTransports) {
     logToTransports({

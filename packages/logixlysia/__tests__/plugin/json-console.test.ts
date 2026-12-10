@@ -3,6 +3,7 @@ import { Elysia } from 'elysia'
 import { logixlysia } from '../../src'
 import type { Options } from '../../src/interfaces'
 import { spyConsole } from '../_helpers/console'
+import { staticRoute } from '../_helpers/elysia'
 import { sleep } from '../_helpers/sleep'
 
 const NOW = new Date('2026-01-02T03:04:05.678Z')
@@ -113,6 +114,7 @@ describe.each(['json', 'prod'] as const)(
       expect(record.message).toBe('')
       expect(record.request).toEqual({
         method: 'GET',
+        ...staticRoute('/ok'),
         url: 'http://localhost/ok'
       })
       expect(record.status).toBe(200)
@@ -179,6 +181,7 @@ describe('preset prod JSON line redaction', () => {
     expect(JSON.stringify(path)).not.toContain('ada@x.io')
     expect(path.request).toEqual({
       method: 'GET',
+      route: '/users/:email',
       url: 'http://localhost/users/[REDACTED]'
     })
     expect(JSON.stringify(signup)).not.toContain('hunter2')

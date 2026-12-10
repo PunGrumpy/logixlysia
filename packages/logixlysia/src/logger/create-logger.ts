@@ -722,6 +722,8 @@ const getContextString = (value: unknown): string => {
 export interface PrecomputedLogParts {
   durationMs: number
   pathname: string
+  /** The route pattern Elysia matched; absent when no route matched. */
+  route?: string
   search: string
   /** When the record was logged; a line builder reads the clock without it. */
   time?: Date
