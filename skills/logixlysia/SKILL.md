@@ -462,6 +462,28 @@ app.post('/chat', ({ request, store }) => {
 })
 ```
 
+`aiMiddleware(log)` from `logixlysia/ai` records every AI SDK call on the request's line. `aiMiddleware(log, { prices })` also adds `ai.costUsd` from a table of US dollars per million tokens keyed by model id (`{ input, output, cacheRead?, cacheWrite? }`), each call at its own model's rate, summed per request. A model missing from the table adds nothing.
+
+```typescript
+import { gateway, generateText, wrapLanguageModel } from 'ai'
+import { aiMiddleware } from 'logixlysia/ai'
+
+const prices = {
+  'anthropic/claude-sonnet-4.5': { input: 3, output: 15, cacheRead: 0.3 }
+}
+
+app.post('/summary', async ({ log }) => {
+  const { text } = await generateText({
+    model: wrapLanguageModel({
+      model: gateway('anthropic/claude-sonnet-4.5'),
+      middleware: aiMiddleware(log, { prices })
+    }),
+    prompt: 'Summarise this'
+  })
+  return text
+})
+```
+
 ---
 
 ## 14. Choosing what is logged

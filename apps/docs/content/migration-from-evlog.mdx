@@ -112,6 +112,8 @@ mergeAIMetrics(store.logger, request, {
 })
 ```
 
+evlog's middleware option `cost` maps to `prices` on `aiMiddleware(log, { prices })`, and its `ai.estimatedCost` maps to `ai.costUsd`. evlog prices the request's total tokens at the last model's rate, while Logixlysia prices each call at its own model's rate and uses the cache rates; see [Cost](/docs/integrations/ai#cost).
+
 ## Tracing
 
 Add `otelEnricher()` from `logixlysia/otel` to `config.enrichers`, or call `injectTraceContext` from `onRequest` to merge the ids by hand (see [OpenTelemetry](/docs/integrations/otel)).
