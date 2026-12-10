@@ -1475,16 +1475,15 @@ describe('walks what a transport serializes', () => {
     expect(meta).toEqual({ user: '[GIVEN_NAME_1]', value: '[Unserializable]' })
   })
 
-  test('walks the fields of an object whose toJSON returns itself', async () => {
-    const value = {
-      name: 'Anna Müller',
+  test('walks the fields of an instance whose toJSON returns itself', async () => {
+    const value = Object.assign(new Owner(), {
       toJSON(): unknown {
         return this
       }
-    }
+    })
     const meta = await deliveredMeta({ value })
 
-    expect((meta.value as { name: string }).name).toBe('[GIVEN_NAME_1]')
+    expect(stringifyForLog(meta.value)).toBe('{"name":"[GIVEN_NAME_1]"}')
   })
 
   test('passes binary data through by reference', async () => {
