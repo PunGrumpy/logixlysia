@@ -57,6 +57,27 @@ describe('context tree depth', () => {
       '  └─ user  {"id":"usr_123","org":{"id":"org_9","plan":{"tier":"pro"}}}'
     ])
   })
+
+  test('a context that refers to itself renders the repeat once as [Circular]', () => {
+    setIsTTY(false)
+    const node: Record<string, unknown> = { id: 'n1' }
+    node.self = node
+
+    expect(treeFor({ node }, { contextDepth: 8 })).toEqual([
+      '  ├─ node.id  n1',
+      '  └─ node.self  [Circular]'
+    ])
+  })
+
+  test('an object shared by two siblings expands under both', () => {
+    setIsTTY(false)
+    const shared = { id: 's1' }
+
+    expect(treeFor({ a: shared, b: shared }, { contextDepth: 3 })).toEqual([
+      '  ├─ a.id  s1',
+      '  └─ b.id  s1'
+    ])
+  })
 })
 
 describe('long string values', () => {
