@@ -19,6 +19,14 @@ const IDENTIFIER = /^[A-Za-z0-9_]+$/u
 
 export interface ClickHouseTransportOptions extends BatchTransportOptions {
   /**
+   * `true` sends `async_insert=1`: the server buffers small inserts and
+   * writes them as one part, which makes "too many parts" less likely when
+   * many instances send small batches. `false` sends `async_insert=0`.
+   * Unset, nothing is sent and the server's own setting decides, which is
+   * on from ClickHouse 26.2.
+   */
+  asyncInsert?: boolean
+  /**
    * Target database.
    * Falls back to `CLICKHOUSE_DATABASE`.
    * @default 'default'
@@ -48,6 +56,15 @@ export interface ClickHouseTransportOptions extends BatchTransportOptions {
    * Falls back to `CLICKHOUSE_USERNAME`.
    */
   username?: string
+  /**
+   * With `asyncInsert`, wait until the server has written the data before it
+   * answers (`wait_for_async_insert=1`), so a failed insert still reaches
+   * `onError` and `onDropped`. `false` answers as soon as the data is queued,
+   * and an insert that fails later is not reported. Ignored unless
+   * `asyncInsert` is `true`.
+   * @default true
+   */
+  waitForAsyncInsert?: boolean
 }
 
 const validIdentifier = (value: string, kind: string): string => {
@@ -58,6 +75,16 @@ const validIdentifier = (value: string, kind: string): string => {
     )
   }
   return value
+}
+
+const booleanOption = (name: string, value: unknown): boolean | undefined => {
+  if (value === undefined || typeof value === 'boolean') {
+    return value
+  }
+  throw transportError(
+    'ClickHouse',
+    `${name} must be true or false, got ${value === null ? 'null' : typeof value}`
+  )
 }
 
 const toRow = (entry: LogEntry): string => {
@@ -82,7 +109,8 @@ const toRow = (entry: LogEntry): string => {
  * and an `attributes` map of the flattened meta (`request.method`,
  * `context.requestId`, …) with values rendered as strings.
  *
- * @throws {Error} When the database or table name is not a plain identifier.
+ * @throws {Error} When the database or table name is not a plain identifier,
+ * or `asyncInsert` or `waitForAsyncInsert` is not a boolean.
  */
 export const createClickHouseTransport = (
   options: ClickHouseTransportOptions = {}
@@ -100,11 +128,22 @@ export const createClickHouseTransport = (
   )
   const username = options.username ?? envString('CLICKHOUSE_USERNAME')
   const password = options.password ?? envString('CLICKHOUSE_PASSWORD')
+  const asyncInsert = booleanOption('asyncInsert', options.asyncInsert)
+  const waitForAsyncInsert = booleanOption(
+    'waitForAsyncInsert',
+    options.waitForAsyncInsert
+  )
 
   const query = new URLSearchParams({
     date_time_input_format: 'best_effort',
     query: `INSERT INTO ${database}.${table} FORMAT JSONEachRow`
   })
+  if (asyncInsert !== undefined) {
+    query.set('async_insert', asyncInsert ? '1' : '0')
+  }
+  if (asyncInsert === true) {
+    query.set('wait_for_async_insert', waitForAsyncInsert === false ? '0' : '1')
+  }
 
   const headers: Record<string, string> = {
     'Content-Type': 'application/json'

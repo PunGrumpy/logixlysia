@@ -206,6 +206,8 @@ The available destinations: `logixlysia/axiom`, `logixlysia/better-stack`, `logi
 
 `createOtlpTransport` and `createHyperDXTransport` take `semanticConventions: true` to also send OpenTelemetry semantic-convention names (`http.request.method`, `http.response.status_code`, `exception.*`, `gen_ai.*`) next to the usual attributes. Nothing is renamed, and the `gen_ai.*` names are still in development upstream.
 
+`createClickHouseTransport({ asyncInsert: true })` uses ClickHouse's asynchronous inserts and still waits for the write by default, so failed inserts are reported; add `waitForAsyncInsert: false` to answer as soon as the data is queued, without that report.
+
 `logixlysia/http` exports `createHttpTransport`, the batching, retrying core the built-in destinations share. For a backend that takes an HTTP POST, describe the request body and it gives you batching, retry with backoff, a bounded queue, `onDropped`, `flush` and `close`. A `log` you write yourself gets none of that.
 
 ```typescript
@@ -459,6 +461,28 @@ app.post('/chat', ({ request, store }) => {
     totalTokens: 1600
   })
   return { ok: true }
+})
+```
+
+`aiMiddleware(log)` from `logixlysia/ai` records every AI SDK call on the request's line. `aiMiddleware(log, { prices })` also adds `ai.costUsd` from a table of US dollars per million tokens keyed by model id (`{ input, output, cacheRead?, cacheWrite? }`), each call at its own model's rate, summed per request. A model missing from the table adds nothing.
+
+```typescript
+import { gateway, generateText, wrapLanguageModel } from 'ai'
+import { aiMiddleware } from 'logixlysia/ai'
+
+const prices = {
+  'anthropic/claude-sonnet-4.5': { input: 3, output: 15, cacheRead: 0.3 }
+}
+
+app.post('/summary', async ({ log }) => {
+  const { text } = await generateText({
+    model: wrapLanguageModel({
+      model: gateway('anthropic/claude-sonnet-4.5'),
+      middleware: aiMiddleware(log, { prices })
+    }),
+    prompt: 'Summarise this'
+  })
+  return text
 })
 ```
 

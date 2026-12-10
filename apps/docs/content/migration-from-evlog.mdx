@@ -112,6 +112,8 @@ mergeAIMetrics(store.logger, request, {
 })
 ```
 
+evlog's middleware option `cost` maps to `prices` on `aiMiddleware(log, { prices })`, and its `ai.estimatedCost` maps to `ai.costUsd`. evlog prices the request's total tokens at the last model's rate, while Logixlysia prices each call at its own model's rate and uses the cache rates; see [Cost](/docs/integrations/ai#cost).
+
 ## Tracing
 
 Add `otelEnricher()` from `logixlysia/otel` to `config.enrichers`, or call `injectTraceContext` from `onRequest` to merge the ids by hand (see [OpenTelemetry](/docs/integrations/otel)).
@@ -124,7 +126,7 @@ evlog **drains** map to Logixlysia **adapters**, which are transports:
 | --- | --- |
 | `evlog/axiom` | `createAxiomTransport()` from `logixlysia/axiom` |
 | `evlog/better-stack` | `createBetterStackTransport()` from `logixlysia/better-stack` |
-| `evlog/clickhouse` | `createClickHouseTransport()` from `logixlysia/clickhouse` |
+| `evlog/clickhouse` | `createClickHouseTransport()` from `logixlysia/clickhouse`. The drain inserts asynchronously and does not wait by default; pass `asyncInsert: true, waitForAsyncInsert: false` for the same behaviour, or `asyncInsert: true` alone to keep failed inserts reported |
 | `evlog/datadog` | `createDatadogTransport()` from `logixlysia/datadog` |
 | `evlog/hyperdx` | `createHyperDXTransport()` from `logixlysia/hyperdx` |
 | `evlog/loki` | `createLokiTransport()` from `logixlysia/loki` |
