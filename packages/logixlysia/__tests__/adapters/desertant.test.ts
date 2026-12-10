@@ -1,5 +1,9 @@
 import { describe, expect, setSystemTime, test } from 'bun:test'
-import type { NeuralCallOptions, NeuralRedactor } from '../../src/desertant'
+import type {
+  NeuralCallOptions,
+  NeuralRedactionOptions,
+  NeuralRedactor
+} from '../../src/desertant'
 import { withRedaction } from '../../src/desertant'
 import { createHttpTransport } from '../../src/http'
 import type { LogDetails, LogLevel, Transport } from '../../src/interfaces'
@@ -1407,10 +1411,10 @@ class Owner {
 const deliveredMeta = async (
   meta: Record<string, unknown>,
   redactor: NeuralRedactor = createStubRedactor(),
-  maxDepth?: number
+  options: NeuralRedactionOptions = {}
 ): Promise<Record<string, unknown>> => {
   const sink = createSink()
-  const transport = withRedaction(sink, redactor, { maxDepth })
+  const transport = withRedaction(sink, redactor, options)
   transport.log('INFO', 'ok', meta)
   await transport.flush()
   return metaOf(sink.records)
@@ -1509,7 +1513,9 @@ describe('walks what a transport serializes', () => {
     })
 
     const deep = new Map([['owner', 'Anna Müller']])
-    const shallow = await deliveredMeta({ a: deep }, createStubRedactor(), 1)
+    const shallow = await deliveredMeta({ a: deep }, createStubRedactor(), {
+      maxDepth: 1
+    })
     expect(shallow.a).toBe(deep)
   })
 
@@ -1539,5 +1545,64 @@ describe('walks what a transport serializes', () => {
     } finally {
       stub.restore()
     }
+  })
+})
+
+const throwing = (message: string) => (): never => {
+  throw new Error(message)
+}
+
+const unreadableValues: [string, () => object][] = [
+  [
+    'a class instance with a throwing getter',
+    () =>
+      Object.defineProperty(new Owner(), 'balance', {
+        enumerable: true,
+        get: throwing('locked')
+      })
+  ],
+  [
+    'a Proxy whose ownKeys throws',
+    () => new Proxy(new Owner(), { ownKeys: throwing('no keys') })
+  ],
+  [
+    'a Map with a key that cannot become a string',
+    () => new Map([[{ toString: throwing('no string') }, 'Anna Müller']])
+  ]
+]
+
+const unreadableCases = unreadableValues.flatMap(([label, create]) =>
+  (['drop', 'forward'] as const).map(
+    onFailure => [label, onFailure, create] as const
+  )
+)
+
+describe('reads what a transport would fail to serialize', () => {
+  test.each(unreadableCases)(
+    'delivers %s as [Unserializable] and redacts the rest (onFailure: %s)',
+    async (_label, onFailure, create) => {
+      const meta = await deliveredMeta(
+        { user: 'Anna Müller', value: create() },
+        createStubRedactor(),
+        { onFailure }
+      )
+
+      expect(meta).toEqual({
+        user: '[GIVEN_NAME_1]',
+        value: '[Unserializable]'
+      })
+    }
+  )
+
+  test('still drops the record when the model fails inside a Map', async () => {
+    const sink = createSink()
+    const transport = withRedaction(sink, {
+      redaction: () => Promise.reject(new Error('model unavailable'))
+    })
+
+    transport.log('INFO', 'ok', { value: new Map([['owner', 'Anna Müller']]) })
+    await transport.flush()
+
+    expect(sink.records).toHaveLength(0)
   })
 })

@@ -206,43 +206,89 @@ const redactText = async (
   return redactedText
 }
 
-const UNREADABLE = Symbol('unreadable')
+interface ErrorSnapshot {
+  code?: number
+  fields: [string, unknown][]
+  message: string
+  name: string
+  prototype: object | null
+  stack?: string
+}
+
+/**
+ * An object as JSON.stringify reads it. `as-is` is delivered by reference,
+ * and `serialized` is what `toJSON` returned.
+ */
+type Shape =
+  | { error: ErrorSnapshot; kind: 'error' }
+  | { fields: [string, unknown][]; kind: 'fields' }
+  | { items: unknown[]; kind: 'items' }
+  | { kind: 'as-is' }
+  | { kind: 'serialized'; value: unknown }
 
 type ToJson = (this: object) => unknown
 
-// Read in a try: toJSON can be a getter that throws.
-const readToJson = (value: object): ToJson | typeof UNREADABLE | undefined => {
-  try {
-    const { toJSON } = value as { toJSON?: unknown }
-    return typeof toJSON === 'function' ? (toJSON as ToJson) : undefined
-  } catch {
-    return UNREADABLE
+const readError = (error: Error): ErrorSnapshot => {
+  const record = error as unknown as Record<string, unknown>
+  return {
+    code: error instanceof DOMException ? error.code : undefined,
+    fields: Object.getOwnPropertyNames(error)
+      .filter(key => key !== 'message' && key !== 'name' && key !== 'stack')
+      .map(key => [key, record[key]]),
+    message: error.message,
+    name: error.name,
+    prototype: Object.getPrototypeOf(error) as object | null,
+    stack: error.stack
   }
 }
 
-const walker = {
-  entries: async (
-    record: Record<string, unknown>,
-    context: WalkContext,
-    depth: number
-  ): Promise<Record<string, unknown>> => {
-    const entries = await Promise.all(
-      Object.entries(record).map(
-        async ([key, value]) =>
-          [key, await walker.value(value, context, depth + 1)] as const
-      )
-    )
-    return Object.fromEntries(entries)
-  },
+/**
+ * Reads `value` in one synchronous step, so a getter, a Proxy trap or a Map
+ * key that throws is caught before any model call. JSON.stringify would
+ * throw on the same read.
+ */
+const readShape = (value: object): Shape => {
+  if (value instanceof Error) {
+    return { error: readError(value), kind: 'error' }
+  }
+  // Before toJSON: a Buffer has one, and binary data holds no free text.
+  if (
+    value instanceof Date ||
+    value instanceof ArrayBuffer ||
+    ArrayBuffer.isView(value)
+  ) {
+    return { kind: 'as-is' }
+  }
+  const { toJSON } = value as { toJSON?: unknown }
+  if (typeof toJSON === 'function') {
+    const plain = (toJSON as ToJson).call(value)
+    return plain === value
+      ? { fields: Object.entries(value), kind: 'fields' }
+      : { kind: 'serialized', value: plain }
+  }
+  if (value instanceof Map) {
+    return {
+      fields: Array.from(value, ([entryKey, entry]: [unknown, unknown]) => [
+        String(entryKey),
+        entry
+      ]),
+      kind: 'fields'
+    }
+  }
+  if (value instanceof Set || Array.isArray(value)) {
+    return { items: [...(value as Iterable<unknown>)], kind: 'items' }
+  }
+  return { fields: Object.entries(value), kind: 'fields' }
+}
 
+const walker = {
   error: async (
-    original: Error,
+    snapshot: ErrorSnapshot,
     context: WalkContext,
     depth: number
   ): Promise<Error> => {
-    const clone = Object.create(
-      Object.getPrototypeOf(original) as object
-    ) as Error & Record<string, unknown>
+    const clone = Object.create(snapshot.prototype) as Error &
+      Record<string, unknown>
     // Defined, not assigned: DOMException's name and message are getter-only
     // accessors on the prototype, and assigning through them throws.
     const defineOwn = (key: string, value: unknown): void => {
@@ -253,27 +299,39 @@ const walker = {
         writable: true
       })
     }
-    defineOwn('name', original.name)
-    defineOwn('message', await redactText(original.message, context))
-    if (original.stack !== undefined) {
-      defineOwn('stack', await redactText(original.stack, context))
+    defineOwn('name', snapshot.name)
+    defineOwn('message', await redactText(snapshot.message, context))
+    if (snapshot.stack !== undefined) {
+      defineOwn('stack', await redactText(snapshot.stack, context))
     }
-    if (original instanceof DOMException) {
+    if (snapshot.code !== undefined) {
       // The clone has no DOMException internal slot for the `code` getter.
-      defineOwn('code', original.code)
+      defineOwn('code', snapshot.code)
     }
 
-    const record = original as unknown as Record<string, unknown>
-    const ownKeys = Object.getOwnPropertyNames(original).filter(
-      key => key !== 'message' && key !== 'name' && key !== 'stack'
-    )
     const values = await Promise.all(
-      ownKeys.map(key => walker.value(record[key], context, depth + 1))
+      snapshot.fields.map(([, value]) =>
+        walker.value(value, context, depth + 1)
+      )
     )
-    for (const [index, key] of ownKeys.entries()) {
+    for (const [index, [key]] of snapshot.fields.entries()) {
       clone[key] = values[index]
     }
     return clone
+  },
+
+  fields: async (
+    fields: [string, unknown][],
+    context: WalkContext,
+    depth: number
+  ): Promise<Record<string, unknown>> => {
+    const entries = await Promise.all(
+      fields.map(
+        async ([key, value]) =>
+          [key, await walker.value(value, context, depth + 1)] as const
+      )
+    )
+    return Object.fromEntries(entries)
   },
 
   object: async (
@@ -284,76 +342,32 @@ const walker = {
     if (context.seen.has(value)) {
       return CIRCULAR_REF
     }
+    let shape: Shape
+    try {
+      shape = readShape(value)
+    } catch {
+      return UNSERIALIZABLE_TEXT
+    }
+    if (shape.kind === 'as-is') {
+      return value
+    }
 
     const childContext: WalkContext = {
       ...context,
       seen: new Set(context.seen).add(value)
     }
-    if (Array.isArray(value)) {
+    if (shape.kind === 'serialized') {
+      return await walker.value(shape.value, childContext, depth)
+    }
+    if (shape.kind === 'error') {
+      return await walker.error(shape.error, childContext, depth)
+    }
+    if (shape.kind === 'items') {
       return await Promise.all(
-        value.map(item => walker.value(item, childContext, depth + 1))
+        shape.items.map(item => walker.value(item, childContext, depth + 1))
       )
     }
-    if (value instanceof Error) {
-      return await walker.error(value, childContext, depth)
-    }
-    // Before toJSON: a Buffer has one, and binary data holds no free text.
-    if (
-      value instanceof Date ||
-      value instanceof ArrayBuffer ||
-      ArrayBuffer.isView(value)
-    ) {
-      return value
-    }
-    const toJson = readToJson(value)
-    if (toJson === UNREADABLE) {
-      return UNSERIALIZABLE_TEXT
-    }
-    if (toJson !== undefined) {
-      return await walker.toJson(value, toJson, childContext, depth)
-    }
-    if (value instanceof Map) {
-      return await walker.entries(
-        Object.fromEntries(
-          Array.from(value, ([key, entry]) => [String(key), entry])
-        ),
-        childContext,
-        depth
-      )
-    }
-    if (value instanceof Set) {
-      return await Promise.all(
-        Array.from(value, item => walker.value(item, childContext, depth + 1))
-      )
-    }
-    // What JSON.stringify writes for any other object: its own enumerable fields.
-    return await walker.entries(
-      value as Record<string, unknown>,
-      childContext,
-      depth
-    )
-  },
-
-  toJson: async (
-    value: object,
-    toJson: ToJson,
-    context: WalkContext,
-    depth: number
-  ): Promise<unknown> => {
-    let plain: unknown
-    try {
-      plain = toJson.call(value)
-    } catch {
-      return UNSERIALIZABLE_TEXT
-    }
-    if (plain === value) {
-      return await walker.entries(
-        value as Record<string, unknown>,
-        context,
-        depth
-      )
-    }
-    return await walker.value(plain, context, depth)
+    return await walker.fields(shape.fields, childContext, depth)
   },
 
   value: (
@@ -640,7 +654,7 @@ export const withRedaction = (
       message: await redactText(message, context),
       meta:
         includeMeta && meta !== undefined
-          ? await walker.entries(meta, context, 0)
+          ? await walker.fields(Object.entries(meta), context, 0)
           : meta
     }
   }
