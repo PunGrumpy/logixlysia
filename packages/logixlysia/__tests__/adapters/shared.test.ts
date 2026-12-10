@@ -601,10 +601,12 @@ describe('a 413 response', () => {
       for (const message of messages) {
         transport.log('INFO', message)
       }
-      const flushed = await transport.flush().then(
-        () => {},
-        (error: unknown) => error as Error
-      )
+      let flushed: Error | undefined
+      try {
+        await transport.flush()
+      } catch (error) {
+        flushed = error as Error
+      }
       return { flushed, onDropped, onError, requests }
     } finally {
       globalThis.fetch = original

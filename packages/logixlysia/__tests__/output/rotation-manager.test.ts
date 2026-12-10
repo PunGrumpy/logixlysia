@@ -288,10 +288,10 @@ describe('performRotation compression', () => {
     // compression itself can have closed it.
     const states = await Promise.all(
       opened.map(handle =>
-        handle.stat().then(
-          () => 'open',
-          () => 'closed'
-        )
+        handle
+          .stat()
+          .then(() => 'open')
+          .catch(() => 'closed')
       )
     )
     expect(states).toEqual(['closed', 'closed'])
