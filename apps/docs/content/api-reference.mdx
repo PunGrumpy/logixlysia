@@ -416,6 +416,8 @@ The log line carries the same fields **plus** `internal`, rendered in the contex
 
 An error with no client-facing fields keeps its previous behaviour exactly — `throw new HttpError(404, 'User not found')` still responds with the bare message, not JSON. Only an error carrying at least one of `code`, `why`, `fix`, or `link` responds as JSON.
 
+A status that is not an integer from 200 to 599, such as `new HttpError(700, 'boom')`, is sent as 500, with the bare message or the JSON body; the error's `status` property keeps the value it was given.
+
 #### `isHttpErrorPayload`
 
 ```ts check=skip
