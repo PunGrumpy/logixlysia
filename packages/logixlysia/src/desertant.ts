@@ -220,6 +220,12 @@ interface ErrorSnapshot {
   prototype: object | null
 }
 
+/** Where a value sits: the key `toJSON` is called with, and whether to call it. */
+interface Slot {
+  callToJson: boolean
+  key: string
+}
+
 /**
  * An object as JSON.stringify reads it. `as-is` is delivered by reference,
  * and `serialized` is what `toJSON` returned or the primitive inside a
@@ -232,7 +238,7 @@ type Shape =
   | { kind: 'as-is' }
   | { kind: 'serialized'; value: unknown }
 
-type ToJson = (this: object) => unknown
+type ToJson = (this: object, key: string) => unknown
 
 // The tag names the wrapper and the prototype's valueOf checks it is one, as
 // JSON.stringify unboxes by internal slot rather than by `instanceof`.
@@ -263,24 +269,23 @@ const readError = (error: Error): ErrorSnapshot => {
  * key that throws is caught before any model call. JSON.stringify would
  * throw on the same read.
  */
-const readShape = (value: object): Shape => {
+const readShape = (value: object, { callToJson, key }: Slot): Shape => {
   if (value instanceof Error) {
     return { error: readError(value), kind: 'error' }
   }
-  // Before toJSON: a Buffer has one, and binary data holds no free text.
-  if (
-    value instanceof Date ||
-    value instanceof ArrayBuffer ||
-    ArrayBuffer.isView(value)
-  ) {
-    return { kind: 'as-is' }
-  }
-  const { toJSON } = value as { toJSON?: unknown }
-  if (typeof toJSON === 'function') {
-    const plain = (toJSON as ToJson).call(value)
-    return plain === value
-      ? { fields: Object.entries(value), kind: 'fields' }
-      : { kind: 'serialized', value: plain }
+  if (callToJson) {
+    // Before toJSON: a Buffer has one, and binary data holds no free text.
+    if (
+      value instanceof Date ||
+      value instanceof ArrayBuffer ||
+      ArrayBuffer.isView(value)
+    ) {
+      return { kind: 'as-is' }
+    }
+    const { toJSON } = value as { toJSON?: unknown }
+    if (typeof toJSON === 'function') {
+      return { kind: 'serialized', value: (toJSON as ToJson).call(value, key) }
+    }
   }
   const unbox = BOXED_VALUE_OF.get(Object.prototype.toString.call(value))
   if (unbox !== undefined) {
@@ -321,7 +326,12 @@ const walker = {
     }
     const values = await Promise.all(
       snapshot.fields.map(({ key, value }) =>
-        key === 'name' ? value : walker.value(value, context, depth + 1)
+        key === 'name'
+          ? value
+          : walker.value(value, context, depth + 1, {
+              callToJson: true,
+              key
+            })
       )
     )
     // Same keys, order and enumerability as the original, so a transport
@@ -335,7 +345,10 @@ const walker = {
     if (!Object.hasOwn(clone, 'message')) {
       define(
         'message',
-        await walker.value(snapshot.message, context, depth + 1),
+        await walker.value(snapshot.message, context, depth + 1, {
+          callToJson: true,
+          key: 'message'
+        }),
         false
       )
     }
@@ -354,23 +367,36 @@ const walker = {
     const entries = await Promise.all(
       fields.map(
         async ([key, value]) =>
-          [key, await walker.value(value, context, depth + 1)] as const
+          [
+            key,
+            await walker.value(value, context, depth + 1, {
+              callToJson: true,
+              key
+            })
+          ] as const
       )
     )
-    return Object.fromEntries(entries)
+    // JSON.stringify does not call a toJSON found on what toJSON returned or
+    // among a Map's entries. Left on the copy, the transport would call it.
+    return Object.fromEntries(
+      entries.filter(
+        ([key, value]) => !(key === 'toJSON' && typeof value === 'function')
+      )
+    )
   },
 
   object: async (
     value: object,
     context: WalkContext,
-    depth: number
+    depth: number,
+    slot: Slot
   ): Promise<unknown> => {
     if (context.seen.has(value)) {
       return CIRCULAR_REF
     }
     let shape: Shape
     try {
-      shape = readShape(value)
+      shape = readShape(value, slot)
     } catch {
       return UNSERIALIZABLE_TEXT
     }
@@ -383,14 +409,25 @@ const walker = {
       seen: new Set(context.seen).add(value)
     }
     if (shape.kind === 'serialized') {
-      return await walker.value(shape.value, childContext, depth)
+      // A toJSON that returns its own object is walked as that object.
+      return await walker.value(
+        shape.value,
+        shape.value === value ? context : childContext,
+        depth + 1,
+        { callToJson: false, key: slot.key }
+      )
     }
     if (shape.kind === 'error') {
       return await walker.error(shape.error, childContext, depth)
     }
     if (shape.kind === 'items') {
       return await Promise.all(
-        shape.items.map(item => walker.value(item, childContext, depth + 1))
+        shape.items.map((item, index) =>
+          walker.value(item, childContext, depth + 1, {
+            callToJson: true,
+            key: String(index)
+          })
+        )
       )
     }
     return await walker.fields(shape.fields, childContext, depth)
@@ -399,7 +436,8 @@ const walker = {
   value: (
     value: unknown,
     context: WalkContext,
-    depth: number
+    depth: number,
+    slot: Slot
   ): Promise<unknown> => {
     if (typeof value === 'string') {
       return redactText(value, context)
@@ -410,7 +448,7 @@ const walker = {
     if (depth >= context.maxDepth) {
       return Promise.resolve(value)
     }
-    return walker.object(value, context, depth)
+    return walker.object(value, context, depth, slot)
   }
 }
 

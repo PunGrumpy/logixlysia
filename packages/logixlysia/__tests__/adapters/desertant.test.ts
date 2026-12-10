@@ -1677,3 +1677,44 @@ describe('unboxes primitive wrappers as JSON does', () => {
     expect(stringifyForLog(meta)).toBe('{"big":"12","flag":false,"count":3}')
   })
 })
+
+describe('calls toJSON as JSON.stringify does', () => {
+  test('does not call toJSON again on the result of toJSON', async () => {
+    const recursive: { toJSON: () => unknown } = {
+      toJSON: () => ({ toJSON: recursive.toJSON })
+    }
+    const meta = await deliveredMeta({ user: 'Anna Müller', value: recursive })
+
+    expect(meta.user).toBe('[GIVEN_NAME_1]')
+    expect(stringifyForLog(meta.value)).toBe(stringifyForLog(recursive))
+  })
+
+  test('a toJSON result that carries its own toJSON is delivered without it', async () => {
+    const value = {
+      toJSON: () => ({ name: 'Anna Müller', toJSON: () => 'Anna Müller' })
+    }
+    const meta = await deliveredMeta({ value })
+
+    expect(stringifyForLog(meta.value)).toBe('{"name":"[GIVEN_NAME_1]"}')
+  })
+
+  test('a Map entry named toJSON does not become the toJSON of what is delivered', async () => {
+    const value = new Map<string, unknown>([
+      ['owner', 'Anna Müller'],
+      ['toJSON', () => 'Anna Müller']
+    ])
+    const meta = await deliveredMeta({ value })
+
+    expect(stringifyForLog(meta.value)).toBe('{"owner":"[GIVEN_NAME_1]"}')
+  })
+
+  test('passes the property key to toJSON', async () => {
+    const keyed = { toJSON: (key: string) => `${key} of Anna Müller` }
+    const meta = await deliveredMeta({ list: [keyed], named: keyed })
+
+    expect(meta).toEqual({
+      list: ['0 of [GIVEN_NAME_1]'],
+      named: 'named of [GIVEN_NAME_1]'
+    })
+  })
+})
