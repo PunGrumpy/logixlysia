@@ -1,0 +1,198 @@
+import { describe, expect, mock, test } from 'bun:test'
+import { Elysia } from 'elysia'
+import { logixlysia } from '../../src'
+import { awaitOpen } from '../_helpers/await-open'
+import { websocketCapability } from '../_helpers/elysia'
+import { waitFor } from '../_helpers/wait-for'
+
+interface LineMeta {
+  request?: { method?: string; url?: string }
+  status?: number
+}
+
+type Transport = ReturnType<typeof createTransport>
+
+const createTransport = () =>
+  mock((_level: unknown, _message: unknown, _meta?: unknown) => {})
+
+const loggerFor = (transport: Transport) =>
+  logixlysia({
+    config: {
+      disableFileLogging: true,
+      disableInternalLogger: true,
+      showStartupMessage: false,
+      transports: [{ log: transport }]
+    }
+  })
+
+const getLines = (transport: Transport, path: string) =>
+  transport.mock.calls.filter(call => {
+    const meta = call[2] as LineMeta | undefined
+    return (
+      meta?.request?.method === 'GET' && (meta.request.url ?? '').endsWith(path)
+    )
+  })
+
+const waitForLine = async (transport: Transport, path: string) => {
+  await waitFor(() => getLines(transport, path).length > 0)
+  const [line] = getLines(transport, path)
+  if (!line) {
+    throw new Error(`no GET line for ${path} within 1s`)
+  }
+  return { level: line[0], meta: line[2] as LineMeta }
+}
+
+const portOf = (app: { server: { port?: number } | null }): number => {
+  const port = app.server?.port
+  if (port === undefined) {
+    throw new Error('server did not start')
+  }
+  return port
+}
+
+const openAndClose = async (port: number, path: string): Promise<void> => {
+  const socket = new WebSocket(`ws://localhost:${port}${path}`)
+  await awaitOpen(socket)
+  socket.close()
+}
+
+const echo = {
+  message(ws: { send: (data: unknown) => unknown }, data: unknown) {
+    ws.send(data)
+  }
+}
+
+describe('the HTTP line of a WebSocket upgrade', () => {
+  test('an upgrade that succeeds is logged with 101', async () => {
+    const transport = createTransport()
+    const app = new Elysia()
+      .use(websocketCapability())
+      .use(loggerFor(transport))
+      .ws('/ws', echo)
+      .listen(0)
+
+    try {
+      await openAndClose(portOf(app), '/ws')
+      const line = await waitForLine(transport, '/ws')
+      expect(line.meta.status).toBe(101)
+      expect(line.level).toBe('INFO')
+    } finally {
+      await app.stop()
+    }
+  })
+
+  test('a refused upgrade keeps its 400', async () => {
+    const transport = createTransport()
+    const app = new Elysia()
+      .use(websocketCapability())
+      .use(loggerFor(transport))
+      .ws('/ws', echo)
+      .listen(0)
+
+    try {
+      const response = await fetch(`http://localhost:${portOf(app)}/ws`, {
+        headers: { upgrade: 'websocket' }
+      })
+      expect(response.status).toBe(400)
+      const line = await waitForLine(transport, '/ws')
+      expect(line.meta.status).toBe(400)
+    } finally {
+      await app.stop()
+    }
+  })
+
+  test('a normal route with an Upgrade header keeps its 200', async () => {
+    const transport = createTransport()
+    const app = new Elysia()
+      .use(websocketCapability())
+      .use(loggerFor(transport))
+      .ws('/ws', echo)
+      .get('/plain', () => 'ok')
+      .listen(0)
+
+    try {
+      const response = await fetch(`http://localhost:${portOf(app)}/plain`, {
+        headers: { upgrade: 'websocket' }
+      })
+      expect(response.status).toBe(200)
+      const line = await waitForLine(transport, '/plain')
+      expect(line.meta.status).toBe(200)
+    } finally {
+      await app.stop()
+    }
+  })
+
+  test('a later sibling module logs its upgrade with 101', async () => {
+    const usersTransport = createTransport()
+    const chatTransport = createTransport()
+    const users = new Elysia()
+      .use(loggerFor(usersTransport))
+      .get('/u', () => 'user')
+    const chat = new Elysia()
+      .use(websocketCapability())
+      .use(loggerFor(chatTransport))
+      .ws('/ws', echo)
+    const app = new Elysia()
+      .use(websocketCapability())
+      .use(users)
+      .use(chat)
+      .listen(0)
+
+    try {
+      await openAndClose(portOf(app), '/ws')
+      const linesOnBoth = () => [
+        ...getLines(usersTransport, '/ws'),
+        ...getLines(chatTransport, '/ws')
+      ]
+      await waitFor(() => linesOnBoth().length > 0)
+      // Which instance writes the line differs between Elysia 1.4 and 2;
+      // the status must not.
+      expect(linesOnBoth().map(call => (call[2] as LineMeta).status)).toEqual([
+        101
+      ])
+    } finally {
+      await app.stop()
+    }
+  })
+
+  test('two apps in one process each see their own upgrades', async () => {
+    const first = createTransport()
+    const second = createTransport()
+    const firstApp = new Elysia()
+      .use(websocketCapability())
+      .use(loggerFor(first))
+      .ws('/ws', echo)
+      .listen(0)
+    const secondApp = new Elysia()
+      .use(websocketCapability())
+      .use(loggerFor(second))
+      .ws('/ws', echo)
+      .listen(0)
+
+    try {
+      await openAndClose(portOf(firstApp), '/ws')
+      await openAndClose(portOf(secondApp), '/ws')
+      const firstLine = await waitForLine(first, '/ws')
+      const secondLine = await waitForLine(second, '/ws')
+      expect(firstLine.meta.status).toBe(101)
+      expect(secondLine.meta.status).toBe(101)
+    } finally {
+      await firstApp.stop()
+      await secondApp.stop()
+    }
+  })
+
+  test('app.handle without a server is unchanged', async () => {
+    const transport = createTransport()
+    const app = new Elysia().use(loggerFor(transport)).get('/plain', () => 'ok')
+
+    const response = await app.handle(
+      new Request('http://localhost/plain', {
+        headers: { upgrade: 'websocket' }
+      })
+    )
+    expect(response.status).toBe(200)
+    const line = await waitForLine(transport, '/plain')
+    expect(line.meta.status).toBe(200)
+  })
+})
