@@ -63,10 +63,10 @@ Line numbers are at commit `8d8c7fa`.
 - Docs routes: `apps/docs/content/<page>.mdx` is served at `/docs/<page>` (for example `features/presets.mdx` at `/docs/features/presets`). Anchors are heading ids made by `github-slugger` (Blume depends on it). No page pins a custom anchor and no page uses a relative link at this commit.
 - Link forms in use: Markdown `[text](/docs/page#anchor)` and `[text](#anchor)` in `.mdx`; `[text](https://logixlysia.vercel.app/docs/page#anchor)` in the README; `href="/docs/..."` and `href: '/docs/...'` in `.astro` components (`features.astro:249`, `adapters.astro:34`, `footer.astro:11-45`). `footer.astro` also links `/` and `/changelog`, which are not under `/docs` and are not checked.
 
-### Starting code (written during the audit; read them, do not import them)
+### Starting code (written during the audit and kept outside the repository; read them, do not import them)
 
-- `/tmp/claude-1002/-Volumes-Dev-Developments-logixlysia/b01b4a3b-26cf-44c6-8372-0cfb2653d84c/scratchpad/probes/docs/p25-links-scope.ts`: the link check over exactly this plan's file set. Run at `8d8c7fa` with `bun <that path> "$PWD"` from the repository root, it prints `links: checked 201, broken 0`. Its slug function and duplicate-heading suffix (`-1`, `-2`) match `github-slugger` for every heading linked today.
-- `/tmp/claude-1002/-Volumes-Dev-Developments-logixlysia/b01b4a3b-26cf-44c6-8372-0cfb2653d84c/scratchpad/probes/docs/p24-exports.ts`: the export diff. Run the same way, it prints:
+- `p25-links-scope.ts`: the link check over exactly this plan's file set. Run at `8d8c7fa` with `bun <that path> "$PWD"` from the repository root, it prints `links: checked 201, broken 0`. Its slug function and duplicate-heading suffix (`-1`, `-2`) match `github-slugger` for every heading linked today.
+- `p24-exports.ts`: the export diff. Run the same way, it prints:
 
   ```
   subpaths 17, names 35
