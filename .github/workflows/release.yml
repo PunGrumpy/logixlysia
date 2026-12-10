@@ -61,7 +61,7 @@ jobs:
       issues: write
       pull-requests: write
     outputs:
-      published: ${{ steps.changesets.outputs.published }}
+      published: ${{ steps.release.outputs.published }}
     steps:
       - name: 🛫 Checkout Code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -77,30 +77,57 @@ jobs:
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version-file: package.json
+      - name: 🧭 Decide whether to publish
+        id: decide
+        run: bun scripts/should-publish.ts
       # This job holds the publish identity, so it installs only the root tooling and the package's own dependencies.
       - name: 🔽 Install release tooling
         run: bun install --frozen-lockfile --filter './' --filter './packages/logixlysia'
       - name: 🦊 Build Logixlysia
+        if: steps.decide.outputs.publish == 'true'
         working-directory: packages/logixlysia
         run: bun run build
-      # Two flavours of the same action. On ordinary pushes it only opens or
-      # refreshes the "Version Packages" PR. Publishing runs solely on the
-      # merge of that PR; letting every push attempt a publish made the job
-      # fail with a 409 whenever npm still held the last version as staged.
+      - name: 🎟️ Publish to npm
+        if: steps.decide.outputs.publish == 'true'
+        run: bun run changeset publish --no-git-tag
+      # Safe to repeat: a run that fails after npm took the package is finished by a later run, once npm lists the version.
+      - name: 🏷️ Tag and release
+        id: release
+        if: steps.decide.outputs.publish == 'true' || steps.decide.outputs.on_npm == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.decide.outputs.version }}
+        run: |
+          set -euo pipefail
+          tag="logixlysia@${VERSION}"
+          if ! git ls-remote --exit-code --tags origin "refs/tags/${tag}" > /dev/null; then
+            # The commit that set this version: HEAD on the release merge, an older one when a later run finishes the release.
+            commit="$(git log -1 --format=%H -S"\"version\": \"${VERSION}\"" -- packages/logixlysia/package.json)"
+            git tag "$tag" "$commit"
+            git push origin "refs/tags/${tag}"
+          fi
+          if gh release view "$tag" > /dev/null 2>&1; then
+            exit 0
+          fi
+          notes="$RUNNER_TEMP/release-notes.md"
+          awk -v v="$VERSION" '$0 == "## " v {found=1; next} /^## / && found {exit} found' \
+            packages/logixlysia/CHANGELOG.md > "$notes"
+          if ! grep -q '[^[:space:]]' "$notes"; then
+            echo "::error::packages/logixlysia/CHANGELOG.md has no section for ${VERSION}"
+            exit 1
+          fi
+          prerelease=()
+          if [[ "$VERSION" == *-* ]]; then
+            prerelease=(--prerelease)
+          fi
+          gh release create "$tag" --verify-tag --title "$tag" \
+            --notes-file "$notes" "${prerelease[@]}"
+          echo "published=true" >> "$GITHUB_OUTPUT"
       - name: 🎟️ Create or update the release PR
-        if: ${{ !startsWith(github.event.head_commit.message, 'Version Packages') }}
         uses: changesets/action@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           version-script: bun run changeset:version
-      - name: 🎟️ Publish to NPM
-        id: changesets
-        if: ${{ startsWith(github.event.head_commit.message, 'Version Packages') }}
-        uses: changesets/action@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
-        with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          version-script: bun run changeset:version
-          publish-script: bun run changeset publish
 
   deploy-docs:
     name: ▲ Deploy docs
