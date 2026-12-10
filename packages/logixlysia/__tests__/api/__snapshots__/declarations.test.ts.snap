@@ -167,7 +167,7 @@ exports[`published declaration files a NodeNext consumer of every subpath compil
 }
 `;
 
-exports[`published declaration files a Bundler consumer of every subpath compiles against dist and sees the same exports 1`] = `
+exports[`published declaration files a Bundler consumer of every subpath compiles against dist 1`] = `
 {
   ".": [
     "DeepPartial",

@@ -57,9 +57,20 @@ const compilerOptions = (resolution: Resolution): ts.CompilerOptions => {
   }
 }
 
-const compileConsumer = async (
-  resolution: Resolution
-): Promise<{ diagnostics: string[]; surface: Record<string, string[]> }> => {
+// skipLibCheck hides a name that stays in a declaration file's export list
+// after its declaration was dropped, so that case is looked for by hand.
+const isDangling = (checker: ts.TypeChecker, exported: ts.Symbol): boolean =>
+  exported.declarations?.some(declaration =>
+    ts.isExportSpecifier(declaration)
+  ) === true && !checker.getAliasedSymbol(exported).declarations?.length
+
+interface Compiled {
+  dangling: string[]
+  diagnostics: string[]
+  surface: Record<string, string[]>
+}
+
+const compileConsumer = async (resolution: Resolution): Promise<Compiled> => {
   const dir = await realpath(await createTempDir('logixlysia-dts-'))
   try {
     await writeFile(
@@ -102,6 +113,7 @@ const compileConsumer = async (
     })
 
     const surface: Record<string, string[]> = {}
+    const dangling: string[] = []
     for (const [subpath] of subpaths) {
       const resolved = ts.resolveModuleName(
         toSpecifier(subpath),
@@ -113,15 +125,18 @@ const compileConsumer = async (
       const symbol = sourceFile
         ? checker.getSymbolAtLocation(sourceFile)
         : undefined
-      surface[subpath] = symbol
-        ? checker
-            .getExportsOfModule(symbol)
-            .map(exported => exported.name)
-            .toSorted()
+      const exports = symbol ? checker.getExportsOfModule(symbol) : undefined
+      surface[subpath] = exports
+        ? exports.map(exported => exported.name).toSorted()
         : ['<unresolved>']
+      for (const exported of exports ?? []) {
+        if (isDangling(checker, exported)) {
+          dangling.push(`${subpath}: ${exported.name}`)
+        }
+      }
     }
 
-    return { diagnostics, surface }
+    return { dangling, diagnostics, surface }
   } finally {
     await removeTempDir(dir)
   }
@@ -145,18 +160,22 @@ describe('published declaration files', () => {
   test.skipIf(!distReady)(
     'a NodeNext consumer of every subpath compiles against dist',
     async () => {
-      const { diagnostics, surface } = await compileConsumer('NodeNext')
+      const { dangling, diagnostics, surface } =
+        await compileConsumer('NodeNext')
       expect(diagnostics).toEqual([])
+      expect(dangling).toEqual([])
       expect(surface).toMatchSnapshot()
     },
     COMPILE_TIMEOUT_MS
   )
 
   test.skipIf(!distReady)(
-    'a Bundler consumer of every subpath compiles against dist and sees the same exports',
+    'a Bundler consumer of every subpath compiles against dist',
     async () => {
-      const { diagnostics, surface } = await compileConsumer('Bundler')
+      const { dangling, diagnostics, surface } =
+        await compileConsumer('Bundler')
       expect(diagnostics).toEqual([])
+      expect(dangling).toEqual([])
       expect(surface).toMatchSnapshot()
     },
     COMPILE_TIMEOUT_MS
