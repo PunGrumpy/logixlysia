@@ -579,7 +579,7 @@ const OPTION_TYPES = {
 const validateOptionTypes = (config: Options['config']): void => {
   for (const [option, expected] of Object.entries(OPTION_TYPES)) {
     const value: unknown = config?.[option as keyof typeof OPTION_TYPES]
-    if (value !== undefined && typeof value !== expected) {
+    if (value !== undefined && value !== null && typeof value !== expected) {
       throw new TypeError(
         `logixlysia: invalid ${option} config — must be a ${expected}, got ${describeType(value)}`
       )
@@ -648,7 +648,7 @@ const showValue = (value: unknown): string =>
 const validateOptionValues = (config: Options['config']): void => {
   for (const [option, { check, expected }] of Object.entries(OPTION_VALUES)) {
     const value: unknown = config?.[option as keyof typeof OPTION_VALUES]
-    if (value === undefined) {
+    if (value === undefined || value === null) {
       continue
     }
     const result = check(value)

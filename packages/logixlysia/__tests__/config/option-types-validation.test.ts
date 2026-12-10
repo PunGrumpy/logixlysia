@@ -1,7 +1,9 @@
 import { describe, expect, test } from 'bun:test'
+import { Elysia } from 'elysia'
 import { logixlysia } from '../../src'
 import { resolveOptions } from '../../src/config/resolve-options'
 import type { Options } from '../../src/interfaces'
+import { spyConsole } from '../_helpers/console'
 
 const expectTypeError = (options: Options, message: string): void => {
   const create = () => logixlysia(options)
@@ -46,8 +48,7 @@ const MODE_MESSAGE =
 describe('option types checked when the plugin is created', () => {
   test.each([
     ['true', 'string'],
-    [1, 'number'],
-    [null, 'null']
+    [1, 'number']
   ])('rejects autoRedact %p', (value, type) => {
     expectTypeError(
       { config: { autoRedact: value as never } },
@@ -158,15 +159,44 @@ describe('option types checked when the plugin is created', () => {
     )
   })
 
-  test.each(['logQueryParams', 'useColors'] as const)(
-    'rejects null for %s',
-    option => {
-      expectTypeError(
-        withBoolean(option, null),
-        `logixlysia: invalid ${option} config — must be a boolean, got null`
+  test.each([
+    'autoRedact',
+    'contextDepth',
+    'disableFileLogging',
+    'disableInternalLogger',
+    'disableWebSocketLogging',
+    'ip',
+    'logDirMode',
+    'logErrorPayload',
+    'logFileMode',
+    'logFilePath',
+    'logQueryParams',
+    'onError',
+    'service',
+    'showContextTree',
+    'showStartupMessage',
+    'startupMessageFormat',
+    'useAsyncLocalStorage',
+    'useColors',
+    'useTransportsOnly'
+  ] as const)('treats %s: null as unset and still logs', async option => {
+    const { restore, spies } = spyConsole()
+    try {
+      const app = new Elysia()
+        .use(logixlysia({ config: { [option]: null as never } }))
+        .get('/null', () => 'ok')
+
+      const res = await app.handle(new Request('http://localhost/null'))
+
+      expect(res.status).toBe(200)
+      const lines = Object.values(spies).flatMap(spy =>
+        spy.mock.calls.map(call => String(call[0]))
       )
+      expect(lines.some(line => line.includes('/null'))).toBe(true)
+    } finally {
+      restore()
     }
-  )
+  })
 
   test('rejects a service that is not a string', () => {
     expectTypeError(
