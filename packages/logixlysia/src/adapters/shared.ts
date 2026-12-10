@@ -1026,6 +1026,38 @@ export interface HttpTransportInput {
   url: string
 }
 
+const headersFrom = (name: string, value: string): Headers =>
+  new Headers([[name, value]])
+
+// Headers never change after creation, so a header fetch refuses would fail
+// every batch as `request failed (TypeError)`. The platform's own check is
+// used so the rule is exactly what fetch applies; its message and the caught
+// error are dropped because either may quote the value.
+const assertSendableHeaders = (
+  adapter: string,
+  headers: Record<string, string>
+): void => {
+  // A JavaScript caller may leave headers out, which sends none.
+  for (const [name, value] of Object.entries(headers ?? {})) {
+    try {
+      headersFrom(name, value)
+    } catch {
+      try {
+        headersFrom(name, '')
+      } catch {
+        throw transportError(
+          adapter,
+          `header name '${name}' is not a valid HTTP header name`
+        )
+      }
+      throw transportError(
+        adapter,
+        `header '${name}' has a value that is not valid in an HTTP header (a line break, a NUL or a character above U+00FF)`
+      )
+    }
+  }
+}
+
 /**
  * `createHttpTransport` for a built-in adapter whose backend answers
  * `failureStatus`, a 2xx status, when it stored none of the batch. That
@@ -1042,6 +1074,7 @@ export const createAdapterTransport = (
     authorization === undefined || hasAuthorizationHeader(input.headers)
       ? input.headers
       : { ...input.headers, authorization }
+  assertSendableHeaders(input.name, headers)
 
   const positiveInteger = (name: string, value: number): number => {
     if (!Number.isInteger(value) || value < 1) {
