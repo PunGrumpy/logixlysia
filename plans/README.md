@@ -1,5 +1,84 @@
 # Implementation Plans
 
+## December 2026 nineteenth pass, first set (260–277): `null` options, adapter error text, validation error summaries, rescued lines, `redactKeys`, forks outside a request, the Datadog site, anonymous PostHog events, concurrent adapter requests, timing tests, the coverage gate, the docs checker, memory records, AI tool calls, Sentry Issues, `defineErrors` links and meta, the comparison pages, Elysia rc.9
+
+Written on 2026-12-11 from a read-only audit of this repository at commit `1f3f0d3`, with each plan stamped at the `main` it was branched from. The maintainer's request again ran in two sessions on the same machine. This session took plans 260–277 on branches `improve/p19-*`. The other session took plans 278–289 on branches `improve/p19b-*` and records them in its own section from its own docs pull request. Whichever of the two docs pull requests merges second merges `main` into its branch. Neither session pushed to a branch of the other. The sibling logging library the maintainer named as the reference is named only on the comparison and migration pages, by request.
+
+Plan 277 was not part of the audit. Elysia's `rc` tag moved to `2.0.0-rc.9` during the run, which reports static routes the way 1.x does, and the "Test on Elysia rc" job failed on every open pull request until 277 changed the test helper to ask a bare Elysia app what it reports.
+
+### Execution order & status
+
+| Plan | Title | Priority | Effort | Depends on | Status |
+| --- | --- | --- | --- | --- | --- |
+| [260](260-null-option-keeps-the-preset-value.md) | A `null` option counts as unset, so it never overrides a preset value | P1 | S | — | DONE — [PR #820](https://github.com/PunGrumpy/logixlysia/pull/820) — squash-merged as `5e862de` |
+| [261](261-adapter-errors-omit-the-backend-body.md) | An adapter's delivery error names the HTTP status, not the backend's response text | P1 | S | — | DONE — [PR #819](https://github.com/PunGrumpy/logixlysia/pull/819) — squash-merged as `30d8cd3` |
+| [262](262-only-elysia-validation-errors-are-summarised.md) | Only Elysia's validation errors are summarised; an app error named `ValidationError` keeps its message and stack | P2 | S | — | DONE — [PR #824](https://github.com/PunGrumpy/logixlysia/pull/824) — squash-merged as `dddce93`; executor stopped once, see below |
+| [263](263-rescued-lines-keep-the-context-they-were-logged-with.md) | A line tail sampling rescues shows the context and data it was logged with | P2 | S | — | DONE — [PR #821](https://github.com/PunGrumpy/logixlysia/pull/821) — squash-merged as `388c1b6` |
+| [264](264-redact-keys-are-normalised-once.md) | Each `redactKeys` list is normalised once, not on every key check | P2 | S | — | DONE — [PR #818](https://github.com/PunGrumpy/logixlysia/pull/818) — squash-merged as `ed33572`; one CodeRabbit finding fixed |
+| [265](265-fork-outside-a-request-reports-its-failure-quietly.md) | A fork outside a request reports its failure by the error's type only, rate-limited | P2 | S | 253 (merged) | DONE — [PR #822](https://github.com/PunGrumpy/logixlysia/pull/822) — squash-merged as `ea9b493` |
+| [266](266-datadog-site-is-checked-at-creation.md) | The Datadog transport rejects a `site` that is not a bare hostname when it is created | P2 | S | — | DONE — [PR #825](https://github.com/PunGrumpy/logixlysia/pull/825) — squash-merged as `32d3246` |
+| [267](267-posthog-records-without-a-user-are-anonymous.md) | PostHog events without a user are sent as anonymous events | P2 | S | — | DONE — [PR #827](https://github.com/PunGrumpy/logixlysia/pull/827) — squash-merged as `718e1c9` |
+| [268](268-adapters-can-send-several-batches-at-once.md) | Adapters can send several batches at once, with `maxConcurrentRequests` | P2 | M | — | DONE — [PR #831](https://github.com/PunGrumpy/logixlysia/pull/831) — squash-merged as `4641840`; one review finding fixed |
+| [269](269-timing-tests-wait-for-what-they-check.md) | Timing tests wait for the lines they check, and time bounds leave room for a loaded machine | P2 | M | — | DONE — [PR #836](https://github.com/PunGrumpy/logixlysia/pull/836) — squash-merged as `9a9bc8e` |
+| [270](270-coverage-gate-and-lockfile-check-catch-what-they-should.md) | The coverage gate sits just under the weakest file, and lint catches a hand-edited lockfile version | P3 | S | — | DONE — [PR #841](https://github.com/PunGrumpy/logixlysia/pull/841) — squash-merged as `8beebe8`; premise corrected, see below |
+| [271](271-docs-checker-has-tests-and-checks-nav.md) | The repo's tooling scripts have tests, and the docs checker catches navigation drift | P3 | M | — | DONE — [PR #847](https://github.com/PunGrumpy/logixlysia/pull/847) — squash-merged as `9367b41` |
+| [272](272-memory-records-carry-the-route-and-the-readme-lists-recent-api.md) | Memory records carry the matched route, and the README lists the 6.17.0 API | P3 | S | 254 (merged) | DONE — [PR #829](https://github.com/PunGrumpy/logixlysia/pull/829) — squash-merged as `8589241` |
+| [273](273-ai-lines-carry-tool-calls-and-steps.md) | AI lines carry the tools the model asked to call, as `ai.toolCalls` | P3 | S | — | DONE — [PR #838](https://github.com/PunGrumpy/logixlysia/pull/838) — squash-merged as `4173c39` |
+| [274](274-sentry-can-open-issues-for-server-errors.md) | The Sentry transport can open Issues for server errors, with `issues: true` | P3 | M | — | DONE — [PR #844](https://github.com/PunGrumpy/logixlysia/pull/844) — squash-merged as `8c320ff` |
+| [275](275-define-errors-takes-a-catalog-link-and-entry-meta.md) | `defineErrors` takes a catalog-wide `link` and per-entry `meta` | P3 | S | 249 (merged) | DONE — [PR #840](https://github.com/PunGrumpy/logixlysia/pull/840) — squash-merged as `cc0eca5` |
+| [276](276-comparison-pages-match-both-libraries.md) | The comparison and migration pages match both libraries today, and the docs show how to log the Better Auth user | P3 | S | 273, 274, 275 | DONE — [PR #848](https://github.com/PunGrumpy/logixlysia/pull/848) — squash-merged as `66bd745` |
+| [277](277-request-route-on-elysia-2-rc-9.md) | Route tests expect a static route wherever Elysia reports one | P1 | S | — | DONE — [PR #828](https://github.com/PunGrumpy/logixlysia/pull/828) — squash-merged as `bde339f` |
+
+Status values: TODO | IN PROGRESS | DONE | BLOCKED (with one-line reason) | REJECTED (with one-line rationale)
+
+The plan files are kept as they were handed out, except where an executor corrected its own plan after it found the premise wrong.
+
+**Review record.** One executor per plan, each on its own branch and worktree. Each executor that changed `src/` or a script proved its new tests fail on `main`'s source and pass on the branch before it reported. The advisor read every diff before pushing it. Only 268 had an independent reviewer. CodeRabbit reviewed #818 before it reached its review limit and reviewed nothing after that.
+
+- **262.** The executor stopped: on Elysia 2, the error `Validator.create().From()` throws has no `type` field, so the plan's name check missed it. The advisor chose to accept both shapes, `type` a string or absent, and drop the name check.
+- **264.** CodeRabbit found that the cache, keyed by the array, missed names added to that same array after the first check. A follow-up commit reuses a cached entry only while the array holds the same names, with a test that fails on the first cache.
+- **268.** The independent review found that with more than one request in flight, `flush()` kept starting sends until the buffer was empty. That sent lines logged after the call and could reject on their failure. A one-line fix stops at the flush's target, with a test that fails without it. The first fix commit failed `no-unmodified-loop-condition` in CI, and a follow-up moved the condition into a named helper. The docs now say a `Retry-After` holds back only the batch it answered.
+- **270.** The finding assumed Bun compares the coverage threshold with the total. Bun compares it with each file, so the gate's real floor is the weakest file, not the total of about 99%. The new threshold, `{ lines = 0.82, functions = 0.80 }`, sits just under the weakest file on every Bun and Elysia combination CI runs.
+- **271.** The new nav check found real drift on its first run: `usage` was second in `meta.ts` and seventh in `docs.json` since #612. The fix is in the same pull request.
+- **273.** No `steps` field was added. Each step of a tool loop is one model call, and `ai.calls` already counts them.
+- **274.** Sentry allows one event per envelope and no logs beside it, so events go through a second queue with one entry per request. With `issues` off the transport is the object it was before.
+- **277.** A test-only fix. The source already reported the static route on rc.9.
+
+**After the merges.** The docs bot opened [#826](https://github.com/PunGrumpy/logixlysia/pull/826) from 263 (the enrichers page said rescued lines pick up response-phase fields). The advisor checked it against #821 and merged it as `3119e53`. The release pull request ([#823](https://github.com/PunGrumpy/logixlysia/pull/823)) is left for the maintainer, because merging it publishes to npm.
+
+**Merge notes.** Every pull request merged by squash with the admin bypass the maintainer authorised for this run. Before each merge, lint, typecheck, the suite, the Elysia `next` suite and CodeQL were green on its final head, and the Node 22 job too once the other session added it. No human reviewed any of them before they merged.
+
+- `code/snyk` failed on every head with "Code test limit reached", a quota error, not a finding.
+- `security/snyk` also failed on #841 and #847. Both change a `package.json` script and no dependency. Snyk scans the dependency tree whenever a manifest changes, and `bun audit` lists 147 known advisories already in that tree.
+- Before #828 merged, "Test on Elysia rc" failed on every pull request with the same eight `request.route` tests, the set `main` failed. The advisor diffed each failure list against `main`'s before merging.
+- Branches that needed `main` merged it in as a merge commit. No branch was force-pushed.
+
+### Deferred findings (vetted, not planned this round)
+
+- **The plugin entry file holds most of the hook wiring.** Splitting it is a refactor with no behaviour change, and it would collide with every open pull request. M–L.
+- **Audit records.** The reference library has `log.audit`, and Logixlysia has no equivalent. The migration page now names the `mergeContext` plus `tail.keep` workaround. Build it only if users ask. M.
+- **A Better Auth subpath export.** The recipe in `features/request-context.mdx` needs only the public API, so a subpath would add an export for six lines of code.
+- **Sentry Issues, left by plan 274.** Only `Retry-After` is honoured, and the per-category `X-Sentry-Rate-Limits` header is not parsed. The stack parser reads V8 and Bun frames only. No event has been sent to a real Sentry project.
+- **AI tool timing and tool errors, left by plan 273.** Both happen in the SDK's tool loop outside the model middleware. The SDK's tool execution callbacks are the likely hook.
+- **`defineErrors` `meta`, left by plan 275.** It is read-only in the types and not frozen at runtime. `is()` narrows to `HttpError`, not to the catalog error type.
+- **Coverage, left by plan 270.** `src/output/file.ts` and `src/helpers/otel-api.ts` are small, so they move the per-file floor in steps of about 15 points. Raising the gate needs tests for those two files first.
+- **Known advisories in the dependency tree** (`bun audit`: 3 critical, 64 high), mostly through the docs site, the video package and dev tooling. Upgrading them is its own pass.
+
+The other session planned three findings this audit also raised: per-line query redaction (282), batching file sink writes (283) and Loki partial writes (285). They are in its section.
+
+### Direction (options for the maintainer, not built)
+
+Plans 268, 273, 274, 275 and 276 built this pass's direction options. Audit records and the Better Auth subpath are above.
+
+### Findings considered and rejected
+
+- **A `steps` field on AI lines**: `ai.calls` already counts the steps of a tool loop.
+- **Joining a catalog `link` string with each code**: guessing about slashes, `#` and case would get some sites wrong. A string is used as is, and a function builds a URL per entry.
+
+### Not audited this run
+
+Real vendor backends (Sentry and the reference library were checked against documentation, source and the published tarball only); Bun versions other than 1.3.14 and 1.4.5; `packages/bench`, `packages/video` and `apps/elysia`. Every timing in this section comes from a shared two-core machine under load averages of 9 to 38, so compare ratios, not absolute times.
+
 ## December 2026 eighteenth pass, first set (222–232): startup checks for every option, signatures and query values in free text, the log text fast path, the access line's context, Sentry span ids, Loki labels and header values, WebSocket 101, an out-of-range `HttpError` status, the banner on a quiet console, rotation off the write chain, `toJSON` results in `withRedaction`
 
 Written on 2026-12-09 and 2026-12-10 from a read-only audit of this repository at commit `8ef9232`. The maintainer's request again ran in two sessions, this time on the same machine. This session took the plugin core, the adapters, output and redaction, as plans 222–239 on branches `improve/p18a-*`. The other session took tests, CI, the published artifact, the docs and direction, as plans 240–259 on branches `improve/p18b-*`, and records them in its own section from its own docs pull request. Whichever of the two docs pull requests merges second rebases. Neither session pushed to a branch of the other. Plans 233–239 were reserved and not written. The sibling logging library the maintainer named as the reference is named only on the comparison and migration pages, by request.

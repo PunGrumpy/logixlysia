@@ -2222,6 +2222,349 @@ const transportWith = (
     url: 'https://ingest.example/v1'
   })
 
+const quiet = (): void => {}
+
+/** Logs `count` entries; a log that fills a batch may start a send that rejects. */
+const logMany = (
+  transport: ReturnType<typeof transportWith>,
+  count: number
+): void => {
+  for (let index = 0; index < count; index += 1) {
+    transport.log('INFO', `entry ${index}`)?.catch(quiet)
+  }
+}
+
+describe('a Retry-After answer', () => {
+  const ONE_HOUR = { headers: { 'retry-after': '3600' }, status: 429 }
+
+  test('a Retry-After above 30 seconds ends the batch without retrying', async () => {
+    const stub = stubFetch([ONE_HOUR])
+    const startedAt = performance.now()
+    try {
+      const transport = transportWith({ retries: 2 })
+      logMany(transport, 1)
+
+      const error = await transport.flush().catch((reason: unknown) => reason)
+
+      expect(stub.calls).toHaveLength(1)
+      expect((error as Error).message).toContain('HTTP 429')
+      expect(performance.now() - startedAt).toBeLessThan(1000)
+      await transport.close().catch(quiet)
+    } finally {
+      stub.restore()
+    }
+  })
+
+  test('no send starts on its own while the hold lasts', async () => {
+    const stub = stubFetch([ONE_HOUR, { status: 200 }])
+    try {
+      const transport = transportWith({ flushIntervalMs: 10, maxBatchSize: 2 })
+      logMany(transport, 2)
+      await waitFor(() => stub.calls.length === 1)
+
+      logMany(transport, 2)
+      await sleep(100)
+
+      expect(stub.calls).toHaveLength(1)
+      await transport.close().catch(quiet)
+    } finally {
+      stub.restore()
+    }
+  })
+
+  test('flush() still sends during a hold, and a delivery lifts it', async () => {
+    const stub = stubFetch([ONE_HOUR, { status: 200 }])
+    try {
+      const transport = transportWith({ flushIntervalMs: 10, maxBatchSize: 2 })
+      logMany(transport, 2)
+      await waitFor(() => stub.calls.length === 1)
+      logMany(transport, 2)
+
+      await transport.flush()
+      expect(stub.calls).toHaveLength(2)
+
+      logMany(transport, 2)
+      await waitFor(() => stub.calls.length === 3)
+      expect(stub.calls).toHaveLength(3)
+      await transport.close().catch(quiet)
+    } finally {
+      stub.restore()
+    }
+  })
+
+  test('the hold ends when Retry-After says', async () => {
+    const stub = stubFetch([
+      { headers: { 'retry-after': '1' }, status: 429 },
+      { status: 200 }
+    ])
+    try {
+      const transport = transportWith({ flushIntervalMs: 10, maxBatchSize: 2 })
+      logMany(transport, 2)
+      await waitFor(() => stub.calls.length === 1)
+      logMany(transport, 2)
+
+      await sleep(300)
+      expect(stub.calls).toHaveLength(1)
+
+      await sleep(900)
+      await waitFor(() => stub.calls.length === 2)
+      expect(stub.calls).toHaveLength(2)
+      await transport.close().catch(quiet)
+    } finally {
+      stub.restore()
+    }
+  })
+
+  test('entries beyond the waiting bound are dropped during a hold', async () => {
+    const stub = stubFetch([ONE_HOUR])
+    const onDropped = mock((_info: { count: number; reason: string }) => {})
+    try {
+      const transport = transportWith({
+        flushIntervalMs: 10,
+        maxBatchSize: 1,
+        maxPendingBatches: 2,
+        onDropped
+      })
+      logMany(transport, 1)
+      await waitFor(() => onDropped.mock.calls.length === 1)
+      expect(stub.calls).toHaveLength(1)
+      expect(onDropped.mock.calls).toEqual([
+        [{ count: 1, reason: 'send-failed' }]
+      ])
+
+      logMany(transport, 4)
+
+      expect(onDropped.mock.calls.slice(1)).toEqual([
+        [{ count: 1, reason: 'queue-full' }],
+        [{ count: 1, reason: 'queue-full' }]
+      ])
+      expect(stub.calls).toHaveLength(1)
+      await transport.close().catch(quiet)
+    } finally {
+      stub.restore()
+    }
+  })
+
+  test('a timer flush waiting on a send starts no send once that send sets a hold', async () => {
+    const first: PromiseWithResolvers<void> = Promise.withResolvers()
+    const sends: number[] = []
+    const queue = createBatchQueue({
+      flushIntervalMs: 10,
+      maxBatchSize: 2,
+      name: 'Test',
+      onError: quiet,
+      send: entries => {
+        sends.push(entries.length)
+        return sends.length === 1 ? first.promise : Promise.resolve()
+      }
+    })
+    queue.push(entry({ message: 'a' }))?.catch(quiet)
+    queue.push(entry({ message: 'b' }))?.catch(quiet)
+    // Waits in the buffer; the timer fires while the first batch is on the wire.
+    queue.push(entry({ message: 'c' }))
+    await sleep(50)
+
+    first.reject(
+      Object.defineProperty(new Error('HTTP 429'), 'retryAfterMs', {
+        value: 3_600_000
+      })
+    )
+    await sleep(50)
+
+    expect(sends).toEqual([2])
+    await queue.close().catch(quiet)
+    expect(sends).toEqual([2, 1])
+  })
+
+  test('with concurrent requests, a hold one batch sets stops new sends beside the others', async () => {
+    const answers: PromiseWithResolvers<void>[] = []
+    const sends: string[] = []
+    const queue = createBatchQueue({
+      flushIntervalMs: 10,
+      maxBatchSize: 1,
+      maxConcurrentRequests: 3,
+      name: 'Test',
+      onError: quiet,
+      send: entries => {
+        sends.push(entries.map(each => each.message).join(','))
+        const answer: PromiseWithResolvers<void> = Promise.withResolvers()
+        answers.push(answer)
+        return answer.promise
+      }
+    })
+    queue.push(entry({ message: 'a' }))?.catch(quiet)
+    queue.push(entry({ message: 'b' }))?.catch(quiet)
+    await waitFor(() => sends.length === 2)
+    expect(sends).toEqual(['a', 'b'])
+
+    answers[0]?.reject(
+      Object.defineProperty(new Error('HTTP 429'), 'retryAfterMs', {
+        value: 3_600_000
+      })
+    )
+    await sleep(10)
+    // A slot is free and 'b' is still in flight, but the hold keeps 'c' and 'd' waiting.
+    queue.push(entry({ message: 'c' }))?.catch(quiet)
+    queue.push(entry({ message: 'd' }))?.catch(quiet)
+    await sleep(50)
+    expect(sends).toEqual(['a', 'b'])
+
+    const closed = queue.close().catch(quiet)
+    await waitFor(() => sends.length === 3)
+    expect(sends).toEqual(['a', 'b', 'c,d'])
+    for (const answer of answers) {
+      answer.resolve()
+    }
+    await closed
+  })
+
+  test('a delivery that lifts the hold lets the timer send again', async () => {
+    const answers: PromiseWithResolvers<void>[] = []
+    const sends: string[] = []
+    const queue = createBatchQueue({
+      flushIntervalMs: 20,
+      maxBatchSize: 10,
+      maxConcurrentRequests: 2,
+      maxEntriesPerRequest: 1,
+      name: 'Test',
+      onError: quiet,
+      send: entries => {
+        sends.push(entries.map(each => each.message).join(','))
+        const answer: PromiseWithResolvers<void> = Promise.withResolvers()
+        answers.push(answer)
+        return answer.promise
+      }
+    })
+    queue.push(entry({ message: 'a' }))
+    queue.push(entry({ message: 'b' }))
+    await waitFor(() => sends.length === 2)
+    expect(sends).toEqual(['a', 'b'])
+
+    answers[0]?.reject(
+      Object.defineProperty(new Error('HTTP 429'), 'retryAfterMs', {
+        value: 3_600_000
+      })
+    )
+    await sleep(10)
+    answers[1]?.resolve()
+    await sleep(10)
+    queue.push(entry({ message: 'c' }))
+
+    await waitFor(() => sends.length === 3)
+    expect(sends).toEqual(['a', 'b', 'c'])
+    for (const answer of answers) {
+      answer.resolve()
+    }
+    await queue.close()
+  })
+
+  test('a shorter Retry-After does not cut a longer hold short', async () => {
+    const answers: PromiseWithResolvers<void>[] = []
+    const sends: string[] = []
+    const queue = createBatchQueue({
+      flushIntervalMs: 10_000,
+      maxBatchSize: 1,
+      maxConcurrentRequests: 2,
+      name: 'Test',
+      onError: quiet,
+      send: entries => {
+        sends.push(entries.map(each => each.message).join(','))
+        const answer: PromiseWithResolvers<void> = Promise.withResolvers()
+        answers.push(answer)
+        return answer.promise
+      }
+    })
+    queue.push(entry({ message: 'a' }))?.catch(quiet)
+    queue.push(entry({ message: 'b' }))?.catch(quiet)
+    await waitFor(() => sends.length === 2)
+
+    answers[0]?.reject(
+      Object.defineProperty(new Error('HTTP 429'), 'retryAfterMs', {
+        value: 3_600_000
+      })
+    )
+    await sleep(10)
+    answers[1]?.reject(
+      Object.defineProperty(new Error('HTTP 429'), 'retryAfterMs', {
+        value: 20
+      })
+    )
+    await sleep(60)
+    queue.push(entry({ message: 'c' }))?.catch(quiet)
+    await sleep(50)
+
+    expect(sends).toEqual(['a', 'b'])
+    const closed = queue.close().catch(quiet)
+    await waitFor(() => sends.length === 3)
+    for (const answer of answers) {
+      answer.resolve()
+    }
+    await closed
+  })
+
+  test('a send that ends with a full batch waiting starts no send during the hold', async () => {
+    const first: PromiseWithResolvers<void> = Promise.withResolvers()
+    const sends: number[] = []
+    const queue = createBatchQueue({
+      flushIntervalMs: 10_000,
+      maxBatchSize: 2,
+      name: 'Test',
+      onError: quiet,
+      send: entries => {
+        sends.push(entries.length)
+        return sends.length === 1 ? first.promise : Promise.resolve()
+      }
+    })
+    queue.push(entry({ message: 'a' }))
+    queue.push(entry({ message: 'b' }))?.catch(quiet)
+    // A full batch waits while the first is on the wire.
+    queue.push(entry({ message: 'c' }))
+    queue.push(entry({ message: 'd' }))
+
+    first.reject(
+      Object.defineProperty(new Error('HTTP 429'), 'retryAfterMs', {
+        value: 3_600_000
+      })
+    )
+    await sleep(50)
+
+    expect(sends).toEqual([2])
+    await queue.close()
+    expect(sends).toEqual([2, 2])
+  })
+
+  test('a send a log started stops at a hold its first batch set', async () => {
+    const sends: string[] = []
+    const queue = createBatchQueue({
+      flushIntervalMs: 10_000,
+      maxBatchSize: 3,
+      maxEntriesPerRequest: 1,
+      name: 'Test',
+      onError: quiet,
+      send: entries => {
+        sends.push(entries.map(each => each.message).join(','))
+        return sends.length === 1
+          ? Promise.reject(
+              Object.defineProperty(new Error('HTTP 429'), 'retryAfterMs', {
+                value: 3_600_000
+              })
+            )
+          : Promise.resolve()
+      }
+    })
+    queue.push(entry({ message: 'a' }))
+    queue.push(entry({ message: 'b' }))
+    const failed = await queue
+      .push(entry({ message: 'c' }))
+      ?.catch((error: unknown) => error)
+
+    expect((failed as Error).message).toBe('HTTP 429')
+    expect(sends).toEqual(['a'])
+    await queue.close()
+    expect(sends).toEqual(['a', 'b', 'c'])
+  })
+})
+
 describe('onDropped', () => {
   interface Dropped {
     count: number

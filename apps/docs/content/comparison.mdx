@@ -11,29 +11,38 @@ description: How Logixlysia compares to evlog and other Elysia loggers
 | Pino-backed | Own request logger; pino on `store.pino` | No: its own logger, with optional drains for delivery | Yes |
 | Request context accumulation | `mergeContext`, `useLogger()` | `log.set()`, `useLogger()` | Manual |
 | Single access log per request | Auto, next to any line a handler logs itself | Auto (one wide event per request); `log.emit()` in scripts and workers | Auto |
+| Matched route on the request log | `request.route`, the pattern Elysia matched (such as `/users/:id`) | The URL path only, in its Elysia plugin | The URL only |
+| Dropping one request's log | `log.discard()`; an error line and a `4xx` or `5xx` access line are still written | `log.discard()`; an error, or an audit record, still emits the event | `autoLogging.ignore(ctx)`, a predicate the plugin calls for each request |
+| Background work linked to its request | `log.fork(label, fn)`, and `runJob` for work outside a request | `log.fork(label, fn)` | Manual |
+| Audit records | Not built in | `log.audit()` | Not built in |
 | File rotation | Yes; the file is text or JSON lines | Via the `evlog/fs` drain (NDJSON, one file per day, size and count limits) | No (one file through `pino.destination`) |
 | Redaction of secrets and PII | `autoRedact`, on in the `prod` preset and off otherwise: by key name and by value (emails, IPs, cards, JWTs, URL passwords, bearer and basic credentials, API keys with a [well-known prefix](/docs/configuration#autoredact), PEM private key blocks), plus `redactKeys` and `redactPatterns` for your own | Built in: by key name and by value (cards, emails, IPv4 addresses, phone numbers, JWTs, bearer tokens, IBANs); API keys, private keys and URL passwords are opt-in built-ins. On by default in production once `initLogger()` has run; registering the Elysia plugin alone does not turn it on | pino `redact` paths, by key |
 | WebSocket lifecycle logs | `wrapWs` | Manual | Manual |
 | OTel trace correlation | `logixlysia/otel` | A `traceparent` enricher and trace fields in its adapters; no OpenTelemetry API integration | Manual |
-| AI usage on access log | `logixlysia/ai`: a wrapped model; a call that outlives the response reports on a later line | `evlog/ai`: a wrapped model | Manual |
+| AI usage on access log | `logixlysia/ai`: a wrapped model; the tools the model asked for as `toolCalls`, and a cost from your `prices` table as `costUsd`; a call that outlives the response reports on a later line | `evlog/ai`: a wrapped model; `toolCalls`, with the tool inputs as an option, and a cost from your `cost` table as `estimatedCost` | Manual |
 | Presets (`dev` / `prod`) | Yes | N/A | N/A |
 | Built-in destinations | 9 adapters: Axiom, Better Stack, ClickHouse, Datadog, HyperDX, Loki, OTLP, PostHog (events or Logs), Sentry (`logixlysia/<name>`) | 13 drain adapters: Axiom, OTLP, Datadog, PostHog (Logs or events), Sentry, Better Stack, HyperDX, Sazabi, Grafana Loki, ClickHouse, File system (NDJSON), Memory, Browser to server (subpaths such as `evlog/axiom` and `evlog/fs`) | Manual |
+| Concurrent delivery | Each adapter sends one batch at a time by default; `maxConcurrentRequests` allows up to 16 in flight | Its drain pipeline sends one batch at a time | N/A |
+| Sentry Issues for server errors | `createSentryTransport({ issues: true })` | `issues: true` on the Sentry drain | Manual |
+| Serverless delivery | Pass the platform's function as `config.waitUntil` | Pass `waitUntil`; on Vercel it finds the request's `waitUntil` by itself | Manual |
 | Head + tail sampling | Yes | Yes | No |
 | Enrichers | Built-in (`logixlysia/enrichers`) + custom | Yes | Manual |
-| Structured errors (`why` / `fix`) | `HttpError`, `defineErrors` catalogs | `createError` | No |
+| Structured errors (`why` / `fix`) | `HttpError`; `defineErrors` catalogs with a catalog-wide `link` and per-entry `meta`, listed by `listErrors` | `createError`; `defineErrorCatalog` catalogs with a catalog-wide `link`, per-entry `meta`, `tags` and client `data`, and a registry across catalogs | No |
 | Neural PII redaction | `logixlysia/desertant` | Not built in | Not built in |
+| Better Auth user on the log | A [recipe](/docs/features/request-context#identifying-the-user) with `mergeContext` | `evlog/better-auth` (`identifyUser`, `createAuthMiddleware`) | Manual |
 
 ## When to choose Logixlysia
 
 - You want automatic access logs with Elysia-native `store.logger` ergonomics, and a pino instance on `store.pino` for your own logs.
 - You need **file logging and rotation** without wiring a separate drain.
 - You prefer **incremental context** (`mergeContext`) and handler lines written as they happen, next to the automatic access log.
+- You group logs by endpoint and want the route pattern Elysia matched on every request line.
 
 ## When to consider evlog
 
 - You need a logger that spans more than Elysia: evlog also covers Nuxt, Next.js, SvelteKit, Nitro, TanStack Start, React Router, NestJS, Express, Hono, Fastify, oRPC, Effect and Cloudflare Workers.
 - You want the `evlog` CLI, which scores what each entry point of your app can tell you. The executable runs the separate `@evlog/cli` package, or fetches it when it is not installed.
-- You want evlog's client/browser logging and audit logs.
+- You want evlog's client/browser logging, its audit logs, or its Better Auth integration as a package.
 - You want the options of evlog's AI SDK middleware (`evlog/ai`), such as recording tool inputs.
 
 ## Benchmarks
