@@ -1,8 +1,8 @@
 import { expect, test } from 'bun:test'
 import type { FileHandle } from 'node:fs/promises'
-import { open, readFile } from 'node:fs/promises'
+import { open, readdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
-import type { FileSink } from '../../src/output/file-sink'
+import type { FileSink, FileSinkOptions } from '../../src/output/file-sink'
 import { getFileSink } from '../../src/output/file-sink'
 import { createTempDir, removeTempDir } from '../_helpers/tmp'
 
@@ -16,12 +16,14 @@ type SinkWrite = (
 interface HeldWrites {
   /** How many times the sink called `FileHandle.write`. */
   calls: () => number
+  /** The most bytes the sink handed to one `FileHandle.write` call. */
+  largest: () => number
   /** Lets the held first write reach the file. */
   release: () => void
 }
 
 // Holds the sink's first write until `release()`, the way a slow disk would,
-// and counts every write call.
+// and records every write call.
 const withHeldFirstWrite = async (
   run: (sink: FileSink, filePath: string, held: HeldWrites) => Promise<void>
 ): Promise<void> => {
@@ -35,15 +37,21 @@ const withHeldFirstWrite = async (
     const { write: realWrite } = prototype
     const gate: PromiseWithResolvers<void> = Promise.withResolvers()
     let calls = 0
-    prototype.write = async function write(data, ...args) {
+    let largest = 0
+    prototype.write = async function write(data, offset, length) {
       calls += 1
+      largest = Math.max(largest, length ?? data.length)
       if (calls === 1) {
         await gate.promise
       }
-      return realWrite.call(this, data, ...args)
+      return realWrite.call(this, data, offset, length)
     }
     try {
-      await run(sink, filePath, { calls: () => calls, release: gate.resolve })
+      await run(sink, filePath, {
+        calls: () => calls,
+        largest: () => largest,
+        release: gate.resolve
+      })
     } finally {
       prototype.write = realWrite
       gate.resolve()
@@ -61,28 +69,65 @@ const nextMacrotask = (): Promise<void> => {
   return promise
 }
 
+interface Backlog {
+  line: (index: number) => string
+  options: FileSinkOptions
+  written: Promise<void>[]
+}
+
+const backlogOf = (
+  line: (index: number) => string,
+  options: FileSinkOptions = {}
+): Backlog => ({ line, options, written: [] })
+
 // Writes lines `from` to `to`, one per macrotask, as one request each would.
 const writeOnePerMacrotask = async (
   sink: FileSink,
+  backlog: Backlog,
   from: number,
-  to: number,
-  written: Promise<void>[]
+  to: number
 ): Promise<void> => {
   if (from > to) {
     return
   }
-  written.push(sink.write(`line ${from}\n`, {}))
+  backlog.written.push(sink.write(backlog.line(from), backlog.options))
   await nextMacrotask()
-  await writeOnePerMacrotask(sink, from + 1, to, written)
+  await writeOnePerMacrotask(sink, backlog, from + 1, to)
 }
+
+// Writes the first line, waits for the sink to hold its write, then writes
+// the rest one per macrotask behind it and lets the held write go.
+const writeBehindHeldWrite = async (
+  sink: FileSink,
+  held: HeldWrites,
+  backlog: Backlog,
+  count: number
+): Promise<void> => {
+  await writeOnePerMacrotask(sink, backlog, 0, 0)
+  await writeOnePerMacrotask(sink, backlog, 1, count - 1)
+  held.release()
+  await Promise.all(backlog.written)
+}
+
+const readLogFiles = async (filePath: string): Promise<string[]> => {
+  const dir = path.dirname(filePath)
+  const names = await readdir(dir)
+  return await Promise.all(
+    names.map(name => readFile(path.join(dir, name), 'utf-8'))
+  )
+}
+
+const linesOf = (files: string[]): string[] =>
+  files.flatMap(text => text.split('\n').filter(line => line !== ''))
 
 test('lines that arrive while a write is in flight go out in one write', async () => {
   await withHeldFirstWrite(async (sink, filePath, held) => {
-    const written = [sink.write('line 0\n', {})]
-    await nextMacrotask()
-    await writeOnePerMacrotask(sink, 1, 50, written)
-    held.release()
-    await Promise.all(written)
+    await writeBehindHeldWrite(
+      sink,
+      held,
+      backlogOf(index => `line ${index}\n`),
+      51
+    )
 
     expect(held.calls()).toBe(2)
     const expected = Array.from({ length: 51 }, (_, index) => `line ${index}\n`)
@@ -106,5 +151,40 @@ test('a line resolves only once its bytes are in the file', async () => {
     await first
     await second
     expect(await readFile(filePath, 'utf-8')).toBe('first\nsecond\n')
+  })
+})
+
+// 100 bytes each, against a maxSize of '1k' (1024 bytes).
+const smallLine = (index: number): string =>
+  `${String(index).padStart(4, '0')}${'x'.repeat(95)}\n`
+
+const largeLine = (index: number): string =>
+  `${index}${'x'.repeat(400 * 1024)}\n`
+
+test('a backlog that passes maxSize still rotates once the file passes it', async () => {
+  await withHeldFirstWrite(async (sink, filePath, held) => {
+    const options = { logRotation: { compress: false, maxSize: '1k' } }
+    await writeBehindHeldWrite(sink, held, backlogOf(smallLine, options), 500)
+    await sink.flush()
+
+    const files = await readLogFiles(filePath)
+    expect(files.length).toBeGreaterThan(40)
+    for (const text of files) {
+      expect(text.length).toBeLessThanOrEqual(1024 + 100)
+    }
+    const expected = Array.from({ length: 500 }, (_, index) =>
+      smallLine(index).trimEnd()
+    )
+    expect(linesOf(files).toSorted()).toEqual(expected)
+  })
+})
+
+test('a large backlog is written in parts of at most 1 MiB', async () => {
+  await withHeldFirstWrite(async (sink, filePath, held) => {
+    await writeBehindHeldWrite(sink, held, backlogOf(largeLine), 4)
+
+    expect(held.largest()).toBeLessThanOrEqual(1024 * 1024)
+    const expected = Array.from({ length: 4 }, (_, index) => largeLine(index))
+    expect(await readFile(filePath, 'utf-8')).toBe(expected.join(''))
   })
 })

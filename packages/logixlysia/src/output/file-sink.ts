@@ -44,6 +44,8 @@ interface PendingBatch {
 
 type RotationTrigger = 'interval' | 'size'
 
+const MAX_WRITE_BYTES = 1024 * 1024
+
 const sinks = new Map<string, FileSink>()
 
 class FileSinkImpl implements FileSink {
@@ -96,7 +98,47 @@ class FileSinkImpl implements FileSink {
     // Lines that arrived while the previous batch was being written joined
     // this one; close it now so later lines start the next batch.
     this.pendingBatch = null
-    await this.flushBatch(batch)
+    await this.flushInParts(batch)
+  }
+
+  // A batch holds everything logged while the previous write was in flight,
+  // which on a slow disk can be a long backlog. Writing it in parts keeps the
+  // size check after each write rotating where one write per line would.
+  private async flushInParts(batch: PendingBatch): Promise<void> {
+    const count = this.linesInNextWrite(batch.lines)
+    if (count >= batch.lines.length) {
+      await this.flushBatch(batch)
+      return
+    }
+    await this.flushBatch({
+      lines: batch.lines.slice(0, count),
+      resolvers: batch.resolvers.slice(0, count)
+    })
+    await this.flushInParts({
+      lines: batch.lines.slice(count),
+      resolvers: batch.resolvers.slice(count)
+    })
+  }
+
+  // Ends a write at the line that carries the file past maxSize, and before
+  // the line that would take it past MAX_WRITE_BYTES. Always at least one.
+  private linesInNextWrite(lines: string[]): number {
+    const { maxSize } = this.latestOptions.logRotation ?? {}
+    const room =
+      maxSize === undefined
+        ? Number.POSITIVE_INFINITY
+        : parseSize(maxSize) - this.bytesWritten
+    let bytes = 0
+    for (const [index, line] of lines.entries()) {
+      bytes += Buffer.byteLength(line)
+      if (bytes > MAX_WRITE_BYTES && index > 0) {
+        return index
+      }
+      if (bytes > room) {
+        return index + 1
+      }
+    }
+    return lines.length
   }
 
   private async flushBatch(batch: PendingBatch): Promise<void> {
