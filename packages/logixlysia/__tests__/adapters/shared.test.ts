@@ -22,6 +22,7 @@ import type {
 import { createDatadogTransport } from '../../src/datadog'
 import type { LogDetails } from '../../src/interfaces'
 import { createLokiTransport } from '../../src/loki'
+import { CHILD_PROCESS_TIMEOUT_MS } from '../_helpers/child-process'
 import { spyConsole } from '../_helpers/console'
 import { sleep } from '../_helpers/sleep'
 import { waitFor } from '../_helpers/wait-for'
@@ -29,6 +30,8 @@ import { stubFetch } from './helpers'
 
 const packageRoot = path.join(import.meta.dir, '..', '..')
 const MAX_EXIT_MS = 5000
+/** How long the adapters wait for a backend before a process exits. */
+const EXIT_SEND_MS = 5000
 /** Ends the endless error body so an unbounded read fails the test instead of exhausting memory. */
 const MAX_TEST_PULLS = 256
 
@@ -1134,6 +1137,654 @@ describe('postWithRetry', () => {
   }, 10_000)
 })
 
+/** A script that logs one entry to a local sink and then has nothing left to do. */
+const exitScript = (input: {
+  end?: string
+  fetch?: string
+  flushIntervalMs?: number
+  options?: string
+}): string => `
+    import { createHttpTransport } from './src/adapters/shared'
+    let count = 0
+    const server = Bun.serve({
+      port: 0,
+      fetch: ${input.fetch ?? "() => { count += 1; return new Response('') }"}
+    })
+    server.unref()
+    const transport = createHttpTransport({
+      body: entries => JSON.stringify(entries),
+      headers: {},
+      name: 'test',
+      options: { flushIntervalMs: ${input.flushIntervalMs ?? 60_000}, ${input.options ?? ''} },
+      url: 'http://127.0.0.1:' + server.port + '/ingest'
+    })
+    transport.log('INFO', 'hello', {})
+    ${input.end ?? ''}
+  `
+
+describe('a process that ends on its own', () => {
+  test('a script that ends with entries buffered sends them before it exits', () => {
+    const script = exitScript({
+      end: "process.on('exit', () => console.log('sent:' + count))"
+    })
+    const startedAt = performance.now()
+    const proc = spawnSync(['bun', '-e', script], { cwd: packageRoot })
+    const elapsedMs = performance.now() - startedAt
+
+    expect(proc.stderr.toString()).toBe('')
+    expect(proc.stdout.toString()).toBe('sent:1\n')
+    expect(proc.exitCode).toBe(0)
+    expect(elapsedMs).toBeLessThan(MAX_EXIT_MS)
+  }, 10_000)
+
+  test(
+    'the exit flush gives up within five seconds when the backend does not answer',
+    () => {
+      const script = exitScript({
+        fetch: '() => new Promise(() => {})',
+        options: `timeout: 60_000,
+        onDropped: dropped => console.log('dropped:' + dropped.count + ':' + dropped.reason),
+        onError: () => {}`
+      })
+      const startedAt = performance.now()
+      const proc = spawnSync(['bun', '-e', script], { cwd: packageRoot })
+      const elapsedMs = performance.now() - startedAt
+
+      expect(proc.stdout.toString()).toContain('dropped:1:send-failed')
+      expect(proc.exitCode).toBe(0)
+      expect(elapsedMs).toBeGreaterThanOrEqual(4500)
+      expect(elapsedMs).toBeLessThan(15_000)
+    },
+    CHILD_PROCESS_TIMEOUT_MS
+  )
+
+  test('a line that a later beforeExit listener logs is still sent', () => {
+    const script = exitScript({
+      end: `let ran = false
+      process.on('beforeExit', async () => {
+        if (ran) return
+        ran = true
+        transport.log('INFO', 'done', {})
+        await transport.flush()
+      })
+      process.on('exit', () => console.log('sent:' + count))`,
+      fetch: `async request => {
+        count += (await request.json()).length
+        return new Response('')
+      }`,
+      options: `onDropped: dropped => console.log('dropped:' + dropped.reason)`
+    })
+    const proc = spawnSync(['bun', '-e', script], { cwd: packageRoot })
+
+    expect(proc.stderr.toString()).toBe('')
+    expect(proc.stdout.toString()).toBe('sent:2\n')
+    expect(proc.exitCode).toBe(0)
+  }, 10_000)
+
+  test('a line that a beforeExit listener logs without flushing is still sent', () => {
+    const script = exitScript({
+      end: `let ran = false
+      process.on('beforeExit', () => {
+        if (ran) return
+        ran = true
+        transport.log('INFO', 'done', {})
+      })
+      process.on('exit', () => console.log('sent:' + count))`,
+      fetch: `async request => {
+        count += (await request.json()).length
+        return new Response('')
+      }`
+    })
+    const proc = spawnSync(['bun', '-e', script], { cwd: packageRoot })
+
+    expect(proc.stderr.toString()).toBe('')
+    expect(proc.stdout.toString()).toBe('sent:2\n')
+    expect(proc.exitCode).toBe(0)
+  }, 10_000)
+
+  test(
+    'a beforeExit listener that logs every time still lets the process exit',
+    () => {
+      const script = exitScript({
+        end: `process.on('beforeExit', () => transport.log('INFO', 'exiting', {}))
+      process.on('exit', () => console.log('sent:' + count))`,
+        fetch: `async request => {
+        count += (await request.json()).length
+        return new Response('')
+      }`,
+        options: `onDropped: dropped => console.log('dropped:' + dropped.count + ':' + dropped.reason),
+        onError: () => {}`
+      })
+      const startedAt = performance.now()
+      const proc = spawnSync(['bun', '-e', script], {
+        cwd: packageRoot,
+        timeout: CHILD_PROCESS_TIMEOUT_MS
+      })
+      const elapsedMs = performance.now() - startedAt
+
+      expect(proc.stdout.toString()).toMatch(
+        /^dropped:[1-9]:send-failed\nsent:[1-9]\n$/u
+      )
+      expect(proc.exitCode).toBe(0)
+      expect(elapsedMs).toBeLessThan(MAX_EXIT_MS)
+    },
+    CHILD_PROCESS_TIMEOUT_MS
+  )
+
+  test(
+    'an onDropped that logs to the same adapter still lets the process exit',
+    () => {
+      const script = exitScript({
+        end: "process.on('exit', () => console.log('sent:' + count))",
+        fetch: `() => {
+        count += 1
+        return new Response('', { status: 400 })
+      }`,
+        options: `retries: 0,
+        onDropped: () => transport.log('WARNING', 'lost', {}),
+        onError: () => {}`
+      })
+      const startedAt = performance.now()
+      const proc = spawnSync(['bun', '-e', script], {
+        cwd: packageRoot,
+        timeout: CHILD_PROCESS_TIMEOUT_MS
+      })
+      const elapsedMs = performance.now() - startedAt
+
+      expect(proc.stdout.toString()).toBe('sent:3\n')
+      expect(proc.exitCode).toBe(0)
+      expect(elapsedMs).toBeLessThan(MAX_EXIT_MS)
+    },
+    CHILD_PROCESS_TIMEOUT_MS
+  )
+
+  test(
+    'with a backend that does not answer, a listener that logs every time waits five seconds in all',
+    () => {
+      const script = exitScript({
+        end: "process.on('beforeExit', () => transport.log('INFO', 'exiting', {}))",
+        fetch: '() => new Promise(() => {})',
+        options: `timeout: 60_000,
+        onDropped: dropped => console.log('dropped:' + dropped.count + ':' + dropped.reason),
+        onError: () => {}`
+      })
+      const startedAt = performance.now()
+      const proc = spawnSync(['bun', '-e', script], {
+        cwd: packageRoot,
+        timeout: CHILD_PROCESS_TIMEOUT_MS
+      })
+      const elapsedMs = performance.now() - startedAt
+
+      expect(proc.stdout.toString()).toBe(
+        'dropped:1:send-failed\ndropped:2:send-failed\n'
+      )
+      expect(proc.exitCode).toBe(0)
+      expect(elapsedMs).toBeGreaterThanOrEqual(4500)
+      expect(elapsedMs).toBeLessThan(15_000)
+    },
+    CHILD_PROCESS_TIMEOUT_MS
+  )
+
+  test(
+    'a job loop that a beforeExit listener runs gets every line sent',
+    () => {
+      const script = exitScript({
+        end: `let jobs = 0
+      process.on('beforeExit', () => {
+        if (jobs === 8) return
+        jobs += 1
+        transport.log('INFO', 'job ' + jobs, {})
+        setTimeout(() => {}, 300)
+      })
+      process.on('exit', () => console.log('sent:' + count))`,
+        fetch: `async request => {
+        count += (await request.json()).length
+        return new Response('')
+      }`,
+        flushIntervalMs: 500,
+        options: `onDropped: dropped => console.log('dropped:' + dropped.count + ':' + dropped.reason)`
+      })
+      const proc = spawnSync(['bun', '-e', script], {
+        cwd: packageRoot,
+        timeout: CHILD_PROCESS_TIMEOUT_MS
+      })
+
+      expect(proc.stderr.toString()).toBe('')
+      expect(proc.stdout.toString()).toBe('sent:9\n')
+      expect(proc.exitCode).toBe(0)
+    },
+    CHILD_PROCESS_TIMEOUT_MS
+  )
+
+  test(
+    'a job loop of short jobs that a beforeExit listener runs gets every line sent',
+    () => {
+      const script = exitScript({
+        end: `let jobs = 0
+      process.on('beforeExit', () => {
+        if (jobs === 20) return
+        jobs += 1
+        transport.log('INFO', 'job ' + jobs, {})
+        setTimeout(() => {}, 10)
+      })
+      process.on('exit', () => console.log('sent:' + count))`,
+        fetch: `async request => {
+        count += (await request.json()).length
+        return new Response('')
+      }`,
+        flushIntervalMs: 2000,
+        options: `onDropped: dropped => console.log('dropped:' + dropped.count + ':' + dropped.reason)`
+      })
+      const proc = spawnSync(['bun', '-e', script], {
+        cwd: packageRoot,
+        timeout: CHILD_PROCESS_TIMEOUT_MS
+      })
+
+      expect(proc.stderr.toString()).toBe('')
+      expect(proc.stdout.toString()).toBe('sent:21\n')
+      expect(proc.exitCode).toBe(0)
+    },
+    CHILD_PROCESS_TIMEOUT_MS
+  )
+
+  test(
+    'what a deadline round left buffered goes out on the timer while the process keeps running',
+    () => {
+      const script = exitScript({
+        end: `transport.log('INFO', 'second', {})
+      let fired = false
+      process.on('beforeExit', () => {
+        if (fired) return
+        fired = true
+        setTimeout(() => process.exit(0), 6500)
+      })
+      process.on('exit', () => console.log('sent:' + count))`,
+        fetch: `async request => {
+        const entries = await request.json()
+        if (count === 0 && entries[0].message === 'hello') {
+          return new Promise(() => {})
+        }
+        count += entries.length
+        return new Response('')
+      }`,
+        flushIntervalMs: 500,
+        options: `maxEntriesPerRequest: 1,
+        timeout: 60_000,
+        onDropped: dropped => console.log('dropped:' + dropped.count + ':' + dropped.reason),
+        onError: () => {}`
+      })
+      const proc = spawnSync(['bun', '-e', script], {
+        cwd: packageRoot,
+        timeout: CHILD_PROCESS_TIMEOUT_MS
+      })
+
+      expect(proc.stdout.toString()).toBe('dropped:1:send-failed\nsent:1\n')
+      expect(proc.exitCode).toBe(0)
+    },
+    CHILD_PROCESS_TIMEOUT_MS
+  )
+
+  test(
+    'a process that keeps running after a beforeExit sends what it logs later',
+    () => {
+      const script = exitScript({
+        end: `let fired = false
+      process.on('beforeExit', () => {
+        if (fired) return
+        fired = true
+        let ticks = 0
+        const interval = setInterval(() => {
+          transport.log('INFO', 'tick ' + ticks, {})
+          ticks += 1
+          if (ticks === 6) clearInterval(interval)
+        }, 1000)
+      })
+      process.on('exit', () => console.log('sent:' + count))`,
+        fetch: `async request => {
+        count += (await request.json()).length
+        return new Response('')
+      }`,
+        flushIntervalMs: 60_000,
+        options: `onDropped: dropped => console.log('dropped:' + dropped.count + ':' + dropped.reason)`
+      })
+      const proc = spawnSync(['bun', '-e', script], {
+        cwd: packageRoot,
+        timeout: CHILD_PROCESS_TIMEOUT_MS
+      })
+
+      expect(proc.stderr.toString()).toBe('')
+      expect(proc.stdout.toString()).toBe('sent:7\n')
+      expect(proc.exitCode).toBe(0)
+    },
+    CHILD_PROCESS_TIMEOUT_MS
+  )
+
+  test(
+    'a line logged after the queue emptied and no beforeExit follows is reported at exit',
+    () => {
+      const script = exitScript({
+        end: `await transport.flush()
+      let ran = false
+      process.on('beforeExit', () => {
+        if (ran) return
+        ran = true
+        transport.log('INFO', 'bye', {})
+      })
+      process.on('exit', () => console.log('sent:' + count))`,
+        options: `onDropped: dropped => console.log('dropped:' + dropped.count + ':' + dropped.reason),
+        onError: error => console.log('error:' + error.message)`
+      })
+      const proc = spawnSync(['bun', '-e', script], {
+        cwd: packageRoot,
+        timeout: CHILD_PROCESS_TIMEOUT_MS
+      })
+
+      expect(proc.stdout.toString()).toBe(
+        'dropped:1:send-failed\nerror:[logixlysia] test transport: could not send 1 entry before the process exited\nsent:1\n'
+      )
+      expect(proc.exitCode).toBe(0)
+    },
+    CHILD_PROCESS_TIMEOUT_MS
+  )
+
+  test(
+    'a log from an onDropped while the exit gives up starts no request that outlives it',
+    () => {
+      const script = exitScript({
+        fetch: '() => new Promise(() => {})',
+        options: `maxBatchSize: 2,
+        retries: 0,
+        timeout: 60_000,
+        onDropped: dropped => {
+          console.log('dropped:' + dropped.count + ':' + dropped.reason)
+          if (dropped.count === 1) {
+            transport.log('WARNING', 'lost 1', {})
+            transport.log('WARNING', 'lost 2', {})
+          }
+        },
+        onError: () => {}`
+      })
+      const startedAt = performance.now()
+      const proc = spawnSync(['bun', '-e', script], {
+        cwd: packageRoot,
+        timeout: CHILD_PROCESS_TIMEOUT_MS
+      })
+      const elapsedMs = performance.now() - startedAt
+
+      expect(proc.stdout.toString()).toBe(
+        'dropped:1:send-failed\ndropped:2:send-failed\n'
+      )
+      expect(proc.exitCode).toBe(0)
+      expect(elapsedMs).toBeLessThan(15_000)
+    },
+    CHILD_PROCESS_TIMEOUT_MS
+  )
+
+  test(
+    'entries beyond the waiting bound are dropped once the exit budget is spent',
+    () => {
+      const script = exitScript({
+        end: `let fires = 0
+      process.on('beforeExit', () => {
+        fires += 1
+        if (fires < 4) {
+          transport.log('INFO', 'round ' + fires, {})
+        } else if (fires === 4) {
+          for (const message of ['a', 'b', 'c']) transport.log('INFO', message, {})
+        }
+      })
+      process.on('exit', () => console.log('sent:' + count))`,
+        fetch: `async request => {
+        count += (await request.json()).length
+        return new Response('')
+      }`,
+        options: `maxBatchSize: 2,
+        maxPendingBatches: 1,
+        onDropped: dropped => console.log('dropped:' + dropped.count + ':' + dropped.reason),
+        onError: () => {}`
+      })
+      const proc = spawnSync(['bun', '-e', script], {
+        cwd: packageRoot,
+        timeout: CHILD_PROCESS_TIMEOUT_MS
+      })
+
+      expect(proc.stdout.toString()).toBe(
+        'dropped:1:queue-full\ndropped:1:queue-full\ndropped:2:send-failed\nsent:3\n'
+      )
+      expect(proc.exitCode).toBe(0)
+    },
+    CHILD_PROCESS_TIMEOUT_MS
+  )
+
+  test(
+    'a line an onDropped logs while the exit report runs is reported too',
+    () => {
+      const script = exitScript({
+        end: 'process.exit(0)',
+        options: `onDropped: dropped => {
+          console.log('dropped:' + dropped.count + ':' + dropped.reason)
+          transport.log('WARNING', 'lost', {})
+        },
+        onError: error => console.log('error:' + error.message)`
+      })
+      const proc = spawnSync(['bun', '-e', script], {
+        cwd: packageRoot,
+        timeout: CHILD_PROCESS_TIMEOUT_MS
+      })
+
+      expect(proc.stdout.toString()).toBe(
+        'dropped:1:send-failed\nerror:[logixlysia] test transport: could not send 1 entry before the process exited\ndropped:1:send-failed\nerror:[logixlysia] test transport: could not send 1 entry before the process exited\n'
+      )
+      expect(proc.exitCode).toBe(0)
+    },
+    CHILD_PROCESS_TIMEOUT_MS
+  )
+
+  test(
+    'a line logged at exit to an adapter that already reported is reported too',
+    () => {
+      const script = exitScript({
+        end: `const other = createHttpTransport({
+        body: entries => JSON.stringify(entries),
+        headers: {},
+        name: 'other',
+        options: {
+          flushIntervalMs: 60_000,
+          onDropped: dropped => {
+            console.log('other:' + dropped.count + ':' + dropped.reason)
+            transport.log('WARNING', 'lost by other', {})
+          },
+          onError: error => console.log('error:' + error.message)
+        },
+        url: 'http://127.0.0.1:' + server.port + '/ingest'
+      })
+      other.log('INFO', 'hello', {})
+      process.exit(0)`,
+        options: `onDropped: dropped => console.log('test:' + dropped.count + ':' + dropped.reason),
+        onError: error => console.log('error:' + error.message)`
+      })
+      const proc = spawnSync(['bun', '-e', script], {
+        cwd: packageRoot,
+        timeout: CHILD_PROCESS_TIMEOUT_MS
+      })
+
+      expect(proc.stdout.toString()).toBe(
+        [
+          'test:1:send-failed',
+          'error:[logixlysia] test transport: could not send 1 entry before the process exited',
+          'other:1:send-failed',
+          'error:[logixlysia] other transport: could not send 1 entry before the process exited',
+          'test:1:send-failed',
+          'error:[logixlysia] test transport: could not send 1 entry before the process exited',
+          ''
+        ].join('\n')
+      )
+      expect(proc.exitCode).toBe(0)
+    },
+    CHILD_PROCESS_TIMEOUT_MS
+  )
+
+  for (const order of ['ab', 'ba']) {
+    test(`what a hook logs while late lines are reported is not reported, queues ${order}`, () => {
+      const script = exitScript({
+        end: `const drops = { a: [], b: [] }
+      const queues = {}
+      for (const name of '${order}') {
+        queues[name] = createHttpTransport({
+          body: entries => JSON.stringify(entries),
+          headers: {},
+          name,
+          options: {
+            flushIntervalMs: 60_000,
+            onDropped: dropped => {
+              drops[name].push(dropped.count)
+              if (drops[name].length === 1) queues[name].log('INFO', 'again', {})
+              if (name === 'a' && drops.a.length === 2) queues.b.log('INFO', 'from a', {})
+            },
+            onError: () => {}
+          },
+          url: 'http://127.0.0.1:' + server.port + '/ingest'
+        })
+      }
+      for (const name of '${order}') queues[name].log('INFO', 'hello', {})
+      process.on('exit', () => console.log(JSON.stringify(drops)))
+      process.exit(0)`,
+        options: 'onError: () => {}'
+      })
+      const proc = spawnSync(['bun', '-e', script], {
+        cwd: packageRoot,
+        timeout: CHILD_PROCESS_TIMEOUT_MS
+      })
+
+      expect(proc.stdout.toString()).toBe('{"a":[1,1],"b":[1,1]}\n')
+      expect(proc.exitCode).toBe(0)
+    })
+  }
+
+  test(
+    'after a round a backend did not answer in time, no round starts again',
+    () => {
+      const script = exitScript({
+        end: `let fires = 0
+      process.on('beforeExit', () => {
+        fires += 1
+        transport.log('INFO', 'exiting', {})
+        if (fires <= 3) setTimeout(() => {}, 20)
+      })
+      process.on('exit', () => console.log('requests:' + count))`,
+        fetch: `() => {
+        count += 1
+        return new Promise(() => {})
+      }`,
+        options: 'timeout: 60_000, onError: () => {}'
+      })
+      const startedAt = performance.now()
+      const proc = spawnSync(['bun', '-e', script], {
+        cwd: packageRoot,
+        timeout: CHILD_PROCESS_TIMEOUT_MS
+      })
+      const elapsedMs = performance.now() - startedAt
+
+      expect(proc.stdout.toString()).toBe('requests:1\n')
+      expect(proc.exitCode).toBe(0)
+      expect(elapsedMs).toBeLessThan(EXIT_SEND_MS + MAX_EXIT_MS)
+    },
+    CHILD_PROCESS_TIMEOUT_MS
+  )
+
+  test(
+    'a script that flushed gets no send ten seconds after its event loop first emptied',
+    () => {
+      const script = exitScript({
+        end: `await transport.flush()
+      let fires = 0
+      process.on('beforeExit', () => {
+        fires += 1
+        if (fires === 1) {
+          setTimeout(() => transport.log('INFO', 'late', {}), 10_500)
+        }
+      })
+      process.on('exit', () => console.log('requests:' + count))`,
+        options: `onDropped: dropped => console.log('dropped:' + dropped.count + ':' + dropped.reason),
+        onError: () => {}`
+      })
+      const proc = spawnSync(['bun', '-e', script], {
+        cwd: packageRoot,
+        timeout: CHILD_PROCESS_TIMEOUT_MS
+      })
+
+      expect(proc.stdout.toString()).toBe('dropped:1:send-failed\nrequests:1\n')
+      expect(proc.exitCode).toBe(0)
+    },
+    CHILD_PROCESS_TIMEOUT_MS
+  )
+
+  test(
+    'no round starts ten seconds after the event loop first emptied',
+    () => {
+      const script = exitScript({
+        end: `let fires = 0
+      process.on('beforeExit', () => {
+        fires += 1
+        if (fires === 1) {
+          setTimeout(() => transport.log('INFO', 'late', {}), 10_500)
+        }
+      })
+      process.on('exit', () => console.log('requests:' + count))`,
+        options: `onDropped: dropped => console.log('dropped:' + dropped.count + ':' + dropped.reason),
+        onError: () => {}`
+      })
+      const proc = spawnSync(['bun', '-e', script], {
+        cwd: packageRoot,
+        timeout: CHILD_PROCESS_TIMEOUT_MS
+      })
+
+      // The first round sends 'hello'; 'late' comes after the window closed.
+      expect(proc.stdout.toString()).toBe('dropped:1:send-failed\nrequests:1\n')
+      expect(proc.exitCode).toBe(0)
+    },
+    CHILD_PROCESS_TIMEOUT_MS
+  )
+
+  test('a batch waiting to retry when the script ends is still sent', () => {
+    const script = exitScript({
+      end: `await new Promise(resolve => setTimeout(resolve, 200))
+      process.on('exit', () => console.log('sent:' + count))`,
+      fetch: `() => {
+        count += 1
+        return new Response('', { status: count === 1 ? 503 : 200 })
+      }`,
+      flushIntervalMs: 50,
+      options: `retries: 2,
+        onDropped: dropped => console.log('dropped:' + dropped.reason)`
+    })
+    const startedAt = performance.now()
+    const proc = spawnSync(['bun', '-e', script], { cwd: packageRoot })
+    const elapsedMs = performance.now() - startedAt
+
+    expect(proc.stderr.toString()).toBe('')
+    expect(proc.stdout.toString()).toBe('sent:2\n')
+    expect(proc.exitCode).toBe(0)
+    expect(elapsedMs).toBeLessThan(MAX_EXIT_MS)
+  }, 10_000)
+
+  test('a script that flushed exits without waiting', () => {
+    const script = exitScript({
+      end: `process.on('exit', () => console.log('exit'))
+      await transport.flush()
+      console.log('sent:' + count)`
+    })
+    const startedAt = performance.now()
+    const proc = spawnSync(['bun', '-e', script], { cwd: packageRoot })
+    const elapsedMs = performance.now() - startedAt
+
+    expect(proc.stderr.toString()).toBe('')
+    expect(proc.stdout.toString()).toBe('sent:1\nexit\n')
+    expect(proc.exitCode).toBe(0)
+    expect(elapsedMs).toBeLessThan(MAX_EXIT_MS)
+  }, 10_000)
+})
+
 const retryAfterResponse = (retryAfter: string): Response =>
   new Response(null, {
     headers: { 'retry-after': retryAfter },
@@ -1194,6 +1845,31 @@ describe('resolveRetryDelay', () => {
 })
 
 describe('createBatchQueue', () => {
+  test('a close that already gave up stops a send that had not reached the backend', async () => {
+    const batches: LogEntry[][] = []
+    const onDropped = mock((_info: { count: number; reason: string }) => {})
+    const queue = createBatchQueue({
+      flushIntervalMs: 60_000,
+      maxBatchSize: 1,
+      name: 'Test',
+      onDropped,
+      send: entries => {
+        batches.push(entries)
+        return Promise.resolve()
+      }
+    })
+
+    queue.push(entry())?.catch(() => {})
+    const closing = expect(
+      queue.close({ signal: AbortSignal.abort() })
+    ).rejects.toThrow('close gave up on 1 entries')
+    await settle()
+
+    await closing
+    expect(onDropped.mock.calls).toEqual([[{ count: 1, reason: 'closed' }]])
+    expect(batches).toHaveLength(0)
+  })
+
   test('flushes immediately when maxBatchSize is reached', async () => {
     const batches: LogEntry[][] = []
     const queue = createBatchQueue({

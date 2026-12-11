@@ -83,7 +83,8 @@ export interface BatchTransportOptions {
   minLevel?: LogLevel
   /**
    * Called with how many entries were lost and why: `queue-full` when too many
-   * were already waiting, `send-failed` when a request failed after retries,
+   * were already waiting, `send-failed` when a request failed after retries
+   * or the process exited before they were sent,
    * `rejected` when the backend answered with success and said it did not
    * store part of the batch, or answered 413 to one record of a batch that
    * was split, `closed` when the transport closed: for a
@@ -649,6 +650,8 @@ export interface BatchQueue {
 
 /** Entries taken from the buffer for one request, kept until they end. */
 interface Batch {
+  /** Aborts this batch's request and retry sleep when it is given up. */
+  controller: AbortController
   ended: boolean
   entries: LogEntry[]
   /** How many entries had left the buffer before this batch. */
@@ -736,6 +739,158 @@ const notifyDropped = (
   }
 }
 
+/** The longest a process waits for its adapters while it is about to exit. */
+const EXIT_SEND_TIMEOUT_MS = 5000
+/**
+ * `beforeExit` firings in a row that may send. A listener that logs on every
+ * firing would otherwise keep the process alive one round trip at a time.
+ */
+const MAX_EXIT_SENDS = 3
+/**
+ * How long after the event loop first empties the adapters may still send
+ * before exit. The budget above starts over when the process keeps running,
+ * and the adapter's own sockets can look like that, so this never does.
+ */
+const EXIT_SEND_WINDOW_MS = 10_000
+
+interface HeldQueue {
+  /** Sends what the queue holds, and gives up its requests when `signal` aborts. */
+  send: (signal: AbortSignal) => Promise<void>
+  /** Reports what the queue still holds as lost, for a process that exits now. */
+  giveUp: () => void
+  /** Takes the count of entries logged after the process began to exit. */
+  takeLate: () => number
+  /** Reports `count` entries logged after the process began to exit as lost. */
+  giveUpLate: (count: number) => void
+}
+
+/**
+ * Queues that hold entries, buffered or in flight. Their interval timer and
+ * retry sleeps are unref'd, so a process whose event loop empties would
+ * otherwise exit without them.
+ */
+const heldQueues = new Set<HeldQueue>()
+/** Queues that took entries after `exit`, reported once all held ones are. */
+const lateQueues = new Set<HeldQueue>()
+let exitListenersAdded = false
+
+/**
+ * The send before exit, shared by every queue. Once `spent`, a queue starts
+ * no send on its own except on its interval timer, so nothing it starts can
+ * hold a process that is exiting. Once `over`, no round starts again.
+ */
+const exitBudget = {
+  closesAt: 0,
+  deadlineAt: 0,
+  over: false,
+  sends: 0,
+  spent: false
+}
+
+const entriesText = (count: number): string =>
+  count === 1 ? '1 entry' : `${count} entries`
+
+let stillRunning: ReturnType<typeof setTimeout> | undefined
+
+/**
+ * Starts the budget over if the process keeps running: an unref'd timer
+ * fires only while something else holds the event loop open. Once exit
+ * sending is over, it only lets the queues send on their own again.
+ */
+const resetIfStillRunning = (): void => {
+  clearTimeout(stillRunning)
+  stillRunning = setTimeout(() => {
+    exitBudget.spent = false
+    if (!exitBudget.over) {
+      exitBudget.deadlineAt = 0
+      exitBudget.sends = 0
+    }
+  }, 1)
+  stillRunning.unref?.()
+}
+
+const sendHeldEntries = async (): Promise<void> => {
+  // Monotonic, so a wall clock set back cannot stretch the bounds.
+  const now = performance.now()
+  // From the first firing, held entries or not: a script that flushed and
+  // then kept running must not get a window that opens later.
+  exitBudget.closesAt ||= now + EXIT_SEND_WINDOW_MS
+  if (heldQueues.size === 0 || exitBudget.over) {
+    return
+  }
+  exitBudget.deadlineAt ||= now + EXIT_SEND_TIMEOUT_MS
+  const left = Math.min(exitBudget.deadlineAt, exitBudget.closesAt) - now
+  if (left <= 0 || exitBudget.sends >= MAX_EXIT_SENDS) {
+    // Holds nothing open: if the process ends now, the `exit` listener
+    // reports what is left; if it keeps running, the interval timers send it.
+    exitBudget.spent = true
+    resetIfStillRunning()
+    return
+  }
+  // The next round's own requests hold the loop open, so the timer the last
+  // round left must not read them as the process running on.
+  clearTimeout(stillRunning)
+  exitBudget.sends += 1
+  const deadline = new AbortController()
+  // A referenced timer, not `AbortSignal.timeout`: Bun 1.3 exits after
+  // `beforeExit` unless a handle is open when the listener returns, and a
+  // queue's first request starts a microtask later.
+  const timer = setTimeout(() => {
+    // Before the abort, so a hook that logs while requests are given up
+    // starts no send that outlives the budget. A backend that did not answer
+    // in time is not tried again before exit.
+    exitBudget.spent = true
+    exitBudget.over = true
+    deadline.abort()
+  }, left)
+  try {
+    await Promise.allSettled(
+      Array.from(heldQueues, queue => queue.send(deadline.signal))
+    )
+  } finally {
+    clearTimeout(timer)
+    resetIfStillRunning()
+  }
+}
+
+/** Set at `exit`, before any loss is reported: a queue takes no more entries. */
+let processExited = false
+
+const reportHeldAtExit = (): void => {
+  processExited = true
+  for (const queue of heldQueues) {
+    queue.giveUp()
+  }
+  // One more pass for what the reports' own hooks logged, to any queue. The
+  // counts are taken before any of its hooks run, so what they log is never
+  // reported, whatever the order of the queues, and a hook cannot run forever.
+  const late = Array.from(lateQueues, queue => ({
+    count: queue.takeLate(),
+    queue
+  }))
+  lateQueues.clear()
+  for (const { count, queue } of late) {
+    queue.giveUpLate(count)
+  }
+}
+
+const holdBeforeExit = (queue: HeldQueue): void => {
+  heldQueues.add(queue)
+  if (
+    exitListenersAdded ||
+    typeof process === 'undefined' ||
+    typeof process.on !== 'function'
+  ) {
+    return
+  }
+  exitListenersAdded = true
+  // Not a signal: signals belong to the application. `beforeExit` fires each
+  // time the event loop empties, which is not always the end, so it only
+  // sends; `exit` is the end but runs no async work, so it only reports.
+  process.on('beforeExit', sendHeldEntries)
+  process.on('exit', reportHeldAtExit)
+}
+
 export const createBatchQueue = (input: {
   flushIntervalMs: number
   maxBatchSize: number
@@ -759,12 +914,14 @@ export const createBatchQueue = (input: {
   let taken = 0
   let callers = 0
   let closed = false
+  /** Entries logged after the process exited, by a hook the exit report ran. */
+  let loggedAfterExit = 0
   /** Until then the queue starts no send on its own, as a `Retry-After` asked. */
   let heldUntil = 0
   const onHold = (): boolean => Date.now() < heldUntil
+  /** Whether the queue starts no send on its own except on its timer. */
+  const holdsOwnSends = (): boolean => onHold() || exitBudget.spent
   const sleeping = new Set<ReturnType<typeof setTimeout>>()
-  /** Aborted when a close gives up at its deadline. */
-  const closing = new AbortController()
 
   const report = createQueueReporter(input.name, input.onError)
   const reportDrops = createQueueReporter(input.name, input.onError)
@@ -777,7 +934,12 @@ export const createBatchQueue = (input: {
   const takeBatch = (): Batch => {
     const entries = buffer.slice(0, maxPerRequest)
     buffer = buffer.slice(maxPerRequest)
-    const batch = { ended: false, entries, start: taken }
+    const batch = {
+      controller: new AbortController(),
+      ended: false,
+      entries,
+      start: taken
+    }
     taken += entries.length
     return batch
   }
@@ -882,7 +1044,7 @@ export const createBatchQueue = (input: {
     }
   }
 
-  const sleep = async (ms: number): Promise<void> => {
+  const sleep = async (ms: number, signal: AbortSignal): Promise<void> => {
     const { promise, resolve }: PromiseWithResolvers<void> =
       Promise.withResolvers()
     const sleeper = setTimeout(resolve, ms)
@@ -894,21 +1056,25 @@ export const createBatchQueue = (input: {
       resolve()
     }
     sleeping.add(sleeper)
-    closing.signal.addEventListener('abort', wake, { once: true })
+    signal.addEventListener('abort', wake, { once: true })
     try {
       await promise
     } finally {
       sleeping.delete(sleeper)
-      closing.signal.removeEventListener('abort', wake)
+      signal.removeEventListener('abort', wake)
     }
   }
 
   const runSend = async (batch: Batch, background: boolean): Promise<void> => {
     try {
       await Promise.resolve()
+      if (batch.ended) {
+        return
+      }
+      const { signal } = batch.controller
       const rejected = await input.send(batch.entries, {
-        signal: closing.signal,
-        sleep
+        signal,
+        sleep: ms => sleep(ms, signal)
       })
       endBatch(batch, { outcome: 'delivered', rejected: rejected || undefined })
     } catch (error) {
@@ -935,9 +1101,12 @@ export const createBatchQueue = (input: {
       while (
         buffer.length >= input.maxBatchSize &&
         inFlight.size < maxConcurrent &&
-        !onHold()
+        !holdsOwnSends()
       ) {
         startSend(true)
+      }
+      if (buffer.length === 0 && inFlight.size === 0) {
+        heldQueues.delete(held)
       }
       reportDropped()
     }
@@ -1056,11 +1225,25 @@ export const createBatchQueue = (input: {
     })
 
   /**
-   * Gives up everything the queue still holds, for a close at its deadline:
-   * the buffer, and the batch on the wire or sleeping before a retry, whose
-   * request and sleep end now. Reports them once and returns how many.
+   * Ends the batches on the wire or sleeping before a retry, and aborts their
+   * requests and sleeps. Returns how many entries they held.
    */
-  const abandon = (): number => {
+  const endInFlight = (): number => {
+    let count = 0
+    for (const batch of inFlight.keys()) {
+      if (endBatch(batch, { outcome: 'closed' })) {
+        count += batch.entries.length
+      }
+      batch.controller.abort()
+    }
+    return count
+  }
+
+  /**
+   * Gives up everything the queue still holds: the buffer and the batches in
+   * flight. Reports them once and returns how many.
+   */
+  const abandon = (reason: 'closed' | 'send-failed'): number => {
     if (timer) {
       clearTimeout(timer)
       timer = undefined
@@ -1068,46 +1251,115 @@ export const createBatchQueue = (input: {
     let count = buffer.length
     taken += buffer.length
     buffer = []
-    for (const batch of inFlight.keys()) {
-      if (endBatch(batch, { outcome: 'closed' })) {
-        count += batch.entries.length
-      }
-    }
-    closing.abort()
+    count += endInFlight()
+    heldQueues.delete(held)
     if (count > 0) {
-      notifyDropped(input.onDropped, count, 'closed')
+      notifyDropped(input.onDropped, count, reason)
     }
     return count
   }
 
-  const close = async (options?: { signal?: AbortSignal }): Promise<void> => {
-    closed = true
-    const signal = options?.signal
+  /**
+   * Sends everything waiting or in flight, and calls `giveUp` when `signal`
+   * aborts. Returns how many entries it gave up.
+   */
+  const sendOrGiveUp = async (
+    signal: AbortSignal | undefined,
+    giveUp: () => number
+  ): Promise<number> => {
     let lost = 0
     // Gives up in the turn the deadline passes, before a response that
     // lands in that turn can end the batch.
-    const giveUp = (): void => {
-      lost = abandon()
+    const stop = (): void => {
+      lost = giveUp()
     }
     if (signal?.aborted) {
-      giveUp()
-    } else {
-      signal?.addEventListener('abort', giveUp, { once: true })
-      try {
-        await awaited(() => drain(true, signal))
-      } catch (error) {
-        if (lost === 0) {
-          throw error
-        }
-      } finally {
-        signal?.removeEventListener('abort', giveUp)
-      }
+      stop()
+      return lost
     }
+    signal?.addEventListener('abort', stop, { once: true })
+    try {
+      await awaited(() => drain(true, signal))
+    } catch (error) {
+      if (lost === 0) {
+        throw error
+      }
+    } finally {
+      signal?.removeEventListener('abort', stop)
+    }
+    return lost
+  }
+
+  const close = async (options?: { signal?: AbortSignal }): Promise<void> => {
+    closed = true
+    const lost = await sendOrGiveUp(options?.signal, () => abandon('closed'))
     if (lost > 0) {
       throw transportError(
         input.name,
         `close gave up on ${lost} entries at its deadline`
       )
+    }
+  }
+
+  const giveUpInFlight = (): number => {
+    const count = endInFlight()
+    if (count > 0) {
+      notifyDropped(input.onDropped, count, 'send-failed')
+    }
+    return count
+  }
+
+  /**
+   * Sends what the queue holds while the process is about to exit. At the
+   * deadline it gives up only the requests in flight: the process may keep
+   * running, and what is still buffered goes out on the interval timer.
+   */
+  const sendOnExit = async (signal: AbortSignal): Promise<void> => {
+    try {
+      const lost = await sendOrGiveUp(signal, giveUpInFlight)
+      if (lost > 0) {
+        report(
+          transportError(
+            input.name,
+            `gave up on ${entriesText(lost)} in flight when the process was about to exit`
+          )
+        )
+      }
+    } catch (error) {
+      report(error)
+    } finally {
+      if (buffer.length > 0 && !timer) {
+        armTimer()
+      }
+    }
+  }
+
+  const reportLost = (lost: number): void => {
+    if (lost > 0) {
+      report(
+        transportError(
+          input.name,
+          `could not send ${entriesText(lost)} before the process exited`
+        )
+      )
+    }
+  }
+
+  const held: HeldQueue = {
+    giveUp: () => {
+      reportLost(abandon('send-failed'))
+    },
+    giveUpLate: count => {
+      if (count > 0) {
+        notifyDropped(input.onDropped, count, 'send-failed')
+        reportLost(count)
+      }
+    },
+    send: sendOnExit,
+    takeLate: () => {
+      const count = loggedAfterExit
+      loggedAfterExit = 0
+      return count
     }
   }
 
@@ -1134,7 +1386,12 @@ export const createBatchQueue = (input: {
       notifyDropped(input.onDropped, 1, 'closed')
       return
     }
-    if ((inFlight.size > 0 || onHold()) && buffer.length >= maxWaiting) {
+    if (processExited) {
+      loggedAfterExit += 1
+      lateQueues.add(held)
+      return
+    }
+    if ((inFlight.size > 0 || holdsOwnSends()) && buffer.length >= maxWaiting) {
       dropped += 1
       notifyDropped(input.onDropped, 1, 'queue-full')
       if (!evictQuieter(entry.level)) {
@@ -1142,11 +1399,12 @@ export const createBatchQueue = (input: {
       }
     }
     buffer.push(entry)
+    holdBeforeExit(held)
     if (!timer) {
       armTimer()
     }
     if (buffer.length >= input.maxBatchSize) {
-      return inFlight.size < maxConcurrent && !onHold()
+      return inFlight.size < maxConcurrent && !holdsOwnSends()
         ? drain(false)
         : undefined
     }

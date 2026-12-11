@@ -239,6 +239,9 @@ describe('maxConcurrentRequests', () => {
       expect(await settlesWithin(flushing, SETTLES_MS)).toBe(true)
       await flushing
       expect(delivered(fetch)).toEqual(['a', 'b'])
+      // 'late' would otherwise go out on the interval timer a minute later,
+      // into whatever fetch a later test stubbed.
+      await transport.close({ signal: AbortSignal.abort() }).catch(() => {})
     } finally {
       fetch.restore()
     }
