@@ -1136,6 +1136,7 @@ describe('postWithRetry', () => {
 const exitScript = (input: {
   end?: string
   fetch?: string
+  flushIntervalMs?: number
   options?: string
 }): string => `
     import { createHttpTransport } from './src/adapters/shared'
@@ -1149,7 +1150,7 @@ const exitScript = (input: {
       body: entries => JSON.stringify(entries),
       headers: {},
       name: 'test',
-      options: { flushIntervalMs: 60_000, ${input.options ?? ''} },
+      options: { flushIntervalMs: ${input.flushIntervalMs ?? 60_000}, ${input.options ?? ''} },
       url: 'http://127.0.0.1:' + server.port + '/ingest'
     })
     transport.log('INFO', 'hello', {})
@@ -1184,13 +1185,58 @@ describe('a process that ends on its own', () => {
       const proc = spawnSync(['bun', '-e', script], { cwd: packageRoot })
       const elapsedMs = performance.now() - startedAt
 
-      expect(proc.stdout.toString()).toContain('dropped:1:closed')
+      expect(proc.stdout.toString()).toContain('dropped:1:send-failed')
       expect(proc.exitCode).toBe(0)
       expect(elapsedMs).toBeGreaterThanOrEqual(4500)
       expect(elapsedMs).toBeLessThan(15_000)
     },
     CHILD_PROCESS_TIMEOUT_MS
   )
+
+  test('a line that a later beforeExit listener logs is still sent', () => {
+    const script = exitScript({
+      end: `let ran = false
+      process.on('beforeExit', async () => {
+        if (ran) return
+        ran = true
+        transport.log('INFO', 'done', {})
+        await transport.flush()
+      })
+      process.on('exit', () => console.log('sent:' + count))`,
+      fetch: `async request => {
+        count += (await request.json()).length
+        return new Response('')
+      }`,
+      options: `onDropped: dropped => console.log('dropped:' + dropped.reason)`
+    })
+    const proc = spawnSync(['bun', '-e', script], { cwd: packageRoot })
+
+    expect(proc.stderr.toString()).toBe('')
+    expect(proc.stdout.toString()).toBe('sent:2\n')
+    expect(proc.exitCode).toBe(0)
+  }, 10_000)
+
+  test('a batch waiting to retry when the script ends is still sent', () => {
+    const script = exitScript({
+      end: `await new Promise(resolve => setTimeout(resolve, 200))
+      process.on('exit', () => console.log('sent:' + count))`,
+      fetch: `() => {
+        count += 1
+        return new Response('', { status: count === 1 ? 503 : 200 })
+      }`,
+      flushIntervalMs: 50,
+      options: `retries: 2,
+        onDropped: dropped => console.log('dropped:' + dropped.reason)`
+    })
+    const startedAt = performance.now()
+    const proc = spawnSync(['bun', '-e', script], { cwd: packageRoot })
+    const elapsedMs = performance.now() - startedAt
+
+    expect(proc.stderr.toString()).toBe('')
+    expect(proc.stdout.toString()).toBe('sent:2\n')
+    expect(proc.exitCode).toBe(0)
+    expect(elapsedMs).toBeLessThan(MAX_EXIT_MS)
+  }, 10_000)
 
   test('a script that flushed exits without waiting', () => {
     const script = exitScript({
