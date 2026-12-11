@@ -42,7 +42,7 @@ const app = new Elysia()
 | Variable | Required | Description |
 | --- | --- | --- |
 | `DD_API_KEY` | Yes | API key, sent as the `DD-API-KEY` header |
-| `DD_SITE` | No | Datadog site (default `datadoghq.com`) |
+| `DD_SITE` | No | Datadog site hostname (default `datadoghq.com`) |
 | `DD_SERVICE` | No | `service` facet (default: the plugin's `service`, then `logixlysia`) |
 | `DD_HOSTNAME` | No | `hostname` on each log; omitted when unset |
 | `DD_ENV` | No | Sent in `ddtags` as `env:<value>` |
@@ -61,7 +61,7 @@ const datadog = createDatadogTransport({
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
 | `apiKey` | `string` | `DD_API_KEY` | Datadog API key |
-| `site` | `string` | `datadoghq.com` | Datadog site / region |
+| `site` | `string` | `datadoghq.com` | Datadog site / region, as a bare hostname. Falls back to `DD_SITE` |
 | `service` | `string` | `logixlysia` | `service` facet. Falls back to `DD_SERVICE`, then the plugin's `service`, then `logixlysia` |
 | `source` | `string` | `logixlysia` | `ddsource` facet |
 | `hostname` | `string` | `DD_HOSTNAME` | Reported hostname |
@@ -87,4 +87,5 @@ When the record carries `context.trace_id`, from an active OpenTelemetry span or
 
 - **`403`** — the API key is invalid, or it belongs to a different site than `DD_SITE`; keys are region-scoped.
 - **Wrong region** — EU organizations must set `DD_SITE=datadoghq.eu`; a wrong site surfaces as a non-2xx response through the `onError` hook or stderr.
+- **`site (DD_SITE) must be a Datadog site hostname`** — thrown by `createDatadogTransport()` when the site is a URL (`https://datadoghq.eu`), has a path, a port or a trailing slash, or is the web app host (`app.datadoghq.eu`). Set only the site's hostname, such as `datadoghq.eu`; the error names it when it can tell which one you meant.
 - **Levels look wrong** — if you customized the status remapper in a log pipeline, map it to the `status` attribute.

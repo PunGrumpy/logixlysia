@@ -252,6 +252,38 @@ const SENSITIVE_BY_DEFAULT_MAX = 1024
 const SENSITIVE_BY_DEFAULT_KEY_LENGTH = 64
 const sensitiveByDefault = new Map<string, boolean>()
 
+interface NormalizedExtraKeys {
+  names: Set<string>
+  source: readonly string[]
+}
+
+/**
+ * `redactKeys` is checked against every record key, query name and header, so
+ * each array is normalised once. The caller owns the array and may edit it, so
+ * a cached entry is reused only while the array still holds the same names.
+ */
+const normalizedExtraKeys = new WeakMap<
+  readonly string[],
+  NormalizedExtraKeys
+>()
+
+const sameNames = (
+  current: readonly string[],
+  cached: readonly string[]
+): boolean =>
+  current.length === cached.length &&
+  current.every((name, index) => name === cached[index])
+
+const normalizeExtraKeys = (extraKeys: readonly string[]): Set<string> => {
+  const cached = normalizedExtraKeys.get(extraKeys)
+  if (cached !== undefined && sameNames(extraKeys, cached.source)) {
+    return cached.names
+  }
+  const names = new Set(extraKeys.map(normalizeKeyName))
+  normalizedExtraKeys.set(extraKeys, { names, source: [...extraKeys] })
+  return names
+}
+
 export const isSensitiveKey = (
   key: string,
   extraKeys?: readonly string[]
@@ -269,8 +301,7 @@ export const isSensitiveKey = (
   if (sensitive || extraKeys === undefined || extraKeys.length === 0) {
     return sensitive
   }
-  const normalized = normalizeKeyName(key)
-  return extraKeys.some(extraKey => normalizeKeyName(extraKey) === normalized)
+  return normalizeExtraKeys(extraKeys).has(normalizeKeyName(key))
 }
 
 /** pino redact paths for every default and extra key: top-level and one nesting level. */

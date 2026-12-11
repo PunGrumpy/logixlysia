@@ -43,6 +43,8 @@ export interface MemoryRecord {
   path: string | undefined
   /** `context.requestId`, when the `requestId` option is on. */
   requestId: string | undefined
+  /** The route pattern Elysia matched, such as `/users/:id`. Absent when no route matched. */
+  route: string | undefined
   /** Absent on a line a handler logs before the response exists. */
   status: number | undefined
   /** When the record was logged, or when the transport received it if the caller did not say. */
@@ -125,7 +127,7 @@ const toMemoryRecord = (
   const { context, durationMs, error, request, status } = meta
   const plainContext = isRecordObject(context) ? context : {}
   const requestInfo = isRecordObject(request) ? request : {}
-  const { method, url } = requestInfo
+  const { method, route, url } = requestInfo
   const { requestId } = plainContext
 
   return {
@@ -138,6 +140,7 @@ const toMemoryRecord = (
     method: typeof method === 'string' ? method : undefined,
     path: typeof url === 'string' ? pathnameOf(url) : undefined,
     requestId: typeof requestId === 'string' ? requestId : undefined,
+    route: typeof route === 'string' ? route : undefined,
     status: typeof status === 'number' ? status : undefined,
     timestamp: details?.time ?? new Date()
   }

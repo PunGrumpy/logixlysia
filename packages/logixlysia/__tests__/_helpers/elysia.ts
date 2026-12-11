@@ -21,9 +21,14 @@ export const wsContext = <Socket extends { data?: unknown }>(
   ws: Socket
 ): Socket['data'] => (isElysia2 ? ws : ws.data) as Socket['data']
 
-/**
- * The `route` a static route's record carries. Elysia 2 reports the matched
- * route only for a path with a parameter or a wildcard.
- */
+// Asked of Elysia itself, not read from its version: 1.x and 2.0.0-rc.9
+// report a static route, the 2.0 betas and rc.7 report none.
+const reportsStaticRoute =
+  (await new Elysia()
+    .get('/probe', ({ route }) => String(route))
+    .handle(new Request('http://localhost/probe'))
+    .then(response => response.text())) === '/probe'
+
+/** The `route` a static route's record carries: none where Elysia reports none. */
 export const staticRoute = (route: string): { route?: string } =>
-  isElysia2 ? {} : { route }
+  reportsStaticRoute ? { route } : {}

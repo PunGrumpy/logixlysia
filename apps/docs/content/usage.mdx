@@ -21,7 +21,7 @@ What changes on Elysia 2:
 
 - A `.ws()` route needs Elysia's WebSocket capability, `.use(websocket())` from `elysia/websocket`, and a socket handler reads `log` and `store` from the socket itself (`ws.log`) rather than from `ws.data`.
 - The app no longer has a `store` property. Read `store` in a handler, or take pino from the plugin instance: `logixlysia().store.pino`.
-- A record's `request.route` is set only for a route with a parameter or a wildcard, such as `/users/:id`. Elysia 2 reports no matched route for a static route such as `/health`, or for a WebSocket upgrade, so those records have no `route`.
+- Elysia 2 reports no matched route for a WebSocket upgrade, so its records have no `request.route`. Before `2.0.0-rc.9` it also reports none for a static route such as `/health`, so there only a route with a parameter or a wildcard, such as `/users/:id`, has one.
 - The plugin's TypeScript types still describe Elysia 1.4, so `log` and `store` are not yet part of a handler's context type on Elysia 2. They are there at runtime.
 
 The plugin registers an `onAfterResponse` hook, and on Elysia 2 any such hook changes what Elysia itself sends, with or without the plugin:
@@ -239,7 +239,7 @@ app.get('/error', () => {
 })
 ```
 
-Logixlysia logs the error automatically with the request method, path, status, and error message. For an `HttpError`, it also logs `code`, `why`, `fix`, and `link`. The text console line does not print a stack trace. With the context tree on, which is the default, it can show where a server error was thrown, as `error.at`. [Transports](/docs/features/transports) and the JSON console line (`consoleFormat: 'json'`) receive a thrown `Error`'s full `stack`, unless that error's own `status` is below 500. A validation error is logged without a stack while [`logErrorPayload`](/docs/configuration#logerrorpayload) is off, which is the default.
+Logixlysia logs the error automatically with the request method, path, status, and error message. For an `HttpError`, it also logs `code`, `why`, `fix`, and `link`. The text console line does not print a stack trace. With the context tree on, which is the default, it can show where a server error was thrown, as `error.at`. [Transports](/docs/features/transports) and the JSON console line (`consoleFormat: 'json'`) receive a thrown `Error`'s full `stack`, unless that error's own `status` is below 500. An Elysia validation error is logged as a summary without a stack while [`logErrorPayload`](/docs/configuration#logerrorpayload) is off, which is the default. An error of your own or from a library such as Mongoose that is merely named `ValidationError` is logged like any other error.
 
 When the same failure can come from several routes, declare it once with [`defineErrors`](/docs/api-reference#defineerrors) and throw its factory from any route. Each thrown error is an `HttpError` with the code `PAYMENT_CARD_DECLINED` and the declared `why`, `fix` and `link`:
 

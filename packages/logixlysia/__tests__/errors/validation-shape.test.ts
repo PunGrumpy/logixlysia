@@ -1,4 +1,5 @@
 import { describe, expect, mock, test } from 'bun:test'
+import * as elysiaModule from 'elysia'
 import { Elysia, t } from 'elysia'
 import { logixlysia } from '../../src'
 import { normalizeLoggedError } from '../../src/utils/error'
@@ -472,5 +473,98 @@ describe('an error coded validation', () => {
 
     expect(error.name).toBe('ValidationError')
     expect(error.failedPaths).toEqual(['/email'])
+  })
+})
+
+// Only Elysia 2 exports the validator a route uses.
+const { Validator } = elysiaModule as unknown as {
+  Validator?: {
+    create: (schema: unknown) => { From: (value: unknown) => unknown }
+  }
+}
+
+describe("Elysia 2's validator called by the app", () => {
+  test.skipIf(Validator === undefined)(
+    'is summarised though its error names no part of the request',
+    () => {
+      let thrown: unknown
+      try {
+        Validator?.create(
+          t.Object({ password: t.String({ minLength: 8 }) })
+        ).From(body)
+      } catch (error) {
+        thrown = error
+      }
+      expect((thrown as { type?: unknown }).type).toBeUndefined()
+      // A minifier renames the class; the summary must not depend on it.
+      const minified = Object.defineProperties(thrown as Error, {
+        constructor: { value: { name: 'e' } },
+        name: { value: 'e' }
+      })
+
+      const { error, message } = normalizeLoggedError(minified, false)
+
+      expect(message).toBe('Validation failed (request): /password')
+      expect(error.stack).toBeUndefined()
+    }
+  )
+})
+
+class ValidationError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'ValidationError'
+  }
+}
+
+// The shape Mongoose and Sequelize give their errors.
+const libraryValidationError = (): Error =>
+  Object.assign(new Error('User validation failed: email is required'), {
+    errors: [{ message: 'email is required', path: 'email' }],
+    name: 'ValidationError'
+  })
+
+describe('an application error named ValidationError', () => {
+  test('keeps its message and stack', () => {
+    for (const logErrorPayload of [false, true]) {
+      for (const thrown of [
+        new ValidationError('email already registered'),
+        libraryValidationError()
+      ]) {
+        const { error, message } = normalizeLoggedError(thrown, logErrorPayload)
+
+        expect(message).toBe(thrown.message)
+        expect(error.name).toBe('ValidationError')
+        expect(error.stack).toBe(thrown.stack)
+        expect(error.failedPaths).toBeUndefined()
+      }
+    }
+  })
+
+  test('reaches the transports with its message and stack', async () => {
+    const transport = mock(
+      (_level: unknown, _message: unknown, _meta?: unknown) => {}
+    )
+    const thrown = new ValidationError('email already registered')
+    const app = new Elysia()
+      .use(
+        logixlysia({
+          config: {
+            disableFileLogging: true,
+            disableInternalLogger: true,
+            transports: [{ log: transport }]
+          }
+        })
+      )
+      .get('/signup', () => {
+        throw thrown
+      })
+
+    await app.handle(new Request('http://localhost/signup'))
+
+    expect(transport).toHaveBeenCalledTimes(1)
+    const [, message, meta] = transport.mock.calls[0] ?? []
+    expect(message).toBe('email already registered')
+    expect(meta).toMatchObject({ error: { stack: thrown.stack } })
   })
 })

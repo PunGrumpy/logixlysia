@@ -106,24 +106,29 @@ const app = new Elysia()
 
 await app.handle(new Request('http://localhost/orders/42'))
 
-memory.last() // { level, message, method, path, status, durationMs, requestId, context, error, meta, timestamp }
+memory.last() // { level, message, method, path, route, status, durationMs, requestId, context, error, meta, timestamp }
 await memory.waitFor(record => record.message === 'order loaded')
 ```
 
 ## `✨` Features
 
 - **Request context**: accumulate fields with `mergeContext` into a context tree. [Docs](https://logixlysia.vercel.app/docs/features/request-context)
+- **Matched route**: a record of a routed request carries `request.route`, the pattern Elysia matched such as `/users/:id`, so a backend can group by endpoint. [Docs](https://logixlysia.vercel.app/docs/features/transports#basic-transport)
 - **Presets**: `dev`, `prod`, and `json` output. [Docs](https://logixlysia.vercel.app/docs/features/presets)
 - **File logging**: writes to disk, rotates by size or age, and keeps rotated files by count or age. [Docs](https://logixlysia.vercel.app/docs/features/file-logging)
 - **Adapters**: nine built-in destinations, Axiom, Better Stack, ClickHouse, Datadog, HyperDX, Loki, OTLP, PostHog, and Sentry. [Docs](https://logixlysia.vercel.app/docs/adapters/overview)
 - **Serverless**: `waitUntil` keeps a function alive until each request's logs are delivered. [Docs](https://logixlysia.vercel.app/docs/configuration#waituntil)
 - **Sampling**: head and tail sampling controls log volume. [Docs](https://logixlysia.vercel.app/docs/features/sampling)
+- **Discard**: `log.discard()` drops the access line of a request whose handler found nothing worth keeping. [Docs](https://logixlysia.vercel.app/docs/features/filtering#dropping-one-requests-line)
 - **Enrichers**: add trace, user agent, geo, size, and deployment fields to every request. [Docs](https://logixlysia.vercel.app/docs/features/enrichers)
 - **Redaction**: `autoRedact` masks PII by pattern; `logixlysia/desertant` adds neural redaction. [Config docs](https://logixlysia.vercel.app/docs/configuration#autoredact), [Neural redaction docs](https://logixlysia.vercel.app/docs/integrations/desertant)
 - **Structured errors**: `HttpError` carries `why`, `fix`, and `link`. [Docs](https://logixlysia.vercel.app/docs/api-reference)
+- **Error catalog**: `defineErrors` declares each error's status, `why`, `fix`, and `link` once, for any route to throw. [Docs](https://logixlysia.vercel.app/docs/api-reference#defineerrors)
+- **Background jobs**: `runJob` logs work outside a request, and `log.fork()` runs work a handler does not wait for with its lines linked to the request. [Docs](https://logixlysia.vercel.app/docs/features/background-jobs)
 - **Request IDs**: read from the incoming request or generated, when `requestId` is on (the `prod` preset turns it on). [Docs](https://logixlysia.vercel.app/docs/features/request-id)
 - **OpenTelemetry**: trace correlation on the access log. [Docs](https://logixlysia.vercel.app/docs/integrations/otel)
 - **AI usage**: token counts and timings from AI SDK calls on the request's log. [Docs](https://logixlysia.vercel.app/docs/integrations/ai)
+- **AI cost**: pass a price table and each AI line also carries `costUsd`. [Docs](https://logixlysia.vercel.app/docs/integrations/ai#cost)
 - **Testing**: `logixlysia/testing` keeps typed, redacted records in memory so a test can assert on what a route logged. [Docs](https://logixlysia.vercel.app/docs/features/testing)
 - **WebSocket logging**: lifecycle logs via `wrapWs`. [Docs](https://logixlysia.vercel.app/docs/features/websocket)
 
