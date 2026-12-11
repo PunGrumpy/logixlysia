@@ -37,7 +37,7 @@ evlog's `include` and `exclude` map to `config.logFilter.include` and `config.lo
 
 evlog's `redact: true` maps to `config.autoRedact: true`, which the `prod` preset turns on for you. Put your own key names in `redactKeys` and your own value shapes in `redactPatterns`. See [`autoRedact`](/docs/configuration#autoredact).
 
-evlog's `waitUntil` maps to `config.waitUntil`, which takes the same function. See [`waitUntil`](/docs/configuration#waituntil).
+evlog's `waitUntil` maps to `config.waitUntil`, which takes the same function. On Vercel, evlog's Elysia plugin finds the request's `waitUntil` by itself when you pass none. Logixlysia does not, so pass `waitUntil` from `@vercel/functions` yourself, as below. See [`waitUntil`](/docs/configuration#waituntil).
 
 ```ts
 import { waitUntil } from '@vercel/functions'
@@ -65,6 +65,8 @@ logixlysia({
 | `log.set({ cart: { total: 99 } })` | `({ log }) => log.mergeContext({ cart: { total: 99 } })` | `store.logger.mergeContext(request, { cart: { total: 99 } })` |
 | `useLogger()` | `useLogger()` from `logixlysia` | `useLogger()` from `logixlysia` |
 
+evlog's Elysia plugin records the request's URL `path`. Logixlysia records `request.url`, and `request.route` when Elysia matched a route: the pattern, such as `/users/:id`. See [Transports](/docs/features/transports).
+
 ## Emitting the request log
 
 evlog's Elysia plugin emits the request's event by itself when the request ends. `log.emit()` is for a logger you created yourself, in a script or a worker:
@@ -78,6 +80,17 @@ Logixlysia emits the access log automatically once Elysia has produced the respo
 ```ts
 store.logger.info(request, 'handled manually')
 ```
+
+For a script or a worker, [`runJob`](/docs/features/background-jobs) writes one final line for the job, the way `log.emit()` ends a logger you created.
+
+## Forks, discarded requests and audit records
+
+| evlog | Logixlysia |
+| --- | --- |
+| `log.fork('label', fn)` | `log.fork('label', fn)`. `fn` receives the fork's logger as its argument, where evlog's takes none, and `useLogger()` inside it returns the same logger. The fork writes one line, `JOB /label`, with `parentRequestId` when [request ids](/docs/configuration#requestid) are on, or `parentRequest` (method and path) when they are off, where evlog sets `operation` and `_parentRequestId`. See [From a request](/docs/features/background-jobs#from-a-request) |
+| `log.discard()` | `log.discard()`. An error line, and an access line with a `4xx` or `5xx` status, are still written. Lines the handler logged itself were written as they happened and stay. In `runJob`, it drops the job's success line. See [Dropping one request's line](/docs/features/filtering#dropping-one-requests-line) |
+| `log.audit({ ... })` | No counterpart. Merge the record into the context with `log.mergeContext({ audit: { ... } })`, and with head sampling on, keep those requests with `tail.keep: ({ context }) => context.audit !== undefined`. There is no `log.audit.deny()` and no idempotency key, and `log.discard()` drops such a request's access line |
+| `identifyUser(log, session)` from `evlog/better-auth` | No package. Merge the session's user id with `log.mergeContext({ userId })`; see [Identifying the user](/docs/features/request-context#identifying-the-user) |
 
 ## AI metrics
 
@@ -112,7 +125,9 @@ mergeAIMetrics(store.logger, request, {
 })
 ```
 
-evlog's middleware option `cost` maps to `prices` on `aiMiddleware(log, { prices })`, and its `ai.estimatedCost` maps to `ai.costUsd`. evlog prices the request's total tokens at the last model's rate, while Logixlysia prices each call at its own model's rate and uses the cache rates; see [Cost](/docs/integrations/ai#cost).
+evlog's middleware option `cost` maps to `prices` on `aiMiddleware(log, { prices })`, and its `ai.estimatedCost` maps to Logixlysia's `ai.costUsd`. evlog uses its own `ai.costUsd` for a cost the runtime reports, which the Logixlysia middleware does not read. evlog prices the request's total tokens at the last model's rate, while Logixlysia prices each call at its own model's rate and uses the cache rates; see [Cost](/docs/integrations/ai#cost).
+
+`ai.toolCalls` lists the names of the tools the model asked for in both; see [Tools](/docs/integrations/ai#tools). evlog's `toolInputs` option, which records each call's input as well, has no counterpart.
 
 ## Tracing
 
@@ -132,7 +147,7 @@ evlog **drains** map to Logixlysia **adapters**, which are transports:
 | `evlog/loki` | `createLokiTransport()` from `logixlysia/loki` |
 | `evlog/otlp` | `createOtlpTransport()` from `logixlysia/otlp`. The drain's `semanticConventions` option maps to the option of the same name: Logixlysia adds the convention names next to its own attributes, and does not add a `deployment.environment.name` resource attribute, so pass that in `resourceAttributes` |
 | `evlog/posthog` | `createPostHogLogsTransport()` from `logixlysia/posthog`, which sends to PostHog Logs as the drain does by default. For the drain's `mode: 'events'`, use `createPostHogTransport()` |
-| `evlog/sentry` | `createSentryTransport()` from `logixlysia/sentry` |
+| `evlog/sentry` | `createSentryTransport()` from `logixlysia/sentry`. The drain's `issues: true` maps to the option of the same name, which sends an event for an `ERROR` record that has an `error` and a status of 500 or more, or no status; see [Issues](/docs/adapters/sentry#issues) |
 
 ```ts
 import logixlysia from 'logixlysia'
@@ -145,6 +160,8 @@ logixlysia({
   }
 })
 ```
+
+evlog's drain pipeline sends one batch at a time. A Logixlysia adapter does the same by default; set `maxConcurrentRequests` (up to 16) to have more requests in flight; batches can then arrive out of order. See [Adapters](/docs/adapters/overview).
 
 File logging is built in ([`logFilePath`](/docs/features/file-logging)) and `logixlysia/testing` has an in-memory transport for tests. Anything else without a matching adapter becomes a custom transport. Await your writer inside an `async` `log`, so `flush` and error reporting see its promise:
 
@@ -215,15 +232,28 @@ throw new HttpError(402, 'Card declined', {
 
 `code`, `why`, `fix`, and `link` appear in both the log and the response. `internal` appears only in the log.
 
-evlog's `defineErrorCatalog` maps to `defineErrors`: declare each error once and throw its factory, which builds an `HttpError` with the code `prefix + key`. The differences: there is no registry across modules, so pass a catalog to `listErrors` to list its codes; there are no tags and no client payload field; and a call site sets only `cause` and `internal`, not the message or the status.
+evlog's `defineErrorCatalog(prefix, entries, options)` maps to `defineErrors(entries, { prefix, ...options })`: declare each error once and throw its factory, which builds an `HttpError` with the code `prefix + key`. evlog joins them with a dot, so pass `prefix: 'billing.'` to keep a `billing` catalog's codes. Both take a catalog-wide `link`, a string or a function of the entry's `code` and `key`, that an entry's own `link` overrides, and an entry's `meta`, which is never logged or sent: Logixlysia reads it as `factory.meta` and `error.meta`, evlog as `factory.meta` and `error.definition.meta`. The differences: there is no registry across modules, so pass a catalog to `listErrors` to list its codes; there are no `tags` and no client `data` field; and a call site sets only `cause` and `internal`, not the message, the status or the other fields.
 
 ```ts
 import { defineErrors } from 'logixlysia'
 
-const PaymentErrors = defineErrors(
-  { CARD_DECLINED: { message: 'Card declined', status: 402 } },
-  { prefix: 'PAYMENT_' }
+// evlog: defineErrorCatalog('billing', { ... }, { link })
+const BillingErrors = defineErrors(
+  {
+    PAYMENT_DECLINED: {
+      message: 'Card declined',
+      meta: { retryable: false },
+      status: 402
+    }
+  },
+  {
+    link: ({ key }) => `https://docs.example.com/errors#${key.toLowerCase()}`,
+    prefix: 'billing.'
+  }
 )
 
-throw PaymentErrors.CARD_DECLINED({ internal: { gatewayCode: 'do_not_honor' } })
+// code: 'billing.PAYMENT_DECLINED'
+throw BillingErrors.PAYMENT_DECLINED({
+  internal: { gatewayCode: 'do_not_honor' }
+})
 ```

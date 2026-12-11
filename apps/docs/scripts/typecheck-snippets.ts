@@ -134,6 +134,16 @@ declare global {
   var user: any
   var order: any
   var userId: string
+  // The part of a Better Auth instance the docs call; better-auth is not installed.
+  var auth: {
+    api: {
+      getSession: (input: { headers: Headers }) => Promise<{
+        session: { id: string }
+        user: { id: string }
+      } | null>
+    }
+    handler: (request: Request) => Promise<Response>
+  }
 }
 
 export {}
