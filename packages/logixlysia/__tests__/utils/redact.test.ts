@@ -1114,6 +1114,19 @@ describe('isSensitiveKey', () => {
     expect(isSensitiveKey('tenant')).toBe(false)
   })
 
+  test('matches an extra key written in another case style, on every call', () => {
+    const extraKeys = ['customer_email']
+    for (let call = 0; call < 2; call += 1) {
+      expect(isSensitiveKey('customerEmail', extraKeys)).toBe(true)
+      expect(isSensitiveKey('Customer-Email', extraKeys)).toBe(true)
+      expect(isSensitiveKey('CUSTOMER_EMAIL', extraKeys)).toBe(true)
+      expect(isSensitiveKey('customer', extraKeys)).toBe(false)
+    }
+    expect(
+      redact({ customerEmail: 'v', customer: 'x' }, { keys: extraKeys })
+    ).toEqual({ customerEmail: '[REDACTED]', customer: 'x' })
+  })
+
   test('answers the same after many distinct names', () => {
     const distinctNames = 3000
     for (let index = 0; index < distinctNames; index += 1) {

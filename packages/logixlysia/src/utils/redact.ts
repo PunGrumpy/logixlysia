@@ -252,6 +252,21 @@ const SENSITIVE_BY_DEFAULT_MAX = 1024
 const SENSITIVE_BY_DEFAULT_KEY_LENGTH = 64
 const sensitiveByDefault = new Map<string, boolean>()
 
+/**
+ * `redactKeys` is one array for the plugin's life and is checked against every
+ * record key, query name and header, so it is normalised once per array.
+ */
+const normalizedExtraKeys = new WeakMap<readonly string[], Set<string>>()
+
+const normalizeExtraKeys = (extraKeys: readonly string[]): Set<string> => {
+  let normalized = normalizedExtraKeys.get(extraKeys)
+  if (normalized === undefined) {
+    normalized = new Set(extraKeys.map(normalizeKeyName))
+    normalizedExtraKeys.set(extraKeys, normalized)
+  }
+  return normalized
+}
+
 export const isSensitiveKey = (
   key: string,
   extraKeys?: readonly string[]
@@ -269,8 +284,7 @@ export const isSensitiveKey = (
   if (sensitive || extraKeys === undefined || extraKeys.length === 0) {
     return sensitive
   }
-  const normalized = normalizeKeyName(key)
-  return extraKeys.some(extraKey => normalizeKeyName(extraKey) === normalized)
+  return normalizeExtraKeys(extraKeys).has(normalizeKeyName(key))
 }
 
 /** pino redact paths for every default and extra key: top-level and one nesting level. */
