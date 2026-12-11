@@ -83,11 +83,7 @@ class FileSinkImpl implements FileSink {
       resolvers: [{ reject, resolve }]
     }
     this.pendingBatch = batch
-
-    queueMicrotask(() => {
-      this.pendingBatch = null
-      this.flushChain = this.flushAfter(this.flushChain, batch)
-    })
+    this.flushChain = this.flushAfter(this.flushChain, batch)
 
     return promise
   }
@@ -97,6 +93,9 @@ class FileSinkImpl implements FileSink {
     batch: PendingBatch
   ): Promise<void> {
     await settle(prior)
+    // Lines that arrived while the previous batch was being written joined
+    // this one; close it now so later lines start the next batch.
+    this.pendingBatch = null
     await this.flushBatch(batch)
   }
 
@@ -242,19 +241,12 @@ class FileSinkImpl implements FileSink {
   }
 
   async flush(): Promise<void> {
-    // write() chains onto flushChain from a microtask, so yield once before
-    // reading the chain or a write issued in the same tick would be missed.
-    await Promise.resolve()
     await this.flushChain
     // Read after the chain: a batch it just wrote may have queued an archive.
     await archivesSettled(this.filePath)
   }
 
   async close(): Promise<void> {
-    // Same yield as flush(): a batch still pending when close() was called,
-    // including lines that join it later in this tick, is chained ahead of
-    // the close. A write that starts a new batch after this call goes behind.
-    await Promise.resolve()
     const closed = this.closeAfter(this.flushChain)
     // A handle that fails to close rejects this call, not a later flush().
     const step = settle(closed)
