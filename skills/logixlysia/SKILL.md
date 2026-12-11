@@ -403,6 +403,8 @@ try {
 }
 ```
 
+The `link` option gives every entry without its own `link` a docs URL: a string is used as it is, and a function `({ code, key }) => string` builds one per entry. An entry's `meta` (a readonly record) is on the factory and on each error it builds as `.meta`, typed from the definition, for your own code to read; it is never logged or sent to the client.
+
 `listErrors(PaymentErrors)` returns each code with its status and client-facing fields as plain data, for a docs page.
 
 `logixlysia/errors` exports `HttpError`, `isHttpErrorPayload`, `defineErrors` and `listErrors` without pulling in Elysia or pino; use it in shared or client code.
