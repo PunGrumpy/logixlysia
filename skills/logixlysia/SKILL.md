@@ -209,7 +209,7 @@ When writing or modifying code relating to Logixlysia:
 
 ## 7. Destinations
 
-Each built-in destination is a factory imported from its own subpath, e.g. `logixlysia/axiom`. Pass the result to `config.transports`. Set `useTransportsOnly: true` to skip console and file output and ship only to transports. `config.onError` receives sink failures (`transport`, `file`, `rotation`, `enricher`, `sampling`, `shutdown`, `format`) instead of the rate-limited stderr fallback. Every record carries `request.route`, the route pattern Elysia matched such as `/users/:id`, when a route matched, so a backend can group by endpoint rather than by URL. On Elysia 2 only a path with a parameter or a wildcard has one.
+Each built-in destination is a factory imported from its own subpath, e.g. `logixlysia/axiom`. Pass the result to `config.transports`. Set `useTransportsOnly: true` to skip console and file output and ship only to transports. `config.onError` receives sink failures (`transport`, `file`, `rotation`, `enricher`, `sampling`, `shutdown`, `format`) instead of the rate-limited stderr fallback. Every record carries `request.route`, the route pattern Elysia matched such as `/users/:id`, when a route matched, so a backend can group by endpoint rather than by URL. On Elysia 2 a WebSocket upgrade has none, and before `2.0.0-rc.9` neither does a static route such as `/health`.
 
 ```typescript
 import { logixlysia } from 'logixlysia'

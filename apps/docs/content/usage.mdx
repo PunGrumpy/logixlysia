@@ -21,7 +21,7 @@ What changes on Elysia 2:
 
 - A `.ws()` route needs Elysia's WebSocket capability, `.use(websocket())` from `elysia/websocket`, and a socket handler reads `log` and `store` from the socket itself (`ws.log`) rather than from `ws.data`.
 - The app no longer has a `store` property. Read `store` in a handler, or take pino from the plugin instance: `logixlysia().store.pino`.
-- A record's `request.route` is set only for a route with a parameter or a wildcard, such as `/users/:id`. Elysia 2 reports no matched route for a static route such as `/health`, or for a WebSocket upgrade, so those records have no `route`.
+- Elysia 2 reports no matched route for a WebSocket upgrade, so its records have no `request.route`. Before `2.0.0-rc.9` it also reports none for a static route such as `/health`, so there only a route with a parameter or a wildcard, such as `/users/:id`, has one.
 - The plugin's TypeScript types still describe Elysia 1.4, so `log` and `store` are not yet part of a handler's context type on Elysia 2. They are there at runtime.
 
 The plugin registers an `onAfterResponse` hook, and on Elysia 2 any such hook changes what Elysia itself sends, with or without the plugin:
