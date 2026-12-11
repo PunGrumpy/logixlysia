@@ -737,7 +737,13 @@ const notifyDropped = (
   }
 }
 
+/** The whole time a process waits for its adapters before it exits. */
 const EXIT_SEND_TIMEOUT_MS = 5000
+/**
+ * `beforeExit` firings that may send. A listener that logs on every firing
+ * would otherwise keep the process alive one round trip at a time.
+ */
+const MAX_EXIT_SENDS = 3
 
 /**
  * Queues that hold entries, buffered or in flight. Their interval timer and
@@ -746,16 +752,35 @@ const EXIT_SEND_TIMEOUT_MS = 5000
  */
 const holdingEntries = new Set<(signal: AbortSignal) => Promise<void>>()
 let exitListenerAdded = false
+let exitSends = 0
+let exitDeadlineAt = 0
 
 const sendHeldEntries = async (): Promise<void> => {
+  // Last in line for the next firing, so a listener that logs as the process
+  // is about to exit runs first, and what it logs is sent or reported.
+  process.off('beforeExit', sendHeldEntries)
+  process.on('beforeExit', sendHeldEntries)
   if (holdingEntries.size === 0) {
     return
   }
+  exitDeadlineAt ||= Date.now() + EXIT_SEND_TIMEOUT_MS
+  const left = exitDeadlineAt - Date.now()
   const deadline = new AbortController()
+  if (left <= 0 || exitSends >= MAX_EXIT_SENDS) {
+    // Gives up at once and schedules nothing, so the process exits now. A
+    // copy, because an `onDropped` that logs registers its queue again.
+    const sends = [...holdingEntries]
+    deadline.abort()
+    for (const send of sends) {
+      send(deadline.signal)
+    }
+    return
+  }
+  exitSends += 1
   // A referenced timer, not `AbortSignal.timeout`: Bun 1.3 exits after
   // `beforeExit` unless a handle is open when the listener returns, and a
   // queue's first request starts a microtask later.
-  const timer = setTimeout(() => deadline.abort(), EXIT_SEND_TIMEOUT_MS)
+  const timer = setTimeout(() => deadline.abort(), left)
   try {
     await Promise.allSettled(
       Array.from(holdingEntries, send => send(deadline.signal))
@@ -1173,10 +1198,15 @@ export const createBatchQueue = (input: {
     }
   }
 
-  /** Sends what the queue holds before the process exits, and leaves it open. */
+  /**
+   * Sends what the queue holds before the process exits, and leaves it open.
+   * With `signal` already aborted it gives up in this turn.
+   */
   const sendOnExit = async (signal: AbortSignal): Promise<void> => {
     try {
-      const lost = await sendOrGiveUp(signal, 'send-failed')
+      const lost = signal.aborted
+        ? abandon('send-failed')
+        : await sendOrGiveUp(signal, 'send-failed')
       if (lost > 0) {
         report(
           transportError(
