@@ -798,8 +798,13 @@ export const createBatchQueue = (input: {
       return false
     }
     batch.ended = true
-    if (end.outcome === 'delivered') {
+    if (end.outcome === 'delivered' && onHold()) {
       heldUntil = 0
+      if (timer) {
+        // It was armed for the end of the hold.
+        clearTimeout(timer)
+        armTimer()
+      }
     }
     if (end.outcome === 'failed') {
       notifyDropped(input.onDropped, batch.entries.length, 'send-failed')
