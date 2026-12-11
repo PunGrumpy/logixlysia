@@ -1282,7 +1282,9 @@ export const flushLogixlysia = (
 export { resolveOptions } from './config/resolve-options'
 export { useLogger } from './context/storage'
 export type {
+  CatalogError,
   ErrorCatalog,
+  ErrorCatalogLink,
   ErrorDefinition,
   ErrorFactory,
   ErrorFactoryInit,

@@ -3,6 +3,7 @@
 exports[`published declaration files a NodeNext consumer of every subpath compiles against dist 1`] = `
 {
   ".": [
+    "CatalogError",
     "DeepPartial",
     "EmptyElysiaSlot",
     "Enricher",
@@ -10,6 +11,7 @@ exports[`published declaration files a NodeNext consumer of every subpath compil
     "EnricherLike",
     "EnricherResponseInput",
     "ErrorCatalog",
+    "ErrorCatalogLink",
     "ErrorDefinition",
     "ErrorFactory",
     "ErrorFactoryInit",
@@ -118,7 +120,9 @@ exports[`published declaration files a NodeNext consumer of every subpath compil
     "userAgentEnricher",
   ],
   "./errors": [
+    "CatalogError",
     "ErrorCatalog",
+    "ErrorCatalogLink",
     "ErrorDefinition",
     "ErrorFactory",
     "ErrorFactoryInit",
@@ -186,6 +190,7 @@ exports[`published declaration files a NodeNext consumer of every subpath compil
 exports[`published declaration files a Bundler consumer of every subpath compiles against dist 1`] = `
 {
   ".": [
+    "CatalogError",
     "DeepPartial",
     "EmptyElysiaSlot",
     "Enricher",
@@ -193,6 +198,7 @@ exports[`published declaration files a Bundler consumer of every subpath compile
     "EnricherLike",
     "EnricherResponseInput",
     "ErrorCatalog",
+    "ErrorCatalogLink",
     "ErrorDefinition",
     "ErrorFactory",
     "ErrorFactoryInit",
@@ -301,7 +307,9 @@ exports[`published declaration files a Bundler consumer of every subpath compile
     "userAgentEnricher",
   ],
   "./errors": [
+    "CatalogError",
     "ErrorCatalog",
+    "ErrorCatalogLink",
     "ErrorDefinition",
     "ErrorFactory",
     "ErrorFactoryInit",

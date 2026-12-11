@@ -458,7 +458,10 @@ Declares each error once and returns one factory per entry.
 ```ts check=skip
 function defineErrors(
   definitions: Record<string, ErrorDefinition>,
-  options?: { prefix?: string }
+  options?: {
+    prefix?: string
+    link?: string | ((entry: { code: string; key: string }) => string)
+  }
 ): ErrorCatalog
 
 interface ErrorDefinition {
@@ -467,6 +470,7 @@ interface ErrorDefinition {
   why?: string
   fix?: string
   link?: string
+  meta?: Readonly<Record<string, unknown>>
 }
 ```
 
@@ -510,7 +514,32 @@ app.post('/pay', () => {
 - A factory takes `params` exactly when its `message` is a function; TypeScript requires them then and rejects them otherwise.
 - The call site may add only `cause` and `internal`, both log-only. It cannot change the `code`, `status`, `message`, `why`, `fix` or `link`.
 - Every factory error has a `code`, so it answers with the JSON body shown under [`HttpError`](#httperror).
-- `defineErrors` throws when it runs if a `status` is not an integer from 400 to 599, a `message` is not a string or a function, `why`, `fix` or `link` is not a string, or an entry has a field other than these five.
+- The `link` option sets the `link` of every entry that has none of its own. A string is used as it is, for one page that lists every error; a function gets each entry's `code` and `key` and returns its URL. An entry's own `link` always wins.
+- `meta` is data for your own code, such as a retry hint. It is on the factory (`PaymentErrors.CARD_DECLINED.meta`) and on every error it builds (`error.meta`), typed from the definition. It is never logged, never in the response and never in `listErrors`.
+- `defineErrors` throws when it runs if a `status` is not an integer from 400 to 599, a `message` is not a string or a function, `why`, `fix` or `link` is not a string, `meta` is not an object, an entry has a field other than these six, or the `link` option is not a string or a function returning a string.
+
+```ts
+import { defineErrors } from 'logixlysia'
+
+const AccountErrors = defineErrors(
+  {
+    LOCKED: {
+      message: 'Account locked',
+      meta: { retryable: false },
+      status: 423
+    },
+    RATE_LIMITED: {
+      message: 'Too many requests',
+      meta: { retryable: true },
+      status: 429
+    }
+  },
+  { link: ({ code }) => `https://docs.example.com/errors#${code}` }
+)
+
+AccountErrors.LOCKED().link // 'https://docs.example.com/errors#LOCKED'
+AccountErrors.RATE_LIMITED().meta.retryable // true
+```
 
 #### `listErrors`
 
