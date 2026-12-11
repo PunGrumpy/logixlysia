@@ -2334,6 +2334,50 @@ describe('a Retry-After answer', () => {
     await queue.close()
   })
 
+  test('a shorter Retry-After does not cut a longer hold short', async () => {
+    const answers: PromiseWithResolvers<void>[] = []
+    const sends: string[] = []
+    const queue = createBatchQueue({
+      flushIntervalMs: 10_000,
+      maxBatchSize: 1,
+      maxConcurrentRequests: 2,
+      name: 'Test',
+      onError: quiet,
+      send: entries => {
+        sends.push(entries.map(each => each.message).join(','))
+        const answer: PromiseWithResolvers<void> = Promise.withResolvers()
+        answers.push(answer)
+        return answer.promise
+      }
+    })
+    queue.push(entry({ message: 'a' }))?.catch(quiet)
+    queue.push(entry({ message: 'b' }))?.catch(quiet)
+    await waitFor(() => sends.length === 2)
+
+    answers[0]?.reject(
+      Object.defineProperty(new Error('HTTP 429'), 'retryAfterMs', {
+        value: 3_600_000
+      })
+    )
+    await sleep(10)
+    answers[1]?.reject(
+      Object.defineProperty(new Error('HTTP 429'), 'retryAfterMs', {
+        value: 20
+      })
+    )
+    await sleep(60)
+    queue.push(entry({ message: 'c' }))?.catch(quiet)
+    await sleep(50)
+
+    expect(sends).toEqual(['a', 'b'])
+    const closed = queue.close().catch(quiet)
+    await waitFor(() => sends.length === 3)
+    for (const answer of answers) {
+      answer.resolve()
+    }
+    await closed
+  })
+
   test('a send that ends with a full batch waiting starts no send during the hold', async () => {
     const first: PromiseWithResolvers<void> = Promise.withResolvers()
     const sends: number[] = []

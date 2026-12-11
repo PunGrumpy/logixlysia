@@ -877,7 +877,12 @@ export const createBatchQueue = (input: {
           ? (error as { retryAfterMs?: unknown }).retryAfterMs
           : undefined
       if (typeof retryAfterMs === 'number' && retryAfterMs > 0) {
-        heldUntil = Date.now() + Math.min(retryAfterMs, MAX_RETRY_HOLD_MS)
+        // A shorter answer from a request that was already in flight does not
+        // cut short a longer hold.
+        heldUntil = Math.max(
+          heldUntil,
+          Date.now() + Math.min(retryAfterMs, MAX_RETRY_HOLD_MS)
+        )
       }
       if (endBatch(batch, { outcome: 'failed' })) {
         if (!background) {
