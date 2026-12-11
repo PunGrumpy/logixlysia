@@ -51,6 +51,8 @@ export interface NormalizedLoggedError {
   message: string
 }
 
+// `type` is the part of the request that failed; Elysia 2's exported
+// `Validator` leaves it out when the app calls it directly.
 const isElysia2ValidationShape = (value: Error): boolean => {
   const { code, errors, type } = value as {
     code?: unknown
@@ -58,7 +60,9 @@ const isElysia2ValidationShape = (value: Error): boolean => {
     type?: unknown
   }
   return (
-    code === 'validation' && typeof type === 'string' && Array.isArray(errors)
+    code === 'validation' &&
+    (type === undefined || typeof type === 'string') &&
+    Array.isArray(errors)
   )
 }
 
@@ -72,16 +76,12 @@ const isValidationErrorLike = (
   value?: unknown
 } =>
   value instanceof Error &&
-  // `code` is Elysia's minification-safe discriminant — `.name` and
-  // `.constructor.name` both degrade to a mangled string under bundler
-  // minification (e.g. `bun build --minify`, esbuild), so `code` must be
-  // checked too or validation bodies silently re-leak in that build mode.
+  // Told apart by `code`, not by name: a minifier renames Elysia's class, and
+  // Mongoose, Sequelize and apps name their own errors `ValidationError`.
   // Elysia 1.x spells it `VALIDATION`, 2.x `validation`; an app's own error
   // may use the lowercase one too, so 2.x's also needs Elysia's own fields.
   ((value as { code?: unknown }).code === 'VALIDATION' ||
-    isElysia2ValidationShape(value) ||
-    value.name === 'ValidationError' ||
-    value.constructor?.name === 'ValidationError')
+    isElysia2ValidationShape(value))
 
 const textOf = (failure: unknown, key: string): string => {
   if (typeof failure !== 'object' || failure === null || !(key in failure)) {
