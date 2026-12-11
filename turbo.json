@@ -29,6 +29,10 @@
         "$TURBO_ROOT$/skills/logixlysia/SKILL.md"
       ]
     },
+    "docs#test": {
+      "dependsOn": [],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/scripts/**"]
+    },
     "dev": {
       "cache": false,
       "persistent": true
