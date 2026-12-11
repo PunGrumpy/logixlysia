@@ -44,6 +44,8 @@ interface PendingBatch {
 
 type RotationTrigger = 'interval' | 'size'
 
+const MAX_WRITE_BYTES = 1024 * 1024
+
 const sinks = new Map<string, FileSink>()
 
 class FileSinkImpl implements FileSink {
@@ -83,11 +85,7 @@ class FileSinkImpl implements FileSink {
       resolvers: [{ reject, resolve }]
     }
     this.pendingBatch = batch
-
-    queueMicrotask(() => {
-      this.pendingBatch = null
-      this.flushChain = this.flushAfter(this.flushChain, batch)
-    })
+    this.flushChain = this.flushAfter(this.flushChain, batch)
 
     return promise
   }
@@ -97,7 +95,50 @@ class FileSinkImpl implements FileSink {
     batch: PendingBatch
   ): Promise<void> {
     await settle(prior)
-    await this.flushBatch(batch)
+    // Lines that arrived while the previous batch was being written joined
+    // this one; close it now so later lines start the next batch.
+    this.pendingBatch = null
+    await this.flushInParts(batch)
+  }
+
+  // A batch holds everything logged while the previous write was in flight,
+  // which on a slow disk can be a long backlog. Writing it in parts keeps the
+  // size check after each write rotating where one write per line would.
+  private async flushInParts(batch: PendingBatch): Promise<void> {
+    const count = this.linesInNextWrite(batch.lines)
+    if (count >= batch.lines.length) {
+      await this.flushBatch(batch)
+      return
+    }
+    await this.flushBatch({
+      lines: batch.lines.slice(0, count),
+      resolvers: batch.resolvers.slice(0, count)
+    })
+    await this.flushInParts({
+      lines: batch.lines.slice(count),
+      resolvers: batch.resolvers.slice(count)
+    })
+  }
+
+  // Ends a write at the line that carries the file past maxSize, and before
+  // the line that would take it past MAX_WRITE_BYTES. Always at least one.
+  private linesInNextWrite(lines: string[]): number {
+    const { maxSize } = this.latestOptions.logRotation ?? {}
+    const room =
+      maxSize === undefined
+        ? Number.POSITIVE_INFINITY
+        : parseSize(maxSize) - this.bytesWritten
+    let bytes = 0
+    for (const [index, line] of lines.entries()) {
+      bytes += Buffer.byteLength(line)
+      if (bytes > MAX_WRITE_BYTES && index > 0) {
+        return index
+      }
+      if (bytes > room) {
+        return index + 1
+      }
+    }
+    return lines.length
   }
 
   private async flushBatch(batch: PendingBatch): Promise<void> {
@@ -242,19 +283,12 @@ class FileSinkImpl implements FileSink {
   }
 
   async flush(): Promise<void> {
-    // write() chains onto flushChain from a microtask, so yield once before
-    // reading the chain or a write issued in the same tick would be missed.
-    await Promise.resolve()
     await this.flushChain
     // Read after the chain: a batch it just wrote may have queued an archive.
     await archivesSettled(this.filePath)
   }
 
   async close(): Promise<void> {
-    // Same yield as flush(): a batch still pending when close() was called,
-    // including lines that join it later in this tick, is chained ahead of
-    // the close. A write that starts a new batch after this call goes behind.
-    await Promise.resolve()
     const closed = this.closeAfter(this.flushChain)
     // A handle that fails to close rejects this call, not a later flush().
     const step = settle(closed)
