@@ -93,7 +93,7 @@ By default, requests are sent one at a time, so entries arrive in the order they
 
 ### Counting lost entries
 
-`onDropped` receives `{ count, reason }` each time entries are lost. `reason` is `'queue-full'` when too many entries were already waiting (`count` is `1`, whichever entry was dropped), `'send-failed'` when a request failed after its retries (`count` is the size of that batch), `'rejected'` when the backend answered with success and reported that it did not store part of the batch (`count` is how many it rejected; the OTLP, HyperDX and Axiom adapters and the PostHog Logs transport read this; the Loki adapter counts the lines a `400` says Loki dropped from a push it otherwise stored, and quotes Loki's answer in `onError` only when `LOGIXLYSIA_DEBUG_TRANSPORT_ERRORS=1` is set) or answered `413` to a single record of a batch that was split (`count` is `1`), and `'closed'` for a `log()` after `close()` (`count` is `1`) and for the entries a close still held when its deadline passed (`count` is all of them, in one call). A rejected batch is not retried, and its explanation reaches the adapter's `onError`.
+`onDropped` receives `{ count, reason }` each time entries are lost. `reason` is `'queue-full'` when too many entries were already waiting (`count` is `1`, whichever entry was dropped), `'send-failed'` when a request failed after its retries (`count` is the size of that batch) or when a process that ends on its own gave up on what the adapter still held after five seconds, `'rejected'` when the backend answered with success and reported that it did not store part of the batch (`count` is how many it rejected; the OTLP, HyperDX and Axiom adapters and the PostHog Logs transport read this; the Loki adapter counts the lines a `400` says Loki dropped from a push it otherwise stored, and quotes Loki's answer in `onError` only when `LOGIXLYSIA_DEBUG_TRANSPORT_ERRORS=1` is set) or answered `413` to a single record of a batch that was split (`count` is `1`), and `'closed'` for a `log()` after `close()` (`count` is `1`) and for the entries a close still held when its deadline passed (`count` is all of them, in one call). A rejected batch is not retried, and its explanation reaches the adapter's `onError`.
 
 ```ts
 let lost = 0
@@ -152,7 +152,7 @@ When the app stops, the plugin starts flushing every transport and the file sink
 What that does not cover:
 
 - `SIGKILL`, or a crash — nothing runs.
-- A process that exits through `process.exit()` or a signal without calling `app.stop()`, including a bare `SIGINT` with no handler. A process that ends on its own because nothing is left to do is covered: each adapter sends what it still buffers first, waiting at most five seconds, and reports what it gave up through `onDropped` as `closed`.
+- A process that exits through `process.exit()` or a signal without calling `app.stop()`, including a bare `SIGINT` with no handler. A process that ends on its own because nothing is left to do is covered: each adapter first sends what it still holds, buffered or waiting to retry, within five seconds, and reports what it gave up through `onDropped` as `send-failed`. The adapter stays open, so a `beforeExit` listener of yours can still log.
 - A serverless function frozen between invocations, unless you pass the platform's `waitUntil` as [`waitUntil`](/docs/configuration#waituntil).
 
 Signals are yours to handle, because a library that installs its own handlers fights the rest of your process. This handler stops the app, flushes and closes within 8 seconds, then exits:
