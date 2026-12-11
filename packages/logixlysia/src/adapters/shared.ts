@@ -746,6 +746,12 @@ const EXIT_SEND_TIMEOUT_MS = 5000
  * firing would otherwise keep the process alive one round trip at a time.
  */
 const MAX_EXIT_SENDS = 3
+/**
+ * How long after the event loop first empties the adapters may still send
+ * before exit. The budget above starts over when the process keeps running,
+ * and the adapter's own sockets can look like that, so this never does.
+ */
+const EXIT_SEND_WINDOW_MS = 10_000
 
 interface HeldQueue {
   /** Sends what the queue holds, and gives up its requests when `signal` aborts. */
@@ -765,10 +771,12 @@ let exitListenersAdded = false
 /**
  * The send before exit, shared by every queue. Once `spent`, a queue starts
  * no send on its own except on its interval timer, so nothing it starts can
- * hold a process that is exiting.
+ * hold a process that is exiting. Once `over`, no round starts again.
  */
 const exitBudget = {
+  closesAt: 0,
   deadlineAt: 0,
+  over: false,
   sends: 0,
   spent: false
 }
@@ -780,25 +788,29 @@ let stillRunning: ReturnType<typeof setTimeout> | undefined
 
 /**
  * Starts the budget over if the process keeps running: an unref'd timer
- * fires only while something else holds the event loop open.
+ * fires only while something else holds the event loop open. Once exit
+ * sending is over, it only lets the queues send on their own again.
  */
 const resetIfStillRunning = (): void => {
   clearTimeout(stillRunning)
   stillRunning = setTimeout(() => {
-    exitBudget.deadlineAt = 0
-    exitBudget.sends = 0
     exitBudget.spent = false
+    if (!exitBudget.over) {
+      exitBudget.deadlineAt = 0
+      exitBudget.sends = 0
+    }
   }, 1)
   stillRunning.unref?.()
 }
 
 const sendHeldEntries = async (): Promise<void> => {
-  if (heldQueues.size === 0) {
+  if (heldQueues.size === 0 || exitBudget.over) {
     return
   }
   const now = Date.now()
+  exitBudget.closesAt ||= now + EXIT_SEND_WINDOW_MS
   exitBudget.deadlineAt ||= now + EXIT_SEND_TIMEOUT_MS
-  const left = exitBudget.deadlineAt - now
+  const left = Math.min(exitBudget.deadlineAt, exitBudget.closesAt) - now
   if (left <= 0 || exitBudget.sends >= MAX_EXIT_SENDS) {
     // Holds nothing open: if the process ends now, the `exit` listener
     // reports what is left; if it keeps running, the interval timers send it.
@@ -816,8 +828,10 @@ const sendHeldEntries = async (): Promise<void> => {
   // queue's first request starts a microtask later.
   const timer = setTimeout(() => {
     // Before the abort, so a hook that logs while requests are given up
-    // starts no send that outlives the budget.
+    // starts no send that outlives the budget. A backend that did not answer
+    // in time is not tried again before exit.
     exitBudget.spent = true
+    exitBudget.over = true
     deadline.abort()
   }, left)
   try {

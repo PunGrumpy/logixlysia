@@ -30,6 +30,8 @@ import { stubFetch } from './helpers'
 
 const packageRoot = path.join(import.meta.dir, '..', '..')
 const MAX_EXIT_MS = 5000
+/** How long the adapters wait for a backend before a process exits. */
+const EXIT_SEND_MS = 5000
 /** Ends the endless error body so an unbounded read fails the test instead of exhausting memory. */
 const MAX_TEST_PULLS = 256
 
@@ -1571,6 +1573,71 @@ describe('a process that ends on its own', () => {
         'dropped:1:send-failed\ndropped:1:send-failed\nerror:[logixlysia] test transport: could not send 2 entries before the process exited\n'
       )
       expect(proc.exitCode).toBe(0)
+    },
+    CHILD_PROCESS_TIMEOUT_MS
+  )
+
+  test(
+    'after a round a backend did not answer in time, no round starts again',
+    () => {
+      const script = exitScript({
+        end: `let fires = 0
+      process.on('beforeExit', () => {
+        fires += 1
+        transport.log('INFO', 'exiting', {})
+        if (fires <= 3) setTimeout(() => {}, 20)
+      })
+      process.on('exit', () => console.log('requests:' + count))`,
+        fetch: `() => {
+        count += 1
+        return new Promise(() => {})
+      }`,
+        options: 'timeout: 60_000, onError: () => {}'
+      })
+      const startedAt = performance.now()
+      const proc = spawnSync(['bun', '-e', script], {
+        cwd: packageRoot,
+        timeout: CHILD_PROCESS_TIMEOUT_MS
+      })
+      const elapsedMs = performance.now() - startedAt
+
+      expect(proc.stdout.toString()).toBe('requests:1\n')
+      expect(proc.exitCode).toBe(0)
+      expect(elapsedMs).toBeLessThan(EXIT_SEND_MS + MAX_EXIT_MS)
+    },
+    CHILD_PROCESS_TIMEOUT_MS
+  )
+
+  test(
+    'no round starts ten seconds after the event loop first emptied',
+    () => {
+      const script = exitScript({
+        end: `let fires = 0
+      process.on('beforeExit', () => {
+        fires += 1
+        if (fires <= 3) {
+          transport.log('INFO', 'job ' + fires, {})
+          setTimeout(() => {}, 4100)
+        }
+      })
+      process.on('exit', () => console.log('requests:' + count))`,
+        fetch: `async () => {
+        count += 1
+        await new Promise(resolve => setTimeout(resolve, 4000))
+        return new Response('')
+      }`,
+        options: 'timeout: 60_000, onError: () => {}'
+      })
+      const startedAt = performance.now()
+      const proc = spawnSync(['bun', '-e', script], {
+        cwd: packageRoot,
+        timeout: CHILD_PROCESS_TIMEOUT_MS
+      })
+      const elapsedMs = performance.now() - startedAt
+
+      expect(proc.stdout.toString()).toBe('requests:3\n')
+      expect(proc.exitCode).toBe(0)
+      expect(elapsedMs).toBeLessThan(3 * EXIT_SEND_MS)
     },
     CHILD_PROCESS_TIMEOUT_MS
   )
