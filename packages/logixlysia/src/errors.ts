@@ -163,9 +163,16 @@ export class HttpError extends Error {
 /** One entry of {@link defineErrors}. The log level follows from `status`. */
 export interface ErrorDefinition {
   fix?: string
+  /** Documentation URL for this entry; wins over the catalog's `link`. */
   link?: string
   /** The client-facing message, or a function that builds it from the factory's params. */
   message: string | ((params: never) => string)
+  /**
+   * Data for your own code that maps the error, such as a retry hint. Read it
+   * from the factory or the error it builds; it is never logged or sent to the
+   * client.
+   */
+  meta?: Readonly<Record<string, unknown>>
   /** An HTTP error status, 400 to 599. */
   status: number
   why?: string
@@ -173,6 +180,16 @@ export interface ErrorDefinition {
 
 /** What a call site may add to an error from a catalog. */
 export type ErrorFactoryInit = Pick<HttpErrorInit, 'cause' | 'internal'>
+
+/** The `meta` of entry `D`, or `undefined` when the entry declares none. */
+type ErrorMeta<D extends ErrorDefinition> = D extends { meta: infer M }
+  ? M
+  : undefined
+
+/** An error from a {@link defineErrors} factory: an `HttpError` with its entry's `meta`. */
+export type CatalogError<M = unknown> = HttpError & {
+  readonly meta: M
+}
 
 type ErrorFactoryArgs<D extends ErrorDefinition> = D['message'] extends (
   params: infer P
@@ -182,20 +199,34 @@ type ErrorFactoryArgs<D extends ErrorDefinition> = D['message'] extends (
 
 export interface ErrorFactory<
   D extends ErrorDefinition = ErrorDefinition,
-  C extends string = string
+  C extends string = string,
+  M = unknown
 > {
-  (...args: ErrorFactoryArgs<D>): HttpError
+  (...args: ErrorFactoryArgs<D>): CatalogError<M>
   readonly code: C
   /** True for an `HttpError` with this entry's `code`. */
   readonly is: (error: unknown) => error is HttpError
+  readonly meta: M
   readonly status: number
 }
+
+/**
+ * The catalog-wide documentation URL of {@link defineErrors}: one URL for
+ * every entry, or a function that builds each entry's URL.
+ */
+export type ErrorCatalogLink =
+  | string
+  | ((entry: { code: string; key: string }) => string)
 
 export type ErrorCatalog<
   T extends Record<string, ErrorDefinition>,
   Prefix extends string
 > = {
-  readonly [K in keyof T & string]: ErrorFactory<T[K], `${Prefix}${K}`>
+  readonly [K in keyof T & string]: ErrorFactory<
+    T[K],
+    `${Prefix}${K}`,
+    ErrorMeta<T[K]>
+  >
 }
 
 /** One entry of {@link listErrors}: client-safe data, never `internal`. */
@@ -214,6 +245,7 @@ const MAX_ERROR_STATUS = 599
 const OPTIONAL_TEXT_FIELDS = ['why', 'fix', 'link'] as const
 const DEFINITION_FIELDS = new Set<string>([
   'message',
+  'meta',
   'status',
   ...OPTIONAL_TEXT_FIELDS
 ])
@@ -262,6 +294,9 @@ const checkDefinition = (key: string, definition: unknown): void => {
       fail(`${field} must be a string, got ${describeType(record[field])}`)
     }
   }
+  if (record.meta !== undefined && describeType(record.meta) !== 'object') {
+    fail(`meta must be an object, got ${describeType(record.meta)}`)
+  }
   // A field with no effect would be dropped without a word, and rejecting it
   // in a later release would break the catalogs that carry it.
   const unknown = Object.keys(record).find(
@@ -288,9 +323,9 @@ const toListEntry = (
 }
 
 const createFactory = (code: string, definition: ErrorDefinition) => {
-  const { fix, link, message, status, why } = definition
-  const build = (text: string, init: ErrorFactoryInit | undefined) =>
-    new HttpError(status, text, {
+  const { fix, link, message, meta, status, why } = definition
+  const build = (text: string, init: ErrorFactoryInit | undefined) => {
+    const error = new HttpError(status, text, {
       cause: init?.cause,
       code,
       fix,
@@ -298,6 +333,11 @@ const createFactory = (code: string, definition: ErrorDefinition) => {
       link,
       why
     })
+    // Non-enumerable like `internal`, so a serializer that walks own keys
+    // cannot carry it into a log line or a response.
+    Object.defineProperty(error, 'meta', { enumerable: false, value: meta })
+    return error
+  }
   const factory =
     typeof message === 'function'
       ? (params: unknown, init?: ErrorFactoryInit) =>
@@ -310,16 +350,35 @@ const createFactory = (code: string, definition: ErrorDefinition) => {
       value: (error: unknown): error is HttpError =>
         error instanceof HttpError && error.code === code
     },
+    meta: { enumerable: true, value: meta },
     status: { enumerable: true, value: status }
   })
   listEntries.set(factory, toListEntry(code, definition))
   return factory
 }
 
+const resolveLink = (
+  link: ErrorCatalogLink,
+  code: string,
+  key: string
+): string => {
+  const resolved = typeof link === 'string' ? link : link({ code, key })
+  if (typeof resolved !== 'string') {
+    throw new TypeError(
+      `logixlysia: invalid error definition '${key}' — the catalog link function must return a string, got ${describeType(resolved)}`
+    )
+  }
+  return resolved
+}
+
 /**
  * Declares each error once and returns one factory per entry. A factory
  * builds an {@link HttpError} whose `code` is `prefix + key`; its `is` checks
- * a caught error. Throws when an entry is not valid.
+ * a caught error, and its `meta` is the entry's `meta`. Throws when an entry
+ * is not valid.
+ *
+ * `link` sets the docs URL of every entry that has none of its own: a string
+ * is used as it is, a function gets each entry's `code` and `key`.
  *
  * ```ts
  * const PaymentErrors = defineErrors(
@@ -334,7 +393,7 @@ export const defineErrors = <
   const Prefix extends string = ''
 >(
   definitions: T,
-  options?: { prefix?: Prefix }
+  options?: { link?: ErrorCatalogLink; prefix?: Prefix }
 ): ErrorCatalog<T, Prefix> => {
   if (
     typeof definitions !== 'object' ||
@@ -351,11 +410,29 @@ export const defineErrors = <
       `logixlysia: invalid error catalog — prefix must be a string, got ${describeType(prefix)}`
     )
   }
+  const link: unknown = options?.link
+  if (
+    link !== undefined &&
+    typeof link !== 'string' &&
+    typeof link !== 'function'
+  ) {
+    throw new Error(
+      `logixlysia: invalid error catalog — link must be a string or a function, got ${describeType(link)}`
+    )
+  }
   // fromEntries defines each key, so an own `__proto__` key stays an entry.
   const catalog: Record<string, unknown> = Object.fromEntries(
     Object.entries(definitions).map(([key, definition]) => {
       checkDefinition(key, definition)
-      return [key, createFactory(`${prefix ?? ''}${key}`, definition)]
+      const code = `${prefix ?? ''}${key}`
+      const entry =
+        link === undefined || definition.link !== undefined
+          ? definition
+          : {
+              ...definition,
+              link: resolveLink(link as ErrorCatalogLink, code, key)
+            }
+      return [key, createFactory(code, entry)]
     })
   )
   return catalog as ErrorCatalog<T, Prefix>

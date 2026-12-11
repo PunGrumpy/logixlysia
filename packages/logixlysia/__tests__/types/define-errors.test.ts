@@ -52,4 +52,29 @@ describe('defineErrors types', () => {
       402
     ])
   })
+
+  test('meta is typed from the definition', () => {
+    const Errors = defineErrors({
+      BUSY: { message: 'Busy', meta: { retryable: true }, status: 503 },
+      GONE: { message: 'Gone', status: 410 }
+    })
+    const fromError: true = Errors.BUSY().meta.retryable
+    const fromFactory: true = Errors.BUSY.meta.retryable
+    const none: undefined = Errors.GONE().meta
+    const compileOnly = () => {
+      // @ts-expect-error — meta is read-only
+      Errors.BUSY.meta.retryable = false
+      // @ts-expect-error — meta is a record, not a primitive
+      defineErrors({ X: { message: 'x', meta: 'retry', status: 400 } })
+      // @ts-expect-error — the catalog link function returns a string
+      defineErrors({ X: { message: 'x', status: 400 } }, { link: () => 1 })
+    }
+
+    expect([fromError, fromFactory, none, typeof compileOnly]).toEqual([
+      true,
+      true,
+      undefined,
+      'function'
+    ])
+  })
 })
