@@ -98,6 +98,7 @@ The attributes are added next to the usual ones and nothing is renamed. A key th
 | `exception.type` | `error.name` | Stable |
 | `exception.message` | `error.message` | Stable |
 | `exception.stacktrace` | `error.stack` | Stable |
+| `user.id` | `context.userId`, as a string | Development |
 | `gen_ai.request.model` | `context.ai.model` | Development |
 | `gen_ai.provider.name` | `context.ai.provider` | Development |
 | `gen_ai.usage.input_tokens` | `context.ai.inputTokens` | Development |
@@ -108,6 +109,7 @@ The attributes are added next to the usual ones and nothing is renamed. A key th
 - The `url.*` attributes come from the record's `request.url`. Transports get the URL without its query string unless [`logQueryParams`](/docs/configuration#logqueryparams) is on, so `url.query` appears only then, and it is the redacted query when [`autoRedact`](/docs/configuration#autoredact) is on.
 - `http.response.status_code` and the token counts are sent as integers.
 - The `gen_ai.*` names are in development in the OpenTelemetry GenAI conventions and may be renamed upstream.
+- `user.id` is in development in the OpenTelemetry conventions too.
 - `context.ai` holds the request's totals and the last call's model, provider and finish reason, while the conventions describe one model call.
 - `gen_ai.provider.name` is the AI SDK's provider string, such as `openai.chat`, which may differ from the conventions' well-known values such as `openai`.
 
