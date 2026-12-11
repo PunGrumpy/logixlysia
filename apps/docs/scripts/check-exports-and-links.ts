@@ -1,7 +1,17 @@
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
+import type { FolderMetaDefinition } from 'blume'
 import { Glob } from 'bun'
-import { findLinks, headingIds, linkProblems, pagePath } from './pages'
+import type { MintlifyConfig } from './pages'
+import {
+  blumePages,
+  findLinks,
+  headingIds,
+  linkProblems,
+  mintlifyPages,
+  navProblems,
+  pagePath
+} from './pages'
 
 // The skill users install and the pages drifted from the package's exports,
 // and nothing checked the links between pages. Every runtime export must be
@@ -12,6 +22,10 @@ import { findLinks, headingIds, linkProblems, pagePath } from './pages'
 // attributes of the home page and `pages/` components. Reference-style
 // links, HTML or JSX links inside `.mdx`, relative links and heading ids
 // pinned by hand are not read.
+//
+// Blume orders the sidebar with content/**/meta.ts and the Mintlify mirror
+// with content/docs.json. Every page must be in both, every entry must be a
+// page, and both must list the pages in the same order.
 
 const DOCS_DIR = path.resolve(import.meta.dir, '..')
 const REPO_DIR = path.resolve(DOCS_DIR, '../..')
@@ -157,6 +171,32 @@ const idsByPage = new Map(
 const brokenLinks = linkProblems(links, idsByPage)
 problems.push(...brokenLinks)
 
+// --- Navigation ----------------------------------------------------------
+
+const docsJson: MintlifyConfig = JSON.parse(
+  await readFile(path.join(CONTENT_DIR, 'docs.json'), 'utf-8')
+)
+const readMetaPages = async (file: string): Promise<[string, string[]]> => {
+  const module: { default: FolderMetaDefinition } = await import(
+    path.join(CONTENT_DIR, file)
+  )
+  const meta =
+    typeof module.default === 'function'
+      ? await module.default()
+      : module.default
+  const folder = path.dirname(file)
+  return [folder === '.' ? '' : folder, meta.pages ?? []]
+}
+const metaFiles = await scan('**/meta.ts', CONTENT_DIR)
+const pagesByFolder = new Map(await Promise.all(metaFiles.map(readMetaPages)))
+
+const navIssues = navProblems(
+  pages,
+  { name: 'apps/docs/content/**/meta.ts', pages: blumePages(pagesByFolder) },
+  { name: 'apps/docs/content/docs.json', pages: mintlifyPages(docsJson) }
+)
+problems.push(...navIssues)
+
 if (moduleByName.size === 0) {
   problems.push(
     `${SURFACE_SNAPSHOT} lists no exports: the snapshot format changed`
@@ -167,6 +207,9 @@ for (const problem of problems) {
   console.log(problem)
 }
 console.log(`links: checked ${links.length}, broken ${brokenLinks.length}`)
+console.log(
+  `nav: checked ${pages.length} pages, ${navIssues.length} mismatched`
+)
 console.log(
   `exports: checked ${moduleByName.size} names in ${surface.size} subpaths, ${missing} missing`
 )

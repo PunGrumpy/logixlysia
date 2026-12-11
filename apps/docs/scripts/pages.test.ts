@@ -1,5 +1,12 @@
 import { describe, expect, test } from 'bun:test'
-import { findLinks, headingIds, linkProblems } from './pages'
+import {
+  blumePages,
+  findLinks,
+  headingIds,
+  linkProblems,
+  mintlifyPages,
+  navProblems
+} from './pages'
 
 const PAGE = 'apps/docs/content/features/sampling.mdx'
 
@@ -175,5 +182,88 @@ describe('linkProblems', () => {
       `${PAGE}:3 no anchor: /docs/usage#nope`
     ])
     expect(problemsFor('#install')).toEqual([`${PAGE}:3 no anchor: #install`])
+  })
+})
+
+const pages = ['introduction', 'usage', 'faq']
+const blume = (...list: string[]) => ({ name: 'meta.ts', pages: list })
+const mintlify = (...list: string[]) => ({ name: 'docs.json', pages: list })
+
+describe('navigation', () => {
+  test('mintlifyPages flattens groups and nested groups in order', () => {
+    expect(
+      mintlifyPages({
+        navigation: {
+          groups: [
+            { pages: ['introduction', 'usage'] },
+            {
+              pages: [
+                'features/startup',
+                { pages: ['features/sampling'] },
+                'features/testing'
+              ]
+            }
+          ]
+        }
+      })
+    ).toEqual([
+      'introduction',
+      'usage',
+      'features/startup',
+      'features/sampling',
+      'features/testing'
+    ])
+  })
+
+  test('blumePages expands a folder entry that has its own meta', () => {
+    const pagesByFolder = new Map([
+      ['', ['introduction', 'features', 'faq']],
+      ['features', ['startup', 'sampling']]
+    ])
+    expect(blumePages(pagesByFolder)).toEqual([
+      'introduction',
+      'features/startup',
+      'features/sampling',
+      'faq'
+    ])
+  })
+
+  test('passes when both navs list every page in the same order', () => {
+    expect(navProblems(pages, blume(...pages), mintlify(...pages))).toEqual([])
+  })
+
+  test('reports an entry that is not a page and a page left out', () => {
+    expect(
+      navProblems(
+        pages,
+        blume('introduction', 'usage', 'faq', 'gone'),
+        mintlify('introduction', 'faq')
+      )
+    ).toEqual([
+      'meta.ts lists gone, which is not a page',
+      'docs.json does not list the page usage'
+    ])
+  })
+
+  test('reports a page listed twice', () => {
+    expect(
+      navProblems(
+        pages,
+        blume(...pages),
+        mintlify('introduction', 'usage', 'faq', 'usage')
+      )
+    ).toContain('docs.json lists usage twice')
+  })
+
+  test('reports where the two orders first differ', () => {
+    expect(
+      navProblems(
+        pages,
+        blume('introduction', 'usage', 'faq'),
+        mintlify('introduction', 'faq', 'usage')
+      )
+    ).toEqual([
+      'meta.ts and docs.json order pages differently: at position 2 meta.ts has usage, docs.json has faq'
+    ])
   })
 })

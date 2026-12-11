@@ -1,13 +1,28 @@
 import path from 'node:path'
 
 // How check-exports-and-links.ts reads docs pages: the ids their headings
-// get and the docs links in a file. Nothing here touches the disk, so the
-// rules can be tested on their own.
+// get, the docs links in a file, and the two navigation sources. Nothing
+// here touches the disk, so the rules can be tested on their own.
 
 export interface Link {
   file: string
   line: number
   target: string
+}
+
+/** One navigation source: its name in messages and its pages in order. */
+export interface Nav {
+  name: string
+  pages: readonly string[]
+}
+
+interface NavGroup {
+  pages?: (string | NavGroup)[]
+}
+
+/** The part of Mintlify's docs.json that orders pages. */
+export interface MintlifyConfig {
+  navigation?: { groups?: NavGroup[] }
 }
 
 const CONTENT = 'apps/docs/content'
@@ -26,6 +41,8 @@ const ASTRO_HREF = /href(?:=|:\s*)(?<quote>["'])(?<target>[^"']*)\k<quote>/gu
 const MARKDOWN_FILE = /\.mdx?$/u
 const TRAILING_SLASH = /\/$/u
 const QUERY = /\?[^#]*/u
+
+// --- Headings and links --------------------------------------------------
 
 interface Fence {
   marker: string
@@ -158,3 +175,69 @@ export const linkProblems = (
     }
     return []
   })
+
+// --- Navigation ----------------------------------------------------------
+
+const flattenGroups = (entries: readonly (string | NavGroup)[]): string[] =>
+  entries.flatMap(entry =>
+    typeof entry === 'string' ? [entry] : flattenGroups(entry.pages ?? [])
+  )
+
+/** Mintlify's pages in sidebar order, nested groups included. */
+export const mintlifyPages = (config: MintlifyConfig): string[] =>
+  flattenGroups(config.navigation?.groups ?? [])
+
+/**
+ * Blume's pages in sidebar order, from each folder's meta.ts `pages` keyed by
+ * folder ('' for the content root). An entry naming a folder with its own
+ * meta.ts stands for that folder's pages.
+ */
+export const blumePages = (
+  pagesByFolder: ReadonlyMap<string, readonly string[]>,
+  folder = ''
+): string[] =>
+  (pagesByFolder.get(folder) ?? []).flatMap(entry => {
+    const page = folder ? `${folder}/${entry}` : entry
+    return pagesByFolder.has(page) ? blumePages(pagesByFolder, page) : [page]
+  })
+
+const listedInBoth = (nav: Nav, other: Nav): string[] =>
+  nav.pages.filter(page => other.pages.includes(page))
+
+/**
+ * Every page must be in both navs exactly once, every nav entry must be a
+ * page, and the two must list the pages they share in the same order.
+ */
+export const navProblems = (
+  pages: readonly string[],
+  first: Nav,
+  second: Nav
+): string[] => {
+  const problems: string[] = []
+  const existing = new Set(pages)
+  for (const nav of [first, second]) {
+    const seen = new Set<string>()
+    for (const entry of nav.pages) {
+      if (!existing.has(entry)) {
+        problems.push(`${nav.name} lists ${entry}, which is not a page`)
+      } else if (seen.has(entry)) {
+        problems.push(`${nav.name} lists ${entry} twice`)
+      }
+      seen.add(entry)
+    }
+    for (const page of pages) {
+      if (!seen.has(page)) {
+        problems.push(`${nav.name} does not list the page ${page}`)
+      }
+    }
+  }
+  const firstOrder = listedInBoth(first, second)
+  const secondOrder = listedInBoth(second, first)
+  const at = firstOrder.findIndex((page, index) => page !== secondOrder[index])
+  if (at !== -1) {
+    problems.push(
+      `${first.name} and ${second.name} order pages differently: at position ${at + 1} ${first.name} has ${firstOrder[at]}, ${second.name} has ${secondOrder[at]}`
+    )
+  }
+  return problems
+}
