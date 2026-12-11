@@ -485,6 +485,160 @@ describe('logixlysia/loki', () => {
   })
 })
 
+const TOO_LONG =
+  "max entry size '262144' bytes exceeded for stream '{level=\"INFO\", service_name=\"logixlysia\"}' while adding an entry with length '300000' bytes"
+const TOO_NEW =
+  'entry for stream \'{level="INFO"}\' has timestamp too new: 2027-01-01 00:00:00 +0000 UTC'
+
+interface PushOutcome {
+  dropped: unknown[]
+  errors: string[]
+  failure: string | undefined
+  fetches: number
+}
+
+const pushAnswered = async (
+  lines: number,
+  answer: { body: string; status: number },
+  environment: Record<string, string> = {}
+): Promise<PushOutcome> => {
+  const restoreEnv = stubEnv({
+    ...CLEAR_ENV,
+    LOGIXLYSIA_DEBUG_TRANSPORT_ERRORS: undefined,
+    ...environment
+  })
+  const stub = stubFetch([answer])
+  const onDropped = mock((_info: unknown) => {})
+  const onError = mock((_error: unknown) => {})
+  try {
+    const transport = createLokiTransport({
+      maxBatchSize: 10,
+      onDropped,
+      onError,
+      retries: 1,
+      url: 'http://loki:3100'
+    })
+    for (let line = 0; line < lines; line += 1) {
+      transport.log('INFO', `line ${line}`)
+    }
+    let failure: string | undefined
+    try {
+      await transport.flush()
+    } catch (error) {
+      failure = (error as Error).message
+    }
+    return {
+      dropped: onDropped.mock.calls,
+      errors: onError.mock.calls.map(([error]) => (error as Error).message),
+      failure,
+      fetches: stub.calls.length
+    }
+  } finally {
+    stub.restore()
+    restoreEnv()
+  }
+}
+
+describe('a 400 that lists the lines Loki dropped', () => {
+  test('one listed line is reported as one rejected entry', async () => {
+    const outcome = await pushAnswered(3, {
+      body: `${TOO_LONG}\n`,
+      status: 400
+    })
+
+    expect(outcome).toEqual({
+      dropped: [[{ count: 1, reason: 'rejected' }]],
+      errors: ['[logixlysia] Loki transport: backend rejected 1 of 3 entries'],
+      failure: undefined,
+      fetches: 1
+    })
+  })
+
+  test('grouped messages are summed', async () => {
+    const body =
+      '2 errors like: entry for stream \'{level="INFO", service_name="api"}\' has timestamp too old: 2020-01-01 00:00:00 +0000 UTC, oldest acceptable timestamp is: 2026-12-04 00:00:00 +0000 UTC; 1 errors like: entry for stream \'{level="ERROR", service_name="api"}\' has timestamp too new: 2027-01-01 00:00:00 +0000 UTC'
+    const outcome = await pushAnswered(5, { body, status: 400 })
+
+    expect(outcome.dropped).toEqual([[{ count: 3, reason: 'rejected' }]])
+    expect(outcome.failure).toBeUndefined()
+  })
+
+  test('a label value holding "; " does not split a message', async () => {
+    const stream = '\'{env="a; b", level="INFO"}\''
+    const body = `1 errors like: entry for stream ${stream} has timestamp too new: 2027-01-01 00:00:00 +0000 UTC; 1 errors like: max entry size '262144' bytes exceeded for stream ${stream} while adding an entry with length '300000' bytes`
+    const outcome = await pushAnswered(3, { body, status: 400 })
+
+    expect(outcome.dropped).toEqual([[{ count: 2, reason: 'rejected' }]])
+    expect(outcome.failure).toBeUndefined()
+  })
+
+  test('the capitalised message of Loki 2.9 is counted too', async () => {
+    const outcome = await pushAnswered(3, {
+      body: `M${TOO_LONG.slice(1)}`,
+      status: 400
+    })
+
+    expect(outcome.dropped).toEqual([[{ count: 1, reason: 'rejected' }]])
+    expect(outcome.failure).toBeUndefined()
+  })
+
+  test('a count above the batch is bounded by the batch', async () => {
+    const outcome = await pushAnswered(2, {
+      body: `9 errors like: ${TOO_NEW}`,
+      status: 400
+    })
+
+    expect(outcome.dropped).toEqual([[{ count: 2, reason: 'rejected' }]])
+    expect(outcome.failure).toBeUndefined()
+  })
+
+  test("Loki's message reaches onError only when debugging asks for it", async () => {
+    const outcome = await pushAnswered(
+      3,
+      { body: TOO_LONG, status: 400 },
+      { LOGIXLYSIA_DEBUG_TRANSPORT_ERRORS: '1' }
+    )
+
+    expect(outcome.errors).toEqual([
+      `[logixlysia] Loki transport: backend rejected 1 of 3 entries — ${TOO_LONG.slice(0, 200)}`
+    ])
+  })
+
+  test.each([
+    [
+      'a label error',
+      "error parsing labels '{level=}' with error: 1:8: parse error"
+    ],
+    [
+      'one unknown part',
+      `1 errors like: ${TOO_NEW}; 1 errors like: error parsing labels '{x=}' with error: bad`
+    ]
+  ])('a body with %s still fails the batch', async (_name, body) => {
+    const outcome = await pushAnswered(2, { body, status: 400 })
+
+    expect(outcome.failure).toContain('HTTP 400')
+    expect(outcome.dropped).toEqual([[{ count: 2, reason: 'send-failed' }]])
+  })
+
+  test('a custom HTTP transport named Loki still fails on a 400', async () => {
+    const stub = stubFetch([{ body: TOO_LONG, status: 400 }])
+    try {
+      const transport = createHttpTransport({
+        body: entries => JSON.stringify(entries),
+        headers: {},
+        name: 'Loki',
+        options: { maxBatchSize: 10, retries: 1 },
+        url: 'http://loki:3100/loki/api/v1/push'
+      })
+      transport.log('INFO', 'a')
+
+      await expect(transport.flush()).rejects.toThrow('HTTP 400')
+    } finally {
+      stub.restore()
+    }
+  })
+})
+
 const creationError = (labels: Record<string, string>): string => {
   try {
     createLokiTransport({ labels, url: 'http://loki.test' })
