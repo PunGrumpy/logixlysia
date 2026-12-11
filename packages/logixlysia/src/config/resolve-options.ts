@@ -284,7 +284,7 @@ const validateLogFilterPaths = (logFilter: LogFilter): void => {
 
 const validateLogFilter = (config: Options['config']): void => {
   const logFilter: unknown = config?.logFilter
-  if (logFilter === undefined || logFilter === null) {
+  if (logFilter === undefined) {
     return
   }
   if (typeof logFilter !== 'object' || Array.isArray(logFilter)) {
@@ -579,7 +579,7 @@ const OPTION_TYPES = {
 const validateOptionTypes = (config: Options['config']): void => {
   for (const [option, expected] of Object.entries(OPTION_TYPES)) {
     const value: unknown = config?.[option as keyof typeof OPTION_TYPES]
-    if (value !== undefined && value !== null && typeof value !== expected) {
+    if (value !== undefined && typeof value !== expected) {
       throw new TypeError(
         `logixlysia: invalid ${option} config — must be a ${expected}, got ${describeType(value)}`
       )
@@ -648,7 +648,7 @@ const showValue = (value: unknown): string =>
 const validateOptionValues = (config: Options['config']): void => {
   for (const [option, { check, expected }] of Object.entries(OPTION_VALUES)) {
     const value: unknown = config?.[option as keyof typeof OPTION_VALUES]
-    if (value === undefined || value === null) {
+    if (value === undefined) {
       continue
     }
     const result = check(value)
@@ -684,6 +684,19 @@ const normalizeFileModes = (options: Options): Options => {
   }
 }
 
+/**
+ * Config read from JSON, YAML or the environment writes an unset option as
+ * `null`, so a `null` must not override a preset value such as `autoRedact`.
+ * `requestId: null` is kept so it fails validation, as it always has.
+ */
+const dropNullOptions = (config: Options['config']): Options['config'] =>
+  config &&
+  (Object.fromEntries(
+    Object.entries(config).filter(
+      ([option, value]) => value !== null || option === 'requestId'
+    )
+  ) as NonNullable<Options['config']>)
+
 /** Applies preset defaults; explicit `config` keys override preset values. */
 export const resolveOptions = (options: Options = {}): Options => {
   const { preset } = options
@@ -691,12 +704,11 @@ export const resolveOptions = (options: Options = {}): Options => {
     throw new Error(`logixlysia: invalid preset — ${preset}`)
   }
 
-  const resolved = preset
-    ? {
-        ...options,
-        config: mergeConfig(PRESET_DEFAULTS[preset], options.config)
-      }
-    : options
+  const config = dropNullOptions(options.config)
+  const resolved: Options = {
+    ...options,
+    config: preset ? mergeConfig(PRESET_DEFAULTS[preset], config) : config
+  }
 
   validateLogRotation(resolved.config)
   validateSampling(resolved.config)

@@ -26,14 +26,6 @@ describe('redactKeys and customLogFormat validation at startup', () => {
     )
   })
 
-  test('rejects null in place of a redactKeys array', () => {
-    expect(() =>
-      resolveOptions({ config: { redactKeys: null as never } })
-    ).toThrow(
-      'logixlysia: invalid redactKeys config — must be an array of strings, got null'
-    )
-  })
-
   test('accepts an empty redactKeys array', () => {
     expect(() => resolveOptions({ config: { redactKeys: [] } })).not.toThrow()
   })
@@ -52,12 +44,6 @@ describe('redactKeys and customLogFormat validation at startup', () => {
     expect(() =>
       resolveOptions({ config: { customLogFormat: 5 as never } })
     ).toThrow('customLogFormat must be a string, got number')
-  })
-
-  test('rejects a null customLogFormat', () => {
-    expect(() =>
-      resolveOptions({ config: { customLogFormat: null as never } })
-    ).toThrow('customLogFormat must be a string, got null')
   })
 
   test('accepts a string customLogFormat', () => {
