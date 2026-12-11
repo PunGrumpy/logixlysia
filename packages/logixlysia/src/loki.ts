@@ -9,13 +9,43 @@ import {
 import type {
   AdapterTransport,
   BatchTransportOptions,
-  LogEntry
+  LogEntry,
+  RejectedEntries
 } from './adapters/shared'
 import type { LogLevel } from './interfaces'
 import { stringifyForLog } from './utils/json'
 
 /** Loki's default answer when an operator has blocked ingestion: nothing in the push was stored. */
 const HTTP_INGESTION_BLOCKED = 260
+
+const HTTP_BAD_REQUEST = 400
+// One per dropped entry: Loki's line-too-long and timestamp-range messages.
+// Label errors name a whole stream, so a body with one cannot be counted.
+const DROPPED_ENTRY =
+  /^(?:(?<count>\d+) errors like: )?(?:max entry size '\d+' bytes exceeded for stream |entry for stream '.*' has timestamp too (?:old|new): )/isu
+
+/**
+ * The entries Loki dropped from a push it stored the rest of: its
+ * distributor answers 400 with one message per dropped entry, grouped as
+ * `<n> errors like: <message>` and joined with `; `.
+ */
+const droppedEntries = (
+  status: number,
+  body: string
+): RejectedEntries | undefined => {
+  if (status !== HTTP_BAD_REQUEST) {
+    return
+  }
+  let count = 0
+  for (const part of body.trim().split('; ')) {
+    const match = DROPPED_ENTRY.exec(part)
+    if (!match) {
+      return
+    }
+    count += match.groups?.count === undefined ? 1 : Number(match.groups.count)
+  }
+  return { count, detail: body }
+}
 
 const PUSH_PATH = '/loki/api/v1/push'
 const DEFAULT_SERVICE_NAME = 'logixlysia'
@@ -168,7 +198,7 @@ export const createLokiTransport = (
       options,
       url
     },
-    HTTP_INGESTION_BLOCKED
+    { failureStatus: HTTP_INGESTION_BLOCKED, partial: droppedEntries }
   )
 }
 

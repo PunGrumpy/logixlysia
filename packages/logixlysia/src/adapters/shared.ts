@@ -279,6 +279,12 @@ export interface PostWithRetryInput {
   /** A 2xx status that means the backend stored none of the batch. */
   failureStatus?: number
   name: string
+  /**
+   * Reads a failed response's whole body for entries a backend dropped from
+   * a push it otherwise stored. A count means the batch was delivered with
+   * that many rejected; `undefined` fails it as before.
+   */
+  partial?: (status: number, body: string) => RejectedEntries | undefined
   /** Reads a successful response; see `HttpTransportInput.rejected`. */
   rejected?: (response: unknown) => RejectedEntries | undefined
   retries: number
@@ -401,17 +407,13 @@ const readWholeBody = async (
   }
 }
 
-const readRejected = async (
-  response: Response,
-  hook: NonNullable<PostWithRetryInput['rejected']>
-): Promise<RejectedEntries | undefined> => {
-  const text = await readWholeBody(response)
-  if (text === undefined) {
-    return
-  }
+/** What `read` says was rejected, when it is a positive whole count; a throw counts as nothing. */
+const checkedRejected = (
+  read: () => RejectedEntries | undefined
+): RejectedEntries | undefined => {
   let result: RejectedEntries | undefined
   try {
-    result = hook(JSON.parse(text))
+    result = read()
   } catch {
     return
   }
@@ -434,6 +436,17 @@ const readRejected = async (
         )
       }
     : { count }
+}
+
+const readRejected = async (
+  response: Response,
+  hook: NonNullable<PostWithRetryInput['rejected']>
+): Promise<RejectedEntries | undefined> => {
+  const text = await readWholeBody(response)
+  if (text === undefined) {
+    return
+  }
+  return checkedRejected(() => hook(JSON.parse(text)))
 }
 
 /** A network failure's code: Bun's `code`, Node's `cause.code`, or the error name. */
@@ -498,13 +511,27 @@ const attemptPost = async (
     }
     return
   }
-  const body = await readErrorPreview(response)
   // Some backends quote the request's credentials back in an error body, so
-  // the body reaches the error only when debugging asks for it.
-  const detail =
-    envString(DEBUG_TRANSPORT_ERRORS_ENV) === '1'
-      ? sanitizeLogText(body.slice(0, ERROR_BODY_PREVIEW_LENGTH))
-      : ''
+  // the body reaches an error only when debugging asks for it.
+  const debugging = envString(DEBUG_TRANSPORT_ERRORS_ENV) === '1'
+  let body: string
+  if (input.partial) {
+    const whole = await readWholeBody(response)
+    const { partial } = input
+    const rejected =
+      whole === undefined
+        ? undefined
+        : checkedRejected(() => partial(response.status, whole))
+    if (rejected) {
+      return debugging ? rejected : { count: rejected.count }
+    }
+    body = whole ?? ''
+  } else {
+    body = await readErrorPreview(response)
+  }
+  const detail = debugging
+    ? sanitizeLogText(body.slice(0, ERROR_BODY_PREVIEW_LENGTH))
+    : ''
   // Not enumerable, so the error a user's onError or stderr sees is unchanged.
   const httpError = Object.defineProperty(
     new Error(
@@ -1065,13 +1092,19 @@ const assertSendableHeaders = (
 }
 
 /**
- * `createHttpTransport` for a built-in adapter whose backend answers
- * `failureStatus`, a 2xx status, when it stored none of the batch. That
- * status fails the batch like an HTTP error and is not retried.
+ * `createHttpTransport` for a built-in adapter whose backend may answer
+ * `failureStatus`, a 2xx status, when it stored none of the batch (that
+ * status fails the batch like an HTTP error and is not retried), or an error
+ * status that `partial` reads as some entries dropped from a push it
+ * otherwise stored.
  */
 export const createAdapterTransport = (
   input: HttpTransportInput,
-  failureStatus?: number
+  backend: {
+    /** A 2xx status that means the backend stored none of the batch. */
+    failureStatus?: number
+    partial?: PostWithRetryInput['partial']
+  } = {}
 ): AdapterTransport => {
   const { authorization, url } = splitCredentials(
     resolveEndpoint(input.name, input.url)
@@ -1174,9 +1207,10 @@ export const createAdapterTransport = (
         part =>
           postWithRetry({
             body: input.body(part),
-            failureStatus,
+            failureStatus: backend.failureStatus,
             headers,
             name: input.name,
+            partial: backend.partial,
             rejected: input.rejected,
             retries,
             signal,
