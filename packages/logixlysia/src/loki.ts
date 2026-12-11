@@ -24,6 +24,10 @@ const HTTP_BAD_REQUEST = 400
 const DROPPED_ENTRY =
   /^(?:(?<count>\d+) errors like: )?(?:max entry size '\d+' bytes exceeded for stream |entry for stream '.*' has timestamp too (?:old|new): )/isu
 
+// Loki prefixes every group when there is more than one, and a label value
+// can itself hold "; ", so only a "; " before a prefix separates two groups.
+const GROUP_SEPARATOR = /; (?=\d+ errors like: )/u
+
 /**
  * The entries Loki dropped from a push it stored the rest of: its
  * distributor answers 400 with one message per dropped entry, grouped as
@@ -37,7 +41,7 @@ const droppedEntries = (
     return
   }
   let count = 0
-  for (const part of body.trim().split('; ')) {
+  for (const part of body.trim().split(GROUP_SEPARATOR)) {
     const match = DROPPED_ENTRY.exec(part)
     if (!match) {
       return

@@ -563,6 +563,15 @@ describe('a 400 that lists the lines Loki dropped', () => {
     expect(outcome.failure).toBeUndefined()
   })
 
+  test('a label value holding "; " does not split a message', async () => {
+    const stream = '\'{env="a; b", level="INFO"}\''
+    const body = `1 errors like: entry for stream ${stream} has timestamp too new: 2027-01-01 00:00:00 +0000 UTC; 1 errors like: max entry size '262144' bytes exceeded for stream ${stream} while adding an entry with length '300000' bytes`
+    const outcome = await pushAnswered(3, { body, status: 400 })
+
+    expect(outcome.dropped).toEqual([[{ count: 2, reason: 'rejected' }]])
+    expect(outcome.failure).toBeUndefined()
+  })
+
   test('the capitalised message of Loki 2.9 is counted too', async () => {
     const outcome = await pushAnswered(3, {
       body: `M${TOO_LONG.slice(1)}`,
