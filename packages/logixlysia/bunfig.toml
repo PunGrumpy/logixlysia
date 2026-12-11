@@ -5,4 +5,8 @@ preload = ["./__tests__/_helpers/clean-env.ts"]
 # runs in a given suite.
 coveragePathIgnorePatterns = ["bunup.config.ts", "__tests__/_helpers/**"]
 coverageSkipTestFiles = true
-coverageThreshold = { lines = 0.80, functions = 0.70 }
+# Bun applies each threshold to every file, not to the total, so each sits
+# just under the weakest file on the Bun and Elysia lines CI runs:
+# src/helpers/otel-api.ts for lines (84.6%) and src/output/file.ts for
+# functions (83.3%).
+coverageThreshold = { lines = 0.82, functions = 0.80 }
