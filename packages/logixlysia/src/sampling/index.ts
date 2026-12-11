@@ -24,6 +24,7 @@ export type SamplingDecision = 'buffer' | 'drop' | 'keep'
 
 /** A head-dropped record held until its request's tail verdict is known. */
 export interface BufferedRecord {
+  /** The data merged with the request's context and copied when it was logged. */
   data: Record<string, unknown>
   /** Elapsed time at capture, so a replayed record keeps its original duration. */
   durationMs: number

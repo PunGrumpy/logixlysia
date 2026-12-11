@@ -179,3 +179,56 @@ export const mergeLogDataContext = (
 
   return { ...data, context: mergedContext }
 }
+
+const MAX_COPY_DEPTH = 64
+
+/**
+ * Copies plain objects and arrays, keeping shared and circular references
+ * shared. Anything else (an Error, a Date, a class instance, a function) is
+ * kept as it is, so the formatters still see its type.
+ */
+const copyPlain = (
+  value: unknown,
+  copies: Map<object, unknown>,
+  depth: number
+): unknown => {
+  if (typeof value !== 'object' || value === null || depth >= MAX_COPY_DEPTH) {
+    return value
+  }
+  const known = copies.get(value)
+  if (known !== undefined) {
+    return known
+  }
+  if (Array.isArray(value)) {
+    const items: unknown[] = []
+    copies.set(value, items)
+    for (const item of value) {
+      items.push(copyPlain(item, copies, depth + 1))
+    }
+    return items
+  }
+  if (!isPlainObject(value)) {
+    return value
+  }
+  const fields: Record<string, unknown> =
+    Object.getPrototypeOf(value) === null ? Object.create(null) : {}
+  copies.set(value, fields)
+  for (const field of Object.keys(value)) {
+    defineField(fields, field, copyPlain(value[field], copies, depth + 1))
+  }
+  return fields
+}
+
+/**
+ * The record as it stands now, for a line written later: the data merged with
+ * the request's context, copied so that neither a later `mergeContext` nor the
+ * caller editing an object it passed can change what the line shows.
+ */
+export const captureLogData = (
+  data: Record<string, unknown>,
+  accumulated: Readonly<Record<string, unknown>>
+): Record<string, unknown> =>
+  copyPlain(mergeLogDataContext(data, accumulated), new Map(), 0) as Record<
+    string,
+    unknown
+  >
