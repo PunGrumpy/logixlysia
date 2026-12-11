@@ -104,7 +104,7 @@ Plans 284, 285 and 288 were written before the renumbering, and their text still
 
 Status values: TODO | IN PROGRESS | DONE | BLOCKED (with one-line reason) | REJECTED (with one-line rationale)
 
-The plan files are kept as they were handed out. Where the merged change differs from its plan, the review record says how.
+The plan files are kept as they were handed out, apart from a note at the top of 282, 284, 285 and 288 that maps the draft numbers or records a limitation found later. Where the merged change differs from its plan, the review record says how.
 
 **Review record.** One executor per plan, each on its own branch and worktree. Each executor that changed `src/` proved its new tests fail on `main`'s source and pass on the branch. The advisor read every diff. 279, 282, 283, 284, 285, 286 and 287 also had an independent reviewer. The fix rounds on 279, 283, 284 and 287 had a second reviewer, who undid each fix to see its test fail. CodeRabbit's findings on #834 and #837 are below. It reached its review limit before the later heads.
 

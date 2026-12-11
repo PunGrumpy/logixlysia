@@ -1,5 +1,7 @@
 # Plan 285: Loki reports only the lines it rejected when it stored the rest of a push
 
+> **Numbering**: this plan was written before the second set was renumbered. 255 is a draft that the first set's plan 261 (`plans/261-adapter-errors-omit-the-backend-body.md`) replaced. 261 merged first and adds no `previewOf`, so the executor followed the live code there. 264 is plan 284.
+
 > **Executor instructions**: Follow this plan step by step. Run every verification command and confirm the expected result before moving to the next step. If anything in the "STOP conditions" section occurs, stop and report; do not improvise. A reviewer dispatched you and maintains `plans/README.md`, so do not edit that file or anything under `plans/`.
 >
 > **Drift check (run first)**: `git diff --stat 1f3f0d3..HEAD -- packages/logixlysia/src/adapters/shared.ts packages/logixlysia/src/loki.ts packages/logixlysia/__tests__/adapters/loki.test.ts apps/docs/content/adapters/loki.mdx apps/docs/content/adapters/overview.mdx` This plan depends on plan 255, so `shared.ts` and `overview.mdx` are expected to have changed: `attemptPost` should now call `previewOf(body, input.headers)`, and `readRejected` should take a third `headers` parameter and call `previewOf(result.detail, headers)`. Any other difference from the "Current state" excerpts is a STOP condition.

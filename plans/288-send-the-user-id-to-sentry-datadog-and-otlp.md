@@ -1,5 +1,7 @@
 # Plan 288: Sentry, Datadog and OTLP receive the request's user id under their own user attribute
 
+> **Numbering**: this plan was written before the second set was renumbered. 255 and 258 are drafts that the first set's plans 261 and 267 replaced, and 264 and 265 are plans 284 and 285.
+
 > **Executor instructions**: Follow this plan step by step. Run every verification command and confirm the expected result before moving to the next step. If anything in the "STOP conditions" section occurs, stop and report; do not improvise. A reviewer dispatched you and maintains `plans/README.md`, so do not edit that file or anything under `plans/`.
 >
 > **Drift check (run first)**: `git diff --stat 1f3f0d3..HEAD -- packages/logixlysia/src/adapters/shared.ts packages/logixlysia/src/adapters/otlp-core.ts packages/logixlysia/src/posthog.ts packages/logixlysia/src/sentry.ts packages/logixlysia/src/datadog.ts packages/logixlysia/__tests__/adapters/sentry.test.ts packages/logixlysia/__tests__/adapters/datadog.test.ts packages/logixlysia/__tests__/adapters/otlp.test.ts apps/docs/content/adapters/sentry.mdx apps/docs/content/adapters/datadog.mdx apps/docs/content/adapters/otlp.mdx` Plans 255, 264 and 265 edit other parts of `shared.ts`, and plan 258 edits the body of `createPostHogTransport`; those changes are expected. Compare only the excerpts below; a mismatch in them is a STOP condition.

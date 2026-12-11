@@ -1,5 +1,7 @@
 # Plan 282: With `autoRedact`, a request's URL and method are redacted once per request, not once per line
 
+> **Note after execution**: the redacted copy reads headers at the request's first log line, so a header set later on a `Request` the user built does not reach later lines. A value can go missing that way, but none leaks. The 282 review record in `plans/README.md` says the same.
+
 > **Executor instructions**: Follow this plan step by step. Run every verification command and confirm the expected result before moving to the next step. If anything in the "STOP conditions" section occurs, stop and report; do not improvise. A reviewer dispatched you and maintains `plans/README.md`, so do not edit that file or anything under `plans/`.
 >
 > **Drift check (run first)**: `git diff --stat 1f3f0d3..HEAD -- packages/logixlysia/src/logger/emit.ts packages/logixlysia/src/utils/redact.ts packages/logixlysia/__tests__/plugin/redacted-request-consumers.test.ts` If any in-scope file changed since this plan was written, compare the "Current state" excerpts against the live code before proceeding; on a mismatch, treat it as a STOP condition.

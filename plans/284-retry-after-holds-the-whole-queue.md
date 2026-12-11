@@ -1,5 +1,7 @@
 # Plan 284: A `Retry-After` holds the adapter's queue, not only the batch that got it
 
+> **Numbering**: this plan was written before the second set was renumbered. 255 is a draft that the first set's plan 261 replaced, and 265 is plan 285. The first set's plan 268, which added concurrent sends, merged before this one, and the hold was ported onto it.
+
 > **Executor instructions**: Follow this plan step by step. Run every verification command and confirm the expected result before moving to the next step. If anything in the "STOP conditions" section occurs, stop and report; do not improvise. A reviewer dispatched you and maintains `plans/README.md`, so do not edit that file or anything under `plans/`.
 >
 > **Drift check (run first)**: `git diff --stat 1f3f0d3..HEAD -- packages/logixlysia/src/adapters/shared.ts packages/logixlysia/__tests__/adapters/shared.test.ts apps/docs/content/adapters/overview.mdx` Plans 255 and 265 also edit `attemptPost` in `shared.ts`; if they merged first, the lines around the error body read moved. Compare the "Current state" excerpts for `resolveRetryDelay`, the `retryable` branch and `createBatchQueue` against the live code; those are the parts this plan changes. A mismatch there is a STOP condition. A difference only in how the error body is read (a `previewOf` helper, a `partial` hook) is expected and fine.
