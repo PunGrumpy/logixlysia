@@ -107,6 +107,33 @@ const isPlainJson = (value: unknown, ancestors: object[]): boolean => {
   return true
 }
 
+const BOX_VALUE_OF: Record<string, (this: unknown) => unknown> = {
+  '[object BigInt]': BigInt.prototype.valueOf,
+  '[object Boolean]': Boolean.prototype.valueOf,
+  '[object Number]': Number.prototype.valueOf,
+  '[object String]': String.prototype.valueOf
+}
+
+/**
+ * The primitive inside a String, Number, Boolean or BigInt box, or
+ * `undefined` for any other object. JSON unwraps the first three only when
+ * the replacer returns the box itself, so the copy would write them as `{}`,
+ * and it throws on a BigInt box.
+ */
+const unboxPrimitive = (value: object): unknown => {
+  const valueOf = BOX_VALUE_OF[Object.prototype.toString.call(value)]
+  if (valueOf === undefined) {
+    return undefined
+  }
+  try {
+    // Throws for an object that only claims the tag through Symbol.toStringTag.
+    const primitive = valueOf.call(value)
+    return typeof primitive === 'bigint' ? primitive.toString() : primitive
+  } catch {
+    return undefined
+  }
+}
+
 const stringifyWithReplacer = (value: unknown): string => {
   const levels: OpenLevel[] = []
   const seen = new Set<unknown>()
@@ -137,6 +164,10 @@ const stringifyWithReplacer = (value: unknown): string => {
           }
           let plain: object
           try {
+            const primitive = unboxPrimitive(current)
+            if (primitive !== undefined) {
+              return primitive
+            }
             plain = readChildren(toJsonShape(current))
           } catch {
             return UNSERIALIZABLE_TEXT

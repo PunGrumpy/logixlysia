@@ -125,6 +125,21 @@ describe('stringifyForLog', () => {
     )
   })
 
+  test('writes a boxed primitive as its value next to an Error or a failing value', () => {
+    const boxes = {
+      b: new Object(false),
+      n: new Object(1),
+      s: new Object('s'),
+      x: new Object(1n)
+    }
+    expect(stringifyForLog({ ...boxes, e: new Error('e') })).toBe(
+      '{"b":false,"n":1,"s":"s","x":"1","e":{"message":"e","name":"Error"}}'
+    )
+    expect(stringifyForLog({ ...boxes, bad })).toBe(
+      '{"b":false,"n":1,"s":"s","x":"1","bad":"[Unserializable]"}'
+    )
+  })
+
   test('calls toJSON as JSON does', () => {
     const value = {
       at: {
