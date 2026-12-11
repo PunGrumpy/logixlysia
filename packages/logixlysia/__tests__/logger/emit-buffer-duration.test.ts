@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test'
+import { createRequestContextStore } from '../../src/context/request-context'
 import type { Options } from '../../src/interfaces'
 import { emit, resolveSinks } from '../../src/logger/emit'
 import type { BufferedRecord, SamplingRuntime } from '../../src/sampling'
@@ -14,7 +15,7 @@ test('a record buffered for tail sampling keeps the supplied durationOverride', 
   const options: Options = { config: {} }
 
   const outcome = emit({
-    contextStore: {} as never,
+    contextStore: createRequestContextStore(),
     data: {},
     durationOverride: 5,
     formatContext: {} as never,

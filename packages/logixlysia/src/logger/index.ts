@@ -275,7 +275,6 @@ const buildLogger = (
     const replayed = sampling.finalize(request, outcome)
     for (const record of replayed) {
       emit({
-        bypassSampling: true,
         contextStore,
         data: record.data,
         durationOverride: record.durationMs,
@@ -283,6 +282,7 @@ const buildLogger = (
         level: record.level,
         loggedAt: record.loggedAt,
         options,
+        replayed: true,
         request,
         sampling,
         sinks,

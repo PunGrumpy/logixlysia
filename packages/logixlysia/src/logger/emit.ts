@@ -1,4 +1,4 @@
-import { mergeLogDataContext } from '../context/request-context'
+import { captureLogData, mergeLogDataContext } from '../context/request-context'
 import type { RequestContextStore } from '../context/request-context'
 import { routeOf } from '../context/route'
 import type {
@@ -123,7 +123,6 @@ const consoleForLevel = (level: LogLevel): typeof console.log => {
 }
 
 export interface EmitInput {
-  bypassSampling?: boolean
   contextStore: RequestContextStore
   data: Record<string, unknown>
   durationOverride?: number
@@ -132,6 +131,11 @@ export interface EmitInput {
   /** Epoch milliseconds when the record was logged; defaults to now. */
   loggedAt?: number
   options: Options
+  /**
+   * A record tail sampling held and now writes: sampling has ruled, and its
+   * data already carries the context it was logged with.
+   */
+  replayed?: boolean
   request: RequestInfo
   sampling?: SamplingRuntime
   sinks: Sinks
@@ -161,16 +165,16 @@ const writeRecord = ({
   level,
   loggedAt,
   options,
+  replayed,
   request,
   sinks,
   store
 }: EmitInput): void => {
   const { config } = options
 
-  const dataWithContext = mergeLogDataContext(
-    data,
-    contextStore.peekContext(request)
-  )
+  const dataWithContext = replayed
+    ? data
+    : mergeLogDataContext(data, contextStore.peekContext(request))
   const redactRules =
     config?.autoRedact === true
       ? { keys: config.redactKeys, patterns: config.redactPatterns }
@@ -245,10 +249,11 @@ const writeRecord = ({
 
 export const emit = (input: EmitInput): EmitOutcome => {
   const {
-    bypassSampling,
+    contextStore,
     data,
     level,
     options,
+    replayed,
     request,
     sampling,
     sinks,
@@ -260,14 +265,21 @@ export const emit = (input: EmitInput): EmitOutcome => {
     return 'dropped'
   }
 
-  if (sampling && !bypassSampling) {
+  if (sampling && !replayed) {
     const decision = sampling.decide(level, request)
     if (decision === 'drop') {
       return 'dropped'
     }
     if (decision === 'buffer') {
+      let captured: Record<string, unknown>
+      try {
+        captured = captureLogData(data, contextStore.peekContext(request))
+      } catch (error) {
+        reportFormatError(error, config?.onError)
+        return 'dropped'
+      }
       sampling.buffer(request, {
-        data,
+        data: captured,
         durationMs: input.durationOverride ?? elapsedMs(store.beforeTime),
         level,
         loggedAt: input.loggedAt ?? Date.now()
