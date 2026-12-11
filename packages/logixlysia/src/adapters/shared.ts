@@ -484,6 +484,33 @@ const failureCode = (fetchError: unknown): string | undefined => {
   )
 }
 
+/** The error for a failed response; its body shows only when debugging. */
+const httpErrorOf = (
+  name: string,
+  status: number,
+  body: string,
+  debugging: boolean
+): Error => {
+  const detail = debugging
+    ? sanitizeLogText(body.slice(0, ERROR_BODY_PREVIEW_LENGTH))
+    : ''
+  // Not enumerable, so the error a user's onError or stderr sees is unchanged.
+  return Object.defineProperty(
+    new Error(
+      `[logixlysia] ${name} transport: HTTP ${status}${
+        detail ? ` — ${detail}` : ''
+      }`
+    ),
+    'status',
+    { value: status }
+  )
+}
+
+const isRetryableStatus = (status: number): boolean =>
+  status === HTTP_REQUEST_TIMEOUT ||
+  status === HTTP_TOO_MANY_REQUESTS ||
+  status >= HTTP_SERVER_ERROR_MIN
+
 const attemptPost = async (
   input: PostWithRetryInput,
   attempt: number
@@ -547,24 +574,8 @@ const attemptPost = async (
   } else {
     body = await readErrorPreview(response)
   }
-  const detail = debugging
-    ? sanitizeLogText(body.slice(0, ERROR_BODY_PREVIEW_LENGTH))
-    : ''
-  // Not enumerable, so the error a user's onError or stderr sees is unchanged.
-  const httpError = Object.defineProperty(
-    new Error(
-      `[logixlysia] ${input.name} transport: HTTP ${response.status}${
-        detail ? ` — ${detail}` : ''
-      }`
-    ),
-    'status',
-    { value: response.status }
-  )
-  const retryable =
-    response.status === HTTP_REQUEST_TIMEOUT ||
-    response.status === HTTP_TOO_MANY_REQUESTS ||
-    response.status >= HTTP_SERVER_ERROR_MIN
-  if (!retryable) {
+  const httpError = httpErrorOf(input.name, response.status, body, debugging)
+  if (!isRetryableStatus(response.status)) {
     throw httpError
   }
   const retryAfterMs = retryAfterOf(response)
