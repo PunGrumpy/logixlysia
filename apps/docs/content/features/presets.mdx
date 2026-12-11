@@ -73,7 +73,7 @@ logixlysia({
 })
 ```
 
-A `config` key set to `undefined` does not override the preset. The preset value stays in effect. This lets you forward optional settings without accidentally turning off a preset default:
+A `config` key set to `undefined` or `null` does not override the preset. The preset value stays in effect. This lets you forward optional settings, including ones read from JSON or YAML, without accidentally turning off a preset default:
 
 ```ts
 logixlysia({

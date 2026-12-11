@@ -20,7 +20,7 @@ logixlysia({
 
 See [Presets](/docs/features/presets) for defaults per environment.
 
-Options are checked when the plugin is created. A value of the wrong type throws an error that names the option. Values are not coerced: the string `'false'` read from an environment variable is not read as `false`, so `logQueryParams: 'false'` throws. The one exception is a file mode: `logFileMode` and `logDirMode` read a string of octal digits such as `'0640'` as octal. A `null` value counts as unset and gets the default, except `requestId: null`, which throws. The [`pino`](#pino) object is passed to pino unchecked.
+Options are checked when the plugin is created. A value of the wrong type throws an error that names the option. Values are not coerced: the string `'false'` read from an environment variable is not read as `false`, so `logQueryParams: 'false'` throws. The one exception is a file mode: `logFileMode` and `logDirMode` read a string of octal digits such as `'0640'` as octal. A `null` value counts as unset: it keeps the preset value, or gets the default without a preset. Only `requestId: null` throws. The [`pino`](#pino) object is passed to pino unchecked.
 
 ## Startup Options
 
