@@ -343,10 +343,6 @@ const checkPrice = (modelId: string, entry: unknown): AIModelPrice => {
   return price as AIModelPrice
 }
 
-// The middleware is created once per request with the same table, so a table
-// is checked the first time it is seen.
-const checkedPrices = new WeakMap<object, Record<string, AIModelPrice>>()
-
 const checkPrices = (
   prices: unknown
 ): Record<string, AIModelPrice> | undefined => {
@@ -358,18 +354,12 @@ const checkPrices = (
       `prices must be an object, got ${describeType(prices)}`
     )
   }
-  const known = checkedPrices.get(prices)
-  if (known) {
-    return known
-  }
-  const checked = Object.fromEntries(
+  return Object.fromEntries(
     Object.entries(prices).map(([modelId, entry]) => [
       modelId,
       checkPrice(modelId, entry)
     ])
   )
-  checkedPrices.set(prices, checked)
-  return checked
 }
 
 const TOKENS_PER_PRICE_UNIT = 1_000_000
