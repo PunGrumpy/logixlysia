@@ -1127,6 +1127,15 @@ describe('isSensitiveKey', () => {
     ).toEqual({ customerEmail: '[REDACTED]', customer: 'x' })
   })
 
+  test('matches a name added to the extra keys after the first check', () => {
+    const extraKeys = ['tenant']
+    expect(isSensitiveKey('accountRef', extraKeys)).toBe(false)
+    extraKeys.push('account_ref')
+    expect(isSensitiveKey('accountRef', extraKeys)).toBe(true)
+    extraKeys.length = 0
+    expect(isSensitiveKey('accountRef', extraKeys)).toBe(false)
+  })
+
   test('answers the same after many distinct names', () => {
     const distinctNames = 3000
     for (let index = 0; index < distinctNames; index += 1) {

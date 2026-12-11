@@ -252,19 +252,36 @@ const SENSITIVE_BY_DEFAULT_MAX = 1024
 const SENSITIVE_BY_DEFAULT_KEY_LENGTH = 64
 const sensitiveByDefault = new Map<string, boolean>()
 
+interface NormalizedExtraKeys {
+  names: Set<string>
+  source: readonly string[]
+}
+
 /**
- * `redactKeys` is one array for the plugin's life and is checked against every
- * record key, query name and header, so it is normalised once per array.
+ * `redactKeys` is checked against every record key, query name and header, so
+ * each array is normalised once. The caller owns the array and may edit it, so
+ * a cached entry is reused only while the array still holds the same names.
  */
-const normalizedExtraKeys = new WeakMap<readonly string[], Set<string>>()
+const normalizedExtraKeys = new WeakMap<
+  readonly string[],
+  NormalizedExtraKeys
+>()
+
+const sameNames = (
+  current: readonly string[],
+  cached: readonly string[]
+): boolean =>
+  current.length === cached.length &&
+  current.every((name, index) => name === cached[index])
 
 const normalizeExtraKeys = (extraKeys: readonly string[]): Set<string> => {
-  let normalized = normalizedExtraKeys.get(extraKeys)
-  if (normalized === undefined) {
-    normalized = new Set(extraKeys.map(normalizeKeyName))
-    normalizedExtraKeys.set(extraKeys, normalized)
+  const cached = normalizedExtraKeys.get(extraKeys)
+  if (cached !== undefined && sameNames(extraKeys, cached.source)) {
+    return cached.names
   }
-  return normalized
+  const names = new Set(extraKeys.map(normalizeKeyName))
+  normalizedExtraKeys.set(extraKeys, { names, source: [...extraKeys] })
+  return names
 }
 
 export const isSensitiveKey = (
