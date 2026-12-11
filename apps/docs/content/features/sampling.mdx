@@ -109,7 +109,7 @@ sampling: {
 
 ## What It Costs
 
-A head-dropped record skips context merging, redaction, formatting, and every sink — only its raw `data`, the duration at capture and the time it was logged are retained. A request that is never rescued therefore pays close to nothing; a rescued one pays the full pipeline at replay time, with each record keeping the duration and the time it had when it was captured rather than those at replay. The console line, the file line and every transport show the time the record was logged, so a replayed trail keeps its timeline.
+A head-dropped record that tail sampling holds skips redaction, formatting, and every sink. It keeps its data merged with the request's context as they were when it was logged, the duration at capture and the time it was logged. Plain objects and arrays in that data are copied, so a later `mergeContext` or an edit to an object you passed cannot change what the line shows; anything else, such as an `Error`, a `Date` or a class instance, is kept as it is. A request that is never rescued therefore pays only that copy; a rescued one pays the rest of the pipeline at replay time. A replayed line shows the context, the duration and the time it had when it was logged, not those at replay, so the console line, the file line and every transport keep the trail as it happened.
 
 ## Scope
 
