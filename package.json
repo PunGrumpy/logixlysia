@@ -18,7 +18,7 @@
     "clean": "git clean -xdf .turbo node_modules",
     "dev": "turbo run dev",
     "format": "ultracite fix",
-    "lint": "ultracite check && bun scripts/check-changeset.ts",
+    "lint": "ultracite check && bun scripts/check-changeset.ts && bun scripts/sync-lockfile-versions.ts --check",
     "test": "turbo test",
     "test:coverage": "turbo test:coverage",
     "typecheck": "turbo run typecheck"
