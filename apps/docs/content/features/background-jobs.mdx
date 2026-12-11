@@ -98,7 +98,7 @@ A fork is a job. It writes one final line, `JOB /welcome-email`, with status `20
 
 ## Scripts
 
-When a script's work is done and nothing else keeps it running, the adapters send what they still hold, buffered or waiting to retry, before the process exits, waiting at most five seconds for a backend that does not answer. That runs only when the process ends on its own. A script that calls `process.exit()`, or stops on a signal, skips it, so end the script with `flushLogixlysia`, passing the same `options` object you gave the plugin:
+When a script's work is done and nothing else keeps it running, the adapters send what they still hold, buffered or waiting to retry, before the process exits, waiting at most five seconds in all for a backend that does not answer. What they could not send is reported through `onDropped` as `send-failed`. That send runs only when the process ends on its own. A script that calls `process.exit()`, or stops on a signal, skips it, so end the script with `flushLogixlysia`, passing the same `options` object you gave the plugin:
 
 ```ts
 import logixlysia, { flushLogixlysia } from 'logixlysia'
