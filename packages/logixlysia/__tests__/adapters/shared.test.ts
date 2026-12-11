@@ -1653,6 +1653,33 @@ describe('a process that ends on its own', () => {
   )
 
   test(
+    'a script that flushed gets no send ten seconds after its event loop first emptied',
+    () => {
+      const script = exitScript({
+        end: `await transport.flush()
+      let fires = 0
+      process.on('beforeExit', () => {
+        fires += 1
+        if (fires === 1) {
+          setTimeout(() => transport.log('INFO', 'late', {}), 10_500)
+        }
+      })
+      process.on('exit', () => console.log('requests:' + count))`,
+        options: `onDropped: dropped => console.log('dropped:' + dropped.count + ':' + dropped.reason),
+        onError: () => {}`
+      })
+      const proc = spawnSync(['bun', '-e', script], {
+        cwd: packageRoot,
+        timeout: CHILD_PROCESS_TIMEOUT_MS
+      })
+
+      expect(proc.stdout.toString()).toBe('dropped:1:send-failed\nrequests:1\n')
+      expect(proc.exitCode).toBe(0)
+    },
+    CHILD_PROCESS_TIMEOUT_MS
+  )
+
+  test(
     'no round starts ten seconds after the event loop first emptied',
     () => {
       const script = exitScript({

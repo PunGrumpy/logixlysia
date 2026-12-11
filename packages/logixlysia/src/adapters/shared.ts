@@ -808,12 +808,14 @@ const resetIfStillRunning = (): void => {
 }
 
 const sendHeldEntries = async (): Promise<void> => {
+  // Monotonic, so a wall clock set back cannot stretch the bounds.
+  const now = performance.now()
+  // From the first firing, held entries or not: a script that flushed and
+  // then kept running must not get a window that opens later.
+  exitBudget.closesAt ||= now + EXIT_SEND_WINDOW_MS
   if (heldQueues.size === 0 || exitBudget.over) {
     return
   }
-  // Monotonic, so a wall clock set back cannot stretch the bounds.
-  const now = performance.now()
-  exitBudget.closesAt ||= now + EXIT_SEND_WINDOW_MS
   exitBudget.deadlineAt ||= now + EXIT_SEND_TIMEOUT_MS
   const left = Math.min(exitBudget.deadlineAt, exitBudget.closesAt) - now
   if (left <= 0 || exitBudget.sends >= MAX_EXIT_SENDS) {
