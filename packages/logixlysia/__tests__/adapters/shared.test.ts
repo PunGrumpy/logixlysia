@@ -2251,6 +2251,48 @@ describe('a Retry-After answer', () => {
     await queue.close().catch(quiet)
     expect(sends).toEqual([2, 1])
   })
+
+  test('with concurrent requests, a hold one batch sets stops new sends beside the others', async () => {
+    const answers: PromiseWithResolvers<void>[] = []
+    const sends: string[] = []
+    const queue = createBatchQueue({
+      flushIntervalMs: 10,
+      maxBatchSize: 1,
+      maxConcurrentRequests: 3,
+      name: 'Test',
+      onError: quiet,
+      send: entries => {
+        sends.push(entries.map(each => each.message).join(','))
+        const answer: PromiseWithResolvers<void> = Promise.withResolvers()
+        answers.push(answer)
+        return answer.promise
+      }
+    })
+    queue.push(entry({ message: 'a' }))?.catch(quiet)
+    queue.push(entry({ message: 'b' }))?.catch(quiet)
+    await waitFor(() => sends.length === 2)
+    expect(sends).toEqual(['a', 'b'])
+
+    answers[0]?.reject(
+      Object.defineProperty(new Error('HTTP 429'), 'retryAfterMs', {
+        value: 3_600_000
+      })
+    )
+    await sleep(10)
+    // A slot is free and 'b' is still in flight, but the hold keeps 'c' and 'd' waiting.
+    queue.push(entry({ message: 'c' }))?.catch(quiet)
+    queue.push(entry({ message: 'd' }))?.catch(quiet)
+    await sleep(50)
+    expect(sends).toEqual(['a', 'b'])
+
+    const closed = queue.close().catch(quiet)
+    await waitFor(() => sends.length === 3)
+    expect(sends).toEqual(['a', 'b', 'c,d'])
+    for (const answer of answers) {
+      answer.resolve()
+    }
+    await closed
+  })
 })
 
 describe('onDropped', () => {
