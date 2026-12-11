@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test'
+import { describe, expect, setSystemTime, test } from 'bun:test'
 import { Elysia } from 'elysia'
 import { logixlysia, useLogger } from '../../src'
 import type { Options } from '../../src/interfaces'
@@ -451,6 +451,12 @@ describe('log.fork()', () => {
   })
 })
 
+const rejectWith = (reason: unknown): Promise<never> => Promise.reject(reason)
+
+const failDown = (): never => {
+  throw new Error('down')
+}
+
 describe('useLogger().fork() outside a request', () => {
   test('runs fn and resolves', async () => {
     let called = false
@@ -464,20 +470,56 @@ describe('useLogger().fork() outside a request', () => {
     expect(called).toBe(true)
   })
 
-  test('reports a thrown error and resolves', async () => {
+  test('reports a thrown error by its name only, without message or stack', async () => {
     const { restore, spies } = spyConsole(['error', 'warn'])
-    const failure = new Error('lost')
+    setSystemTime(new Date(Date.now() + 6000))
     try {
-      const result = await useLogger().fork('outside', () => {
-        throw failure
+      const result = await useLogger().fork('send-email', () => {
+        throw new TypeError('no account for ada@x.io')
       })
 
       expect(result).toBeUndefined()
       expect(spies.error).toHaveBeenCalledTimes(1)
-      const [message, error] = spies.error.mock.calls[0] ?? []
-      expect(String(message)).toContain('fork')
-      expect(error).toBe(failure)
+      const printed = (spies.error.mock.calls[0] ?? []).map(String).join(' ')
+      expect(printed).toContain('log.fork() outside a request failed')
+      expect(printed).toContain("'send-email' threw TypeError")
+      expect(printed).not.toContain('ada@x.io')
+      expect(printed).not.toContain('fork.test.ts')
     } finally {
+      setSystemTime()
+      restore()
+    }
+  })
+
+  test('reports a rejected non-Error by its type', async () => {
+    const { restore, spies } = spyConsole(['error', 'warn'])
+    setSystemTime(new Date(Date.now() + 12_000))
+    try {
+      await useLogger().fork('sync', () => rejectWith('token=abc123 expired'))
+
+      expect(spies.error).toHaveBeenCalledTimes(1)
+      const printed = (spies.error.mock.calls[0] ?? []).map(String).join(' ')
+      expect(printed).toContain("'sync' threw string")
+      expect(printed).not.toContain('abc123')
+    } finally {
+      setSystemTime()
+      restore()
+    }
+  })
+
+  test('prints at most one failure every five seconds', async () => {
+    const { restore, spies } = spyConsole(['error', 'warn'])
+    setSystemTime(new Date(Date.now() + 18_000))
+    try {
+      await Promise.all([
+        useLogger().fork('retry', failDown),
+        useLogger().fork('retry', failDown),
+        useLogger().fork('retry', failDown)
+      ])
+
+      expect(spies.error).toHaveBeenCalledTimes(1)
+    } finally {
+      setSystemTime()
       restore()
     }
   })
