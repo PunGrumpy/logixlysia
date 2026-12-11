@@ -83,7 +83,7 @@ describe('snapshotMeta', () => {
     expect(snapshotMeta(meta)).toEqual({ bad: '[Unserializable]', ok: 1 })
   })
 
-  test('replaces only the field whose getter throws', () => {
+  test('replaces only the value whose getter throws, at any depth', () => {
     const meta = {
       a: {
         get b() {
@@ -92,7 +92,10 @@ describe('snapshotMeta', () => {
       },
       c: true
     }
-    expect(snapshotMeta(meta)).toEqual({ a: '[Unserializable]', c: true })
+    expect(snapshotMeta(meta)).toEqual({
+      a: { b: '[Unserializable]' },
+      c: true
+    })
   })
 
   test('omits fields JSON cannot carry', () => {

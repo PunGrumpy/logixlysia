@@ -82,13 +82,62 @@ describe('stringifyForLog', () => {
     expect(stringifyForLog(nested)).toBe(JSON.stringify(nested))
   })
 
-  test('replaces a value whose getter throws with "[Unserializable]"', () => {
+  test('replaces only the value whose getter throws', () => {
     const value = {
       get broken(): never {
         throw new Error('nope')
       }
     }
-    expect(stringifyForLog({ value })).toBe('"[Unserializable]"')
+    expect(stringifyForLog({ value })).toBe(
+      '{"value":{"broken":"[Unserializable]"}}'
+    )
+  })
+
+  const bad = {
+    toJSON: () => {
+      throw new Error('nope')
+    }
+  }
+
+  test('replaces only the child whose toJSON throws', () => {
+    expect(stringifyForLog({ bad, ok: 1 })).toBe(
+      '{"bad":"[Unserializable]","ok":1}'
+    )
+  })
+
+  test('replaces a failing value at any depth and in arrays', () => {
+    expect(stringifyForLog({ a: { b: [1, bad, 3] }, c: 'x' })).toBe(
+      '{"a":{"b":[1,"[Unserializable]",3]},"c":"x"}'
+    )
+  })
+
+  test('keeps the siblings of a value that fails inside an Error, Map and Set', () => {
+    const error = Object.assign(new Error('e'), { detail: bad })
+    expect(
+      stringifyForLog({
+        e: error,
+        m: new Map([['k', bad]]),
+        n: 1n,
+        s: new Set([bad])
+      })
+    ).toBe(
+      '{"e":{"detail":"[Unserializable]","message":"e","name":"Error"},"m":{"k":"[Unserializable]"},"n":"1","s":["[Unserializable]"]}'
+    )
+  })
+
+  test('calls toJSON as JSON does', () => {
+    const value = {
+      at: {
+        toJSON: (key: string) => ({ key, toJSON: () => 'never' })
+      }
+    }
+    expect(stringifyForLog(value)).toBe(JSON.stringify(value))
+    expect(stringifyForLog(value)).toBe('{"at":{"key":"at"}}')
+
+    const dates = { list: [new Date(0)], when: new Date(0) }
+    expect(stringifyForLog({ ...dates, n: 1n })).toBe(
+      JSON.stringify({ ...dates, n: '1' })
+    )
   })
 
   test('returns an empty string when there is nothing to write', () => {

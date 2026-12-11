@@ -1,7 +1,8 @@
 const CIRCULAR_REF = '[Circular]'
 const DEPTH_TEXT = '[Depth]'
 const MAX_DEPTH = 64
-const UNSERIALIZABLE = '"[Unserializable]"'
+const UNSERIALIZABLE_TEXT = '[Unserializable]'
+const UNSERIALIZABLE = `"${UNSERIALIZABLE_TEXT}"`
 
 /**
  * What JSON would lose entirely: an Error's own fields are not enumerable,
@@ -28,6 +29,43 @@ const toJsonShape = (value: object): object => {
     return [...value]
   }
   return value
+}
+
+/**
+ * Reads a child as `JSON.stringify` would, `toJSON` included, so a getter
+ * or `toJSON` that throws replaces that child alone.
+ */
+const readChild = (holder: object, key: string): unknown => {
+  try {
+    const child: unknown = Reflect.get(holder, key)
+    if (
+      typeof child === 'object' &&
+      child !== null &&
+      typeof (child as { toJSON?: unknown }).toJSON === 'function'
+    ) {
+      const result: unknown = (
+        child as { toJSON: (key: string) => unknown }
+      ).toJSON(key)
+      // JSON.stringify calls `toJSON` once per value; wrapped, the result's
+      // own `toJSON` is not called again.
+      return { toJSON: () => result }
+    }
+    return child
+  } catch {
+    return UNSERIALIZABLE_TEXT
+  }
+}
+
+const readChildren = (shape: object): object => {
+  if (Array.isArray(shape)) {
+    return Array.from({ length: shape.length }, (_, index) =>
+      readChild(shape, String(index))
+    )
+  }
+  // fromEntries defines own properties, so an own `__proto__` key stays a key.
+  return Object.fromEntries(
+    Object.keys(shape).map(key => [key, readChild(shape, key)])
+  )
 }
 
 interface OpenLevel {
@@ -97,7 +135,12 @@ const stringifyWithReplacer = (value: unknown): string => {
           if (levels.length >= MAX_DEPTH) {
             return DEPTH_TEXT
           }
-          const plain = toJsonShape(current)
+          let plain: object
+          try {
+            plain = readChildren(toJsonShape(current))
+          } catch {
+            return UNSERIALIZABLE_TEXT
+          }
           levels.push({ origin: current, plain })
           seen.add(current)
           return plain
@@ -116,8 +159,9 @@ const stringifyWithReplacer = (value: unknown): string => {
  * JSON would. A value nested deeper than 64 levels becomes "[Depth]".
  * An `Error` is written as its `name`, `message`, `cause` and own fields (no
  * stack), a `Map` as an object keyed by `String(key)`, and a `Set` as an
- * array. Anything else that fails, such as a throwing `toJSON`, becomes
- * "[Unserializable]". Returns '' when there is nothing to write
+ * array. Anything else that fails, such as a throwing `toJSON` or getter,
+ * becomes "[Unserializable]" in its own place; the rest of the value is
+ * written. Returns '' when there is nothing to write
  * (`undefined`, a function, a symbol).
  */
 export const stringifyForLog = (value: unknown): string => {

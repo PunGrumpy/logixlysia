@@ -341,10 +341,11 @@ describe('logixlysia/sentry', () => {
 
       expect(stub.calls).toHaveLength(1)
       const { items } = parseEnvelope(stub.calls[0]?.body ?? '')
-      expect(items[0]?.attributes.a).toEqual({
+      expect(items[0]?.attributes['a.b']).toEqual({
         type: 'string',
         value: '[Unserializable]'
       })
+      expect(items[0]?.attributes.a).toBeUndefined()
     } finally {
       stub.restore()
       restoreEnv()

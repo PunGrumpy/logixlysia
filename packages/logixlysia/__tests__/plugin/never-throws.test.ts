@@ -148,17 +148,55 @@ describe('logging never fails a request', () => {
     }
   })
 
+  test('a throwing getter in nested context is printed as [Unserializable] and the line is kept', async () => {
+    const { restore, spies } = spyConsole()
+    try {
+      const onError = mock<(context: SinkErrorContext) => void>(() => {})
+      const user = {
+        id: 7,
+        get profile(): never {
+          throw new Error('session closed')
+        }
+      }
+
+      const app = new Elysia()
+        .use(
+          logixlysia({
+            config: { contextDepth: 2, onError, useColors: false }
+          })
+        )
+        .get('/checkout', ({ log }) => {
+          log.info('checkout', { orderId: 'o-1', user })
+          return 'ok'
+        })
+
+      const res = await app.handle(new Request('http://localhost/checkout'))
+
+      expect(res.status).toBe(200)
+      expect(onError).not.toHaveBeenCalled()
+      const lines = capturedText(spies)
+      const line = lines.find(text => text.includes(' checkout\n'))
+      expect(line).toContain('orderId  o-1')
+      expect(line).toContain('user.id  7')
+      expect(line).toContain('user.profile  [Unserializable]')
+      expect(lines.some(text => text.includes('session closed'))).toBe(false)
+    } finally {
+      restore()
+    }
+  })
+
   test('a failure while formatting is reported to onError as sink format', async () => {
     const { restore } = spyConsole()
     try {
       const onError = mock<(context: SinkErrorContext) => void>(() => {})
-      const nested = {}
-      Object.defineProperty(nested, 'boom', {
-        enumerable: true,
-        get: () => {
-          throw new Error('getter')
+      const nested = new Proxy(
+        {},
+        {
+          ownKeys: () => {
+            throw new Error('keys')
+          }
         }
-      })
+      )
 
       const app = new Elysia()
         .use(logixlysia({ config: { contextDepth: 2, onError } }))

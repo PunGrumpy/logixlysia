@@ -462,6 +462,16 @@ const shortenForTty = (value: unknown, text: string): string =>
     : text
 
 const CIRCULAR_REF = '[Circular]'
+const UNSERIALIZABLE_TEXT = '[Unserializable]'
+
+/** A getter that throws replaces its own field, not the whole line. */
+const readField = (obj: Record<string, unknown>, key: string): unknown => {
+  try {
+    return obj[key]
+  } catch {
+    return UNSERIALIZABLE_TEXT
+  }
+}
 
 /** `ancestors` holds only the objects on the current path, so a shared sibling still expands. */
 const collectContextEntries = (
@@ -473,7 +483,8 @@ const collectContextEntries = (
 ): [string, string][] => {
   const out: [string, string][] = []
   ancestors.add(obj)
-  for (const [k, v] of Object.entries(obj)) {
+  for (const k of Object.keys(obj)) {
+    const v = readField(obj, k)
     const safeKey = sanitizeLogText(k, MAX_KEY_LENGTH)
     const key = prefix ? `${prefix}.${safeKey}` : safeKey
     const expandable = isExpandableObject(v) && depthRemaining > 1
