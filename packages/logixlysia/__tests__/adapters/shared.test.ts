@@ -1621,6 +1621,43 @@ describe('a process that ends on its own', () => {
     CHILD_PROCESS_TIMEOUT_MS
   )
 
+  for (const order of ['ab', 'ba']) {
+    test(`what a hook logs while late lines are reported is not reported, queues ${order}`, () => {
+      const script = exitScript({
+        end: `const drops = { a: [], b: [] }
+      const queues = {}
+      for (const name of '${order}') {
+        queues[name] = createHttpTransport({
+          body: entries => JSON.stringify(entries),
+          headers: {},
+          name,
+          options: {
+            flushIntervalMs: 60_000,
+            onDropped: dropped => {
+              drops[name].push(dropped.count)
+              if (drops[name].length === 1) queues[name].log('INFO', 'again', {})
+              if (name === 'a' && drops.a.length === 2) queues.b.log('INFO', 'from a', {})
+            },
+            onError: () => {}
+          },
+          url: 'http://127.0.0.1:' + server.port + '/ingest'
+        })
+      }
+      for (const name of '${order}') queues[name].log('INFO', 'hello', {})
+      process.on('exit', () => console.log(JSON.stringify(drops)))
+      process.exit(0)`,
+        options: 'onError: () => {}'
+      })
+      const proc = spawnSync(['bun', '-e', script], {
+        cwd: packageRoot,
+        timeout: CHILD_PROCESS_TIMEOUT_MS
+      })
+
+      expect(proc.stdout.toString()).toBe('{"a":[1,1],"b":[1,1]}\n')
+      expect(proc.exitCode).toBe(0)
+    })
+  }
+
   test(
     'after a round a backend did not answer in time, no round starts again',
     () => {

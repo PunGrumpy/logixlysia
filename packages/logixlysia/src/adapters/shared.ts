@@ -758,8 +758,10 @@ interface HeldQueue {
   send: (signal: AbortSignal) => Promise<void>
   /** Reports what the queue still holds as lost, for a process that exits now. */
   giveUp: () => void
-  /** Reports entries logged after the process began to exit as lost. */
-  giveUpLate: () => void
+  /** Takes the count of entries logged after the process began to exit. */
+  takeLate: () => number
+  /** Reports `count` entries logged after the process began to exit as lost. */
+  giveUpLate: (count: number) => void
 }
 
 /**
@@ -859,12 +861,16 @@ const reportHeldAtExit = (): void => {
   for (const queue of heldQueues) {
     queue.giveUp()
   }
-  // One more pass for what the reports' own hooks logged, to any queue. What
-  // this pass's hooks log is not reported, so a hook cannot run forever.
-  const late = [...lateQueues]
+  // One more pass for what the reports' own hooks logged, to any queue. The
+  // counts are taken before any of its hooks run, so what they log is never
+  // reported, whatever the order of the queues, and a hook cannot run forever.
+  const late = Array.from(lateQueues, queue => ({
+    count: queue.takeLate(),
+    queue
+  }))
   lateQueues.clear()
-  for (const queue of late) {
-    queue.giveUpLate()
+  for (const { count, queue } of late) {
+    queue.giveUpLate(count)
   }
 }
 
@@ -1343,15 +1349,18 @@ export const createBatchQueue = (input: {
     giveUp: () => {
       reportLost(abandon('send-failed'))
     },
-    giveUpLate: () => {
-      const late = loggedAfterExit
-      loggedAfterExit = 0
-      if (late > 0) {
-        notifyDropped(input.onDropped, late, 'send-failed')
-        reportLost(late)
+    giveUpLate: count => {
+      if (count > 0) {
+        notifyDropped(input.onDropped, count, 'send-failed')
+        reportLost(count)
       }
     },
-    send: sendOnExit
+    send: sendOnExit,
+    takeLate: () => {
+      const count = loggedAfterExit
+      loggedAfterExit = 0
+      return count
+    }
   }
 
   /** Drops the oldest entry at the quietest waiting level when `level` outranks it. */
