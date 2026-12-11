@@ -61,7 +61,7 @@ const posthog = createPostHogTransport({
 | `host` | `string` | `https://us.i.posthog.com` | PostHog instance URL |
 | `eventName` | `string` | `logixlysia_log` | Name of the captured event |
 | `distinctIdField` | `string` | `context.userId` | Meta path resolved per log to `distinct_id` |
-| `distinctId` | `string` | `logixlysia-server` | Static fallback when the field resolves to nothing |
+| `distinctId` | `string` | `logixlysia-server` | Static fallback when the field resolves to nothing. Setting it keeps those events identified; see [Linking Logs to Persons](#linking-logs-to-persons) |
 
 Plus the shared options in the [overview table](/docs/adapters/overview#shared-behavior).
 
@@ -128,7 +128,12 @@ app.get('/profile', ({ log, headers }) => {
 })
 ```
 
-Point `distinctIdField` at any other meta path (dot notation) if your identifier lives elsewhere. Without an identifier, events fall back to the static `distinctId` — handy for a backend acting as a single identity — while logs sent to PostHog Logs are linked to no one.
+Point `distinctIdField` at any other meta path (dot notation) if your identifier lives elsewhere. Logs sent to PostHog Logs without an identifier are linked to no one. Events without one fall back to a static `distinct_id`:
+
+- **`distinctId` unset**: the event goes out under `logixlysia-server` with `$process_person_profile: false`, so PostHog stores it as an [anonymous event](https://posthog.com/docs/data/anonymous-vs-identified-events). It builds no person profile and costs up to four times less than an identified event.
+- **`distinctId` set**: the event is identified under that id, which builds and updates that person's profile. Use this when the backend acts as one identity you query in PostHog, such as `billing-service`.
+
+Events that resolve a user ID are always identified.
 
 `createPostHogLogsTransport` also links a log to its session replay: it sends the value at `sessionIdField` (default `context.sessionId`) as the `sessionId` attribute, so merging the PostHog session ID from your frontend with `log.mergeContext({ sessionId })` links the log to that replay. A value resolved from `distinctIdField` or `sessionIdField` replaces a top-level `posthogDistinctId` or `sessionId` key in the log's own meta; when the field resolves to nothing, that meta key is sent unchanged.
 

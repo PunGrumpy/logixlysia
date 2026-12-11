@@ -184,6 +184,51 @@ describe('logixlysia/posthog', () => {
     }
   })
 
+  test('sends records without a user as anonymous events', async () => {
+    const restoreEnv = stubEnv(CLEAR_ENV)
+    const stub = stubFetch()
+    try {
+      const transport = createPostHogTransport({ apiKey: 'phc_test' })
+      transport.log('INFO', 'nobody', {})
+      transport.log('INFO', 'someone', { context: { userId: 'user-42' } })
+      await transport.flush()
+
+      const [anonymous, identified] = (
+        JSON.parse(stub.calls[0]?.body ?? '{}') as CaptureBatch
+      ).batch
+      expect(anonymous?.distinct_id).toBe('logixlysia-server')
+      expect(anonymous?.properties.$process_person_profile).toBe(false)
+      expect(identified?.distinct_id).toBe('user-42')
+      expect(identified?.properties).not.toHaveProperty(
+        '$process_person_profile'
+      )
+    } finally {
+      stub.restore()
+      restoreEnv()
+    }
+  })
+
+  test('an explicit distinctId keeps its events identified', async () => {
+    const restoreEnv = stubEnv(CLEAR_ENV)
+    const stub = stubFetch()
+    try {
+      const transport = createPostHogTransport({
+        apiKey: 'phc_test',
+        distinctId: 'billing-service'
+      })
+      transport.log('INFO', 'nobody', {})
+      await transport.flush()
+
+      const [event] = (JSON.parse(stub.calls[0]?.body ?? '{}') as CaptureBatch)
+        .batch
+      expect(event?.distinct_id).toBe('billing-service')
+      expect(event?.properties).not.toHaveProperty('$process_person_profile')
+    } finally {
+      stub.restore()
+      restoreEnv()
+    }
+  })
+
   test('meta cannot overwrite level or message properties', async () => {
     const restoreEnv = stubEnv(CLEAR_ENV)
     const stub = stubFetch()
