@@ -2,7 +2,8 @@ import {
   createHttpTransport,
   defaultBody,
   envString,
-  transportError
+  transportError,
+  tryParseUrl
 } from './adapters/shared'
 import type {
   AdapterTransport,
@@ -14,6 +15,37 @@ import { stringifyForLog } from './utils/json'
 
 const DEFAULT_SITE = 'datadoghq.com'
 const DEFAULT_SOURCE = 'logixlysia'
+
+// A shape check rather than a list of sites, so a new Datadog region works
+// without a release. No site starts with the web app or intake label.
+const SITE_HOSTNAME =
+  /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/iu
+const NOT_A_SITE_PREFIX = /^(?:app|http-intake\.logs)\./iu
+
+const isSite = (value: string): boolean =>
+  SITE_HOSTNAME.test(value) && !NOT_A_SITE_PREFIX.test(value)
+
+// Only a value that passes isSite is quoted back, so the message never
+// carries the credentials, path or query a pasted URL can hold.
+const guessSite = (value: string): string | undefined => {
+  const trimmed = value.trim()
+  const host = tryParseUrl(
+    trimmed.includes('://') ? trimmed : `https://${trimmed}`
+  )?.hostname.replace(NOT_A_SITE_PREFIX, '')
+  return host && isSite(host) ? host : undefined
+}
+
+const checkSite = (site: string): string => {
+  if (isSite(site)) {
+    return site
+  }
+  const guess = guessSite(site)
+  const hint = guess ? ` Did you mean '${guess}'?` : ''
+  throw transportError(
+    'Datadog',
+    `site (DD_SITE) must be a Datadog site hostname without a scheme, a path, a port or an 'app.' prefix, such as 'datadoghq.com' or 'datadoghq.eu'.${hint}`
+  )
+}
 
 const recordService = (entry: LogEntry): string | undefined => {
   const { service } = entry.meta
@@ -64,7 +96,8 @@ export interface DatadogTransportOptions extends BatchTransportOptions {
   /**
    * Datadog site: `datadoghq.com` (US1), `datadoghq.eu` (EU),
    * `us3.datadoghq.com`, `us5.datadoghq.com`, `ap1.datadoghq.com`, …
-   * Falls back to `DD_SITE`.
+   * Falls back to `DD_SITE`. Only the hostname: a URL, a path, a port or the
+   * `app.` web host throws when the transport is created.
    * @default 'datadoghq.com'
    */
   site?: string
@@ -90,7 +123,8 @@ export interface DatadogTransportOptions extends BatchTransportOptions {
  * has none, and a numeric `meta.status` is moved to `http.status_code`,
  * replacing `meta.http`.
  *
- * @throws {Error} When no API key is configured.
+ * @throws {Error} When no API key is configured, or `site` is not a bare
+ * Datadog site hostname.
  */
 export const createDatadogTransport = (
   options: DatadogTransportOptions = {}
@@ -102,7 +136,7 @@ export const createDatadogTransport = (
       'missing API key. Set DD_API_KEY or pass apiKey to createDatadogTransport()'
     )
   }
-  const site = options.site ?? envString('DD_SITE') ?? DEFAULT_SITE
+  const site = checkSite(options.site ?? envString('DD_SITE') ?? DEFAULT_SITE)
   const configuredService = options.service ?? envString('DD_SERVICE')
   const hostname = options.hostname ?? envString('DD_HOSTNAME')
   const source = options.source ?? DEFAULT_SOURCE
