@@ -86,7 +86,7 @@ describe('request.route', () => {
     })
   })
 
-  test('a static route is reported as written on Elysia 1.x', async () => {
+  test('a static route is reported as written where Elysia reports it', async () => {
     const memory = createMemoryTransport()
     const app = new Elysia()
       .use(logixlysia(config(memory)))
