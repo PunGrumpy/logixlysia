@@ -882,6 +882,10 @@ export const createBatchQueue = (input: {
     }
   }
 
+  /** Whether an entry before `target` is waiting and a request slot is free. */
+  const canSendBefore = (target: number): boolean =>
+    taken < target && buffer.length > 0 && inFlight.size < maxConcurrent
+
   /**
    * Sends until every entry before `target` has ended, or until `signal`
    * aborts.
@@ -894,11 +898,7 @@ export const createBatchQueue = (input: {
     if (reached(target)) {
       return
     }
-    while (
-      taken < target &&
-      buffer.length > 0 &&
-      inFlight.size < maxConcurrent
-    ) {
+    while (canSendBefore(target)) {
       keepFailure(startSend(false), caller)
     }
     const finished = await settlesBefore(
