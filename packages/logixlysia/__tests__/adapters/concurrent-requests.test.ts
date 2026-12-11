@@ -217,6 +217,33 @@ describe('maxConcurrentRequests', () => {
     }
   })
 
+  test('flush() sends only what was logged before it', async () => {
+    const fetch = holdFetch()
+    try {
+      const transport = transportWith({
+        maxBatchSize: 20,
+        maxConcurrentRequests: 2,
+        maxEntriesPerRequest: 1
+      })
+      transport.log('INFO', 'a')
+      transport.log('INFO', 'b')
+      const flushing = transport.flush()
+      await sleep(SETTLE_MS)
+      transport.log('INFO', 'late')
+      fetch.requests[0]?.respond(ok())
+      await sleep(SETTLE_MS)
+      for (const request of fetch.requests.slice(1)) {
+        request.respond(ok())
+      }
+
+      expect(await settlesWithin(flushing, SETTLES_MS)).toBe(true)
+      await flushing
+      expect(delivered(fetch)).toEqual(['a', 'b'])
+    } finally {
+      fetch.restore()
+    }
+  })
+
   test('accepts 1 to 16 and rejects anything else', () => {
     const stub = stubFetch()
     try {

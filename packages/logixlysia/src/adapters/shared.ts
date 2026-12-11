@@ -894,7 +894,11 @@ export const createBatchQueue = (input: {
     if (reached(target)) {
       return
     }
-    while (buffer.length > 0 && inFlight.size < maxConcurrent) {
+    while (
+      taken < target &&
+      buffer.length > 0 &&
+      inFlight.size < maxConcurrent
+    ) {
       keepFailure(startSend(false), caller)
     }
     const finished = await settlesBefore(
