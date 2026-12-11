@@ -75,6 +75,26 @@ describe('createMemoryTransport', () => {
     expect(memory.records).toHaveLength(2)
   })
 
+  test('carries the route pattern Elysia matched', async () => {
+    const memory = createMemoryTransport()
+    const app = buildApp(memory)
+
+    await get(app, '/orders/42')
+    await get(app, '/orders/43')
+
+    const routes = memory.records.map(record => record.route)
+    expect(routes).toEqual(Array.from({ length: 4 }, () => '/orders/:id'))
+  })
+
+  test('has no route for a request that matched none', async () => {
+    const memory = createMemoryTransport()
+    const app = buildApp(memory)
+
+    await get(app, '/missing')
+
+    expect(memory.last()).toMatchObject({ path: '/missing', route: undefined })
+  })
+
   test('exposes the request id from the context', async () => {
     const memory = createMemoryTransport()
     const app = buildApp(memory, { requestId: true })
@@ -298,6 +318,7 @@ describe('createMemoryTransport', () => {
       method: undefined,
       path: undefined,
       requestId: undefined,
+      route: undefined,
       status: undefined
     })
   })
