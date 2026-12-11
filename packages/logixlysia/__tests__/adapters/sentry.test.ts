@@ -627,6 +627,23 @@ describe('logixlysia/sentry issues', () => {
     expect(parseEnvelope(logCalls[0]?.body ?? '').items).toHaveLength(4)
   })
 
+  test('close sends the waiting event and log, then drops later records', async () => {
+    const restoreEnv = stubEnv(CLEAR_ENV)
+    const stub = stubFetch()
+    try {
+      const transport = createSentryTransport({ dsn: DSN, issues: true })
+      transport.log('ERROR', 'boom', SERVER_ERROR)
+      await transport.close()
+      transport.log('ERROR', 'late', SERVER_ERROR)
+      await transport.flush()
+
+      expect(stub.calls.map(itemType).toSorted()).toEqual(['event', 'log'])
+    } finally {
+      stub.restore()
+      restoreEnv()
+    }
+  })
+
   test('a route that throws opens an issue; a 404 does not', async () => {
     const restoreEnv = stubEnv(CLEAR_ENV)
     const stub = stubFetch()
