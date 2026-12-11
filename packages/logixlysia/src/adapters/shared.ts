@@ -15,6 +15,7 @@ const DEFAULT_FLUSH_INTERVAL_MS = 2000
 export const DEFAULT_MAX_BATCH_SIZE = 20
 const DEFAULT_MAX_ENTRIES_PER_REQUEST = 500
 const DEFAULT_MAX_PENDING_BATCHES = 32
+const MAX_CONCURRENT_REQUESTS = 16
 const DEFAULT_RETRIES = 2
 const REPORT_INTERVAL_MS = 5000
 const DEFAULT_TIMEOUT_MS = 5000
@@ -36,17 +37,27 @@ const FLATTEN_MAX_DEPTH = 3
 
 export interface BatchTransportOptions {
   /**
-   * How long (ms) an entry waits in the buffer before it is sent. While a
-   * request is still in flight, it goes out as soon as that request returns.
+   * How long (ms) an entry waits in the buffer before it is sent. While
+   * `maxConcurrentRequests` requests are in flight, it goes out as soon as
+   * one returns.
    * @default 2000
    */
   flushIntervalMs?: number
   /**
    * Entries buffered before a send starts without waiting for the interval.
-   * While a request is in flight, the batch goes out as soon as it returns.
+   * While `maxConcurrentRequests` requests are in flight, the batch goes out
+   * as soon as one returns.
    * @default 20
    */
   maxBatchSize?: number
+  /**
+   * How many requests may be in flight at once, from 1 to 16. With more than
+   * one, a full batch goes out while earlier requests are still on the wire,
+   * which raises throughput to a distant backend; batches can then arrive
+   * out of the order they were logged in.
+   * @default 1
+   */
+  maxConcurrentRequests?: number
   /**
    * The most entries one request carries. Lower it for a backend with a
    * per-request item limit. The Sentry adapter defaults to 100.
@@ -54,7 +65,7 @@ export interface BatchTransportOptions {
    */
   maxEntriesPerRequest?: number
   /**
-   * Bound on the entries that wait behind the request in flight, as a
+   * Bound on the entries that wait behind the requests in flight, as a
    * multiple of `maxBatchSize`: at most `maxPendingBatches × maxBatchSize`
    * entries wait, and entries beyond that are dropped and reported. A new
    * entry that outranks the quietest waiting entry takes the place of the
@@ -587,6 +598,8 @@ export interface BatchQueue {
 interface Batch {
   ended: boolean
   entries: LogEntry[]
+  /** How many entries had left the buffer before this batch. */
+  start: number
 }
 
 type BatchEnd =
@@ -661,6 +674,7 @@ const notifyDropped = (
 export const createBatchQueue = (input: {
   flushIntervalMs: number
   maxBatchSize: number
+  maxConcurrentRequests?: number
   maxEntriesPerRequest?: number
   maxPendingBatches?: number
   name: string
@@ -673,12 +687,11 @@ export const createBatchQueue = (input: {
 }): BatchQueue => {
   let buffer: LogEntry[] = []
   let timer: ReturnType<typeof setTimeout> | undefined
-  let inFlight: Promise<void> | undefined
-  /** The batch on the wire or sleeping before a retry. */
-  let sending: Batch | undefined
+  /** Each batch on the wire or sleeping before a retry, and its send, settled. */
+  const inFlight = new Map<Batch, Promise<void>>()
   let dropped = 0
-  let accepted = 0
-  let settled = 0
+  /** Entries that left the buffer: taken into a batch, or given up by a close. */
+  let taken = 0
   let callers = 0
   let closed = false
   const sleeping = new Set<ReturnType<typeof setTimeout>>()
@@ -691,11 +704,31 @@ export const createBatchQueue = (input: {
     (input.maxPendingBatches ?? DEFAULT_MAX_PENDING_BATCHES) *
     input.maxBatchSize
   const maxPerRequest = input.maxEntriesPerRequest ?? maxWaiting
+  const maxConcurrent = input.maxConcurrentRequests ?? 1
 
   const takeBatch = (): Batch => {
     const entries = buffer.slice(0, maxPerRequest)
     buffer = buffer.slice(maxPerRequest)
-    return { ended: false, entries }
+    const batch = { ended: false, entries, start: taken }
+    taken += entries.length
+    return batch
+  }
+
+  /**
+   * Whether every entry that was waiting or in flight when a flush took
+   * `target` has ended. Batches can end out of order, so a batch that started
+   * before `target` keeps it open until it ends itself.
+   */
+  const reached = (target: number): boolean => {
+    if (taken < target) {
+      return false
+    }
+    for (const batch of inFlight.keys()) {
+      if (!batch.ended && batch.start < target) {
+        return false
+      }
+    }
+    return true
   }
 
   const reportDropped = (): void => {
@@ -737,7 +770,6 @@ export const createBatchQueue = (input: {
       return false
     }
     batch.ended = true
-    settled += batch.entries.length
     if (end.outcome === 'failed') {
       notifyDropped(input.onDropped, batch.entries.length, 'send-failed')
     } else if (end.outcome === 'delivered' && end.rejected) {
@@ -796,7 +828,6 @@ export const createBatchQueue = (input: {
   }
 
   const runSend = async (batch: Batch, background: boolean): Promise<void> => {
-    sending = batch
     try {
       await Promise.resolve()
       const rejected = await input.send(batch.entries, {
@@ -812,73 +843,91 @@ export const createBatchQueue = (input: {
         report(error)
       }
     } finally {
-      sending = undefined
-      inFlight = undefined
-      if (buffer.length >= input.maxBatchSize) {
-        inFlight = runSend(takeBatch(), true)
+      inFlight.delete(batch)
+      while (
+        buffer.length >= input.maxBatchSize &&
+        inFlight.size < maxConcurrent
+      ) {
+        startSend(true)
       }
       reportDropped()
     }
   }
 
-  const reportFailure = async (send: Promise<void>): Promise<void> => {
-    try {
-      await send
-    } catch (error) {
-      report(error)
-    }
-  }
-
-  const startSend = (): Promise<void> => {
-    const send = runSend(takeBatch(), false)
-    inFlight = settle(send)
+  /** Sends the next batch. A background send reports its own failure. */
+  const startSend = (background: boolean): Promise<void> => {
+    const batch = takeBatch()
+    const send = runSend(batch, background)
+    inFlight.set(batch, settle(send))
     return send
   }
 
-  /** Sends until `target` entries have ended, or until `signal` aborts. */
-  const drainUntil = async (
-    target: number,
-    signal: AbortSignal | undefined,
-    failure?: unknown
+  /**
+   * Waits for a send that a `flush()`, `close()` or `log()` started. Its
+   * failure goes to that caller while it waits, and is reported like one the
+   * queue started on its own once the caller stopped waiting.
+   */
+  const keepFailure = async (
+    send: Promise<void>,
+    caller: { failure?: unknown; waiting: boolean }
   ): Promise<void> => {
-    if (settled >= target) {
-      if (failure !== undefined) {
-        throw failure
+    try {
+      await send
+    } catch (error) {
+      if (caller.waiting) {
+        caller.failure ??= error
+      } else {
+        report(error)
       }
-      return
-    }
-    let error = failure
-    let finished: boolean
-    if (inFlight) {
-      finished = await settlesBefore(inFlight, signal)
-    } else {
-      const send = startSend()
-      try {
-        finished = await settlesBefore(send, signal)
-      } catch (sendError) {
-        error ??= sendError
-        finished = true
-      }
-      if (!finished) {
-        // Nobody awaits this send any more, so a failure is reported like
-        // one the queue started on its own.
-        reportFailure(send)
-      }
-    }
-    if (finished && !signal?.aborted) {
-      return drainUntil(target, signal, error)
-    }
-    if (error !== undefined) {
-      throw error
     }
   }
 
-  const drain = (signal?: AbortSignal): Promise<void> => {
+  /** Whether an entry before `target` is waiting and a request slot is free. */
+  const canSendBefore = (target: number): boolean =>
+    taken < target && buffer.length > 0 && inFlight.size < maxConcurrent
+
+  /**
+   * Sends until every entry before `target` has ended, or until `signal`
+   * aborts.
+   */
+  const drainUntil = async (
+    target: number,
+    signal: AbortSignal | undefined,
+    caller: { failure?: unknown; waiting: boolean }
+  ): Promise<void> => {
+    if (reached(target)) {
+      return
+    }
+    while (canSendBefore(target)) {
+      keepFailure(startSend(false), caller)
+    }
+    const finished = await settlesBefore(
+      Promise.race(inFlight.values()),
+      signal
+    )
+    if (finished && !signal?.aborted) {
+      return drainUntil(target, signal, caller)
+    }
+  }
+
+  /**
+   * Sends everything waiting or in flight now, and rethrows the first failure
+   * of a send it started.
+   */
+  const drain = async (signal?: AbortSignal): Promise<void> => {
     if (timer) {
       clearTimeout(timer)
       timer = undefined
     }
-    return drainUntil(accepted, signal)
+    const caller: { failure?: unknown; waiting: boolean } = { waiting: true }
+    try {
+      await drainUntil(taken + buffer.length, signal, caller)
+    } finally {
+      caller.waiting = false
+    }
+    if (caller.failure !== undefined) {
+      throw caller.failure
+    }
   }
 
   const flushFromTimer = async (): Promise<void> => {
@@ -918,10 +967,12 @@ export const createBatchQueue = (input: {
       timer = undefined
     }
     let count = buffer.length
-    settled += buffer.length
+    taken += buffer.length
     buffer = []
-    if (sending && endBatch(sending, { outcome: 'closed' })) {
-      count += sending.entries.length
+    for (const batch of inFlight.keys()) {
+      if (endBatch(batch, { outcome: 'closed' })) {
+        count += batch.entries.length
+      }
     }
     closing.abort()
     if (count > 0) {
@@ -984,22 +1035,19 @@ export const createBatchQueue = (input: {
       notifyDropped(input.onDropped, 1, 'closed')
       return
     }
-    if (inFlight && buffer.length >= maxWaiting) {
+    if (inFlight.size > 0 && buffer.length >= maxWaiting) {
       dropped += 1
       notifyDropped(input.onDropped, 1, 'queue-full')
       if (!evictQuieter(entry.level)) {
         return
       }
-      // The evicted entry leaves the queue unsent, so a pending flush target must not be satisfied by it.
-      accepted -= 1
     }
     buffer.push(entry)
-    accepted += 1
     if (!timer) {
       armTimer()
     }
     if (buffer.length >= input.maxBatchSize) {
-      return inFlight ? undefined : drain()
+      return inFlight.size < maxConcurrent ? drain() : undefined
     }
   }
 
@@ -1159,10 +1207,22 @@ export const createAdapterTransport = (
     'maxPendingBatches',
     input.options.maxPendingBatches ?? DEFAULT_MAX_PENDING_BATCHES
   )
+  const maxConcurrentRequests = input.options.maxConcurrentRequests ?? 1
+  if (
+    !Number.isInteger(maxConcurrentRequests) ||
+    maxConcurrentRequests < 1 ||
+    maxConcurrentRequests > MAX_CONCURRENT_REQUESTS
+  ) {
+    throw transportError(
+      input.name,
+      `maxConcurrentRequests must be an integer from 1 to ${MAX_CONCURRENT_REQUESTS}, got ${maxConcurrentRequests}`
+    )
+  }
 
   const queue = createBatchQueue({
     flushIntervalMs,
     maxBatchSize,
+    maxConcurrentRequests,
     maxEntriesPerRequest,
     maxPendingBatches,
     name: input.name,
