@@ -849,6 +849,36 @@ describe('semanticConventions', () => {
     })
   })
 
+  test('adds user.id from context.userId', async () => {
+    const named = await sentRecord(
+      { context: { userId: 'user-42' } },
+      { semanticConventions: true }
+    )
+    const numeric = await sentRecord(
+      { context: { userId: 42 } },
+      { semanticConventions: true }
+    )
+
+    expect(valueOf(named.attributes, 'user.id')).toEqual({
+      stringValue: 'user-42'
+    })
+    expect(valueOf(named.attributes, 'context.userId')).toEqual({
+      stringValue: 'user-42'
+    })
+    expect(valueOf(numeric.attributes, 'user.id')).toEqual({
+      stringValue: '42'
+    })
+  })
+
+  test('leaves user.id out when semanticConventions is off', async () => {
+    const { attributes } = await sentRecord(
+      { context: { userId: 'user-42' } },
+      { semanticConventions: false }
+    )
+
+    expect(keysOf(attributes)).not.toContain('user.id')
+  })
+
   test('skips a source that has the wrong type', async () => {
     const { attributes } = await sentRecord(
       {

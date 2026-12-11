@@ -76,6 +76,7 @@ Logs post to `https://http-intake.logs.{site}/api/v2/logs`:
 - **`status`** — the log level lowercased (`info`, `warning`, `error`), which Datadog's default status remapper picks up for severity coloring.
 - **`http.status_code`** — the HTTP response status from access logs, following Datadog's standard attribute so response-code facets work out of the box.
 - **Attributes** — meta fields ride along nested (`request.method`, `context.requestId`, `durationMs`, …), searchable with `@request.method:GET` style queries.
+- **`usr.id`** — `context.userId` is also sent as `usr.id`, Datadog's standard user attribute, so user facets work. A `usr` object in the record is kept as it is.
 - **Reserved attributes** — the event reserves `ddsource`, `message`, `service`, `status`, and `timestamp`. Meta fields with these names are overwritten. A numeric `meta.status` moves to `http.status_code` and replaces any `meta.http` object. `tags` (and the `DD_TAGS`, `DD_ENV` and `DD_VERSION` tags) overwrite `meta.ddtags`, and `hostname` (or `DD_HOSTNAME`) overwrites `meta.hostname`.
 
 ## Trace correlation

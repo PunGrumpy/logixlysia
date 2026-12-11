@@ -71,6 +71,7 @@ Every adapter accepts these options on top of its platform-specific ones:
 | `timeout` | `number` | `5000` | Per-request timeout in milliseconds |
 | `retries` | `number` | `2` | Retry attempts on network errors, 408, 429, and 5xx |
 | `maxPendingBatches` | `number` | `32` | Bound on waiting entries, as a multiple of `maxBatchSize` |
+| `maxConcurrentRequests` | `number` | `1` | Requests in flight at once; above `1`, batches can arrive out of order |
 | `minLevel` | `'DEBUG' \| 'INFO' \| 'WARNING' \| 'ERROR'` | — | Lowest level the adapter receives; quieter records skip it and are not counted as dropped |
 | `onError` | `(error: unknown) => void` | — | Called when a request the adapter started on its own fails after retries, or entries are dropped |
 | `onDropped` | `(info: { count, reason }) => void` | — | Called with how many entries were lost and why |
@@ -80,6 +81,7 @@ The adapter factory validates these options when you call it. An invalid value t
 | Option | Valid values |
 | --- | --- |
 | `maxBatchSize`, `maxEntriesPerRequest`, `maxPendingBatches` | A positive integer (`1` or more) |
+| `maxConcurrentRequests` | An integer from `1` to `16` |
 | `retries` | An integer at or above `0` |
 | `timeout` | A whole number of milliseconds from `1` to `2147483647` (2^31 - 1) |
 | `flushIntervalMs` | A number of milliseconds from `0` to `2147483647` |
@@ -87,7 +89,7 @@ The adapter factory validates these options when you call it. An invalid value t
 
 For example, `retries: Infinity`, `timeout: 0`, `timeout: 1.5`, `timeout: 2 ** 31`, and `maxPendingBatches: NaN` all throw at startup. The `timeout` ceiling matches the largest delay a timer honors. Node clamps a longer timer to 1 ms, which would abort every request. `retries: 0` and `flushIntervalMs: 0` stay valid.
 
-Requests are sent one at a time, so entries arrive in the order they were logged. Under load, the entries that arrived during a send go out together in the next request, up to `maxEntriesPerRequest`, so a slow backend does not limit delivery to one batch per round trip. Once `maxPendingBatches × maxBatchSize` entries are waiting, a new entry is dropped and reported rather than buffered forever, unless it outranks the quietest entry waiting: then the oldest entry at that quietest level is dropped instead, so an `ERROR` is not lost to a burst of `DEBUG` lines. To see every failure in one place, including those of requests no caller is awaiting, forward the adapter's `onError` to the function you give [`config.onError`](/docs/features/transports): `onError: error => handle({ error, sink: 'transport' })`, where `handle` is that function.
+By default, requests are sent one at a time, so entries arrive in the order they were logged. Under load, the entries that arrived during a send go out together in the next request, up to `maxEntriesPerRequest`, so a slow backend does not limit delivery to one batch per round trip. Delivery is still capped near `maxEntriesPerRequest` entries per round trip: with Sentry's 100 entries per request and a backend 200 ms away, about 500 records a second. Set `maxConcurrentRequests` to let up to that many requests be in flight at once: a full batch then goes out while earlier ones are still on the wire, and `flush()` and `close()` wait for all of them. Batches can then arrive out of order, so a backend that orders by arrival rather than by each record's timestamp shows them out of order too. A `Retry-After` from the backend holds back only the batch it answered; the other requests keep sending. Once `maxPendingBatches × maxBatchSize` entries are waiting, a new entry is dropped and reported rather than buffered forever, unless it outranks the quietest entry waiting: then the oldest entry at that quietest level is dropped instead, so an `ERROR` is not lost to a burst of `DEBUG` lines. To see every failure in one place, including those of requests no caller is awaiting, forward the adapter's `onError` to the function you give [`config.onError`](/docs/features/transports): `onError: error => handle({ error, sink: 'transport' })`, where `handle` is that function.
 
 ### Counting lost entries
 

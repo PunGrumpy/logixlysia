@@ -118,6 +118,28 @@ describe('logixlysia/datadog', () => {
     }
   })
 
+  test('sends context.userId as usr.id', async () => {
+    const event = await eventWithMeta({ context: { userId: 'user-42' } })
+
+    expect(event?.usr).toEqual({ id: 'user-42' })
+    expect(event?.context).toEqual({ userId: 'user-42' })
+  })
+
+  test('a logged usr object wins', async () => {
+    const event = await eventWithMeta({
+      context: { userId: 'a' },
+      usr: { id: 'b', name: 'n' }
+    })
+
+    expect(event?.usr).toEqual({ id: 'b', name: 'n' })
+  })
+
+  test('no user id, no usr', async () => {
+    const event = await eventWithMeta({ status: 200 })
+
+    expect(event).not.toHaveProperty('usr')
+  })
+
   test("the record's service names the service when the adapter has none", async () => {
     const restoreEnv = stubEnv(CLEAR_ENV)
     const stub = stubFetch()

@@ -1,5 +1,12 @@
 import { describe, expect, mock, test } from 'bun:test'
-import { generateText, streamText, wrapLanguageModel } from 'ai'
+import {
+  generateText,
+  jsonSchema,
+  stepCountIs,
+  streamText,
+  tool,
+  wrapLanguageModel
+} from 'ai'
 import type { LanguageModelMiddleware } from 'ai'
 import { MockLanguageModelV4, simulateReadableStream } from 'ai/test'
 import { Elysia } from 'elysia'
@@ -85,6 +92,66 @@ const modelReporting = (
         warnings: []
       }),
     modelId: 'reporting-model',
+    provider: 'mock-provider'
+  })
+
+const toolCall = (toolCallId: string, toolName: string) => ({
+  input: JSON.stringify({ city: 'Bangkok' }),
+  toolCallId,
+  toolName,
+  type: 'tool-call' as const
+})
+
+const toolCallsFinish = {
+  finishReason: { raw: 'tool_use', unified: 'tool-calls' } as const,
+  type: 'finish' as const,
+  usage
+}
+
+const tools = {
+  search: tool({
+    execute: () => 'found',
+    inputSchema: jsonSchema<{ city: string }>({ type: 'object' })
+  }),
+  weather: tool({
+    execute: () => 'sunny',
+    inputSchema: jsonSchema<{ city: string }>({ type: 'object' })
+  })
+}
+
+// The first call asks for both tools; the call after their results answers.
+const agentModel = (): MockLanguageModelV4 =>
+  new MockLanguageModelV4({
+    doGenerate: [
+      {
+        content: [toolCall('1', 'weather'), toolCall('2', 'search')],
+        finishReason: toolCallsFinish.finishReason,
+        usage,
+        warnings: []
+      },
+      {
+        content: [{ text: 'done', type: 'text' }],
+        finishReason,
+        usage,
+        warnings: []
+      }
+    ],
+    doStream: [
+      {
+        stream: simulateReadableStream({
+          chunks: [
+            { type: 'stream-start' as const, warnings: [] },
+            { id: '1', toolName: 'weather', type: 'tool-input-start' as const },
+            { delta: '{}', id: '1', type: 'tool-input-delta' as const },
+            { id: '1', type: 'tool-input-end' as const },
+            toolCall('1', 'weather'),
+            toolCallsFinish
+          ]
+        })
+      },
+      { stream: simulateReadableStream({ chunks: streamChunks }) }
+    ],
+    modelId: 'agent-model',
     provider: 'mock-provider'
   })
 
@@ -741,6 +808,95 @@ describe('aiMiddleware', () => {
 
     expect(text).toBe('hi')
   })
+
+  test('a tool loop records each step as a call and the tools the model asked for', async () => {
+    const { lines, plugin } = capturingPlugin()
+    const app = new Elysia().use(plugin).post('/', async ({ log }) => {
+      const { text } = await generateText({
+        model: wrapped(log, agentModel()),
+        prompt: 'x',
+        stopWhen: stepCountIs(3),
+        tools
+      })
+      return text
+    })
+
+    const response = await app.handle(post('/'))
+
+    expect(await response.text()).toBe('done')
+    expect(lines).toHaveLength(1)
+    expect(lines[0]?.ai).toMatchObject({
+      calls: 2,
+      finishReason: 'stop',
+      toolCalls: ['weather', 'search']
+    })
+    expect(JSON.stringify(lines)).not.toContain('Bangkok')
+  })
+
+  test('a streamed tool loop records the tool once per call', async () => {
+    const { lines, plugin } = capturingPlugin()
+    const app = new Elysia()
+      .use(plugin)
+      .post('/', async function* route({ log }) {
+        const { textStream } = streamText({
+          model: wrapped(log, agentModel()),
+          prompt: 'x',
+          stopWhen: stepCountIs(3),
+          tools
+        })
+        for await (const delta of textStream) {
+          yield delta
+        }
+      })
+
+    const response = await app.handle(post('/'))
+    expect(await response.text()).toBe('hello')
+    await waitFor(() => lines.length > 0)
+
+    expect(lines).toHaveLength(1)
+    expect(lines[0]?.ai).toMatchObject({ calls: 2, toolCalls: ['weather'] })
+    expect(JSON.stringify(lines)).not.toContain('Bangkok')
+  })
+
+  test('a stream that fails after a tool call records the tool with the failure', async () => {
+    const log = mockLog()
+    const { stream } = await aiMiddleware(log).wrapStream({
+      doStream: () =>
+        Promise.resolve({
+          // The failure comes on the read after the tool call was read.
+          stream: new ReadableStream(
+            {
+              pull: controller => {
+                controller.error(new Error('socket hang up'))
+              },
+              start: controller => {
+                controller.enqueue(toolCall('1', 'weather'))
+              }
+            },
+            { highWaterMark: 0 }
+          )
+        }),
+      model: { modelId: 'm', provider: 'p' }
+    })
+
+    await expect(Array.fromAsync(stream)).rejects.toThrow('socket hang up')
+    expect(log.mergeContext).toHaveBeenCalledWith({
+      ai: expect.objectContaining({ errors: 1, toolCalls: ['weather'] })
+    })
+  })
+
+  test('a call with no tool calls adds no toolCalls', async () => {
+    const { lines, plugin } = capturingPlugin()
+    const app = new Elysia().use(plugin).post('/', async ({ log }) => {
+      await generateText({ model: wrapped(log), prompt: 'x' })
+      return 'ok'
+    })
+
+    await app.handle(post('/'))
+
+    expect(lines[0]?.ai).toMatchObject({ calls: 1 })
+    expect(lines[0]?.ai).not.toHaveProperty('toolCalls')
+  })
 })
 
 describe('mergeAIMetrics', () => {
@@ -770,6 +926,25 @@ describe('mergeAIMetrics', () => {
     await app.handle(post('/'))
 
     expect(lines[0]?.ai).toEqual({ cacheReadTokens: 10, calls: 2 })
+  })
+
+  test('appends the tool calls in order and keeps only names', async () => {
+    const { lines, plugin } = capturingPlugin()
+    const app = new Elysia().use(plugin).post('/', ({ log }) => {
+      mergeAIMetrics(log, { toolCalls: ['weather'] })
+      mergeAIMetrics(log, {
+        toolCalls: ['search', 42, 'weather'] as unknown as string[]
+      })
+      mergeAIMetrics(log, { toolCalls: [] })
+      return 'ok'
+    })
+
+    await app.handle(post('/'))
+
+    expect(lines[0]?.ai).toEqual({
+      calls: 3,
+      toolCalls: ['weather', 'search', 'weather']
+    })
   })
 
   test('still takes store.logger with the request', async () => {

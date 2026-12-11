@@ -3,12 +3,14 @@ import {
   defaultBody,
   flattenMeta,
   getPath,
+  idValue,
   isPlainObject,
   OTEL_SEVERITY,
   stripTrailingSlashes,
   toUnixNanos,
   transportError,
-  tryParseUrl
+  tryParseUrl,
+  USER_ID_PATH
 } from './shared'
 import type {
   AdapterTransport,
@@ -56,6 +58,13 @@ const asString = (value: FlatValue | undefined): OtlpAnyValue | undefined =>
 const asInteger = (value: FlatValue | undefined): OtlpAnyValue | undefined =>
   Number.isSafeInteger(value) ? { intValue: String(value) } : undefined
 
+const userIdValue = (
+  value: FlatValue | undefined
+): OtlpAnyValue | undefined => {
+  const id = idValue(value)
+  return id === undefined ? undefined : { stringValue: id }
+}
+
 // The methods the HTTP conventions name. A job or WebSocket record carries a
 // made-up request with another method, and must not read as an HTTP request.
 const HTTP_METHODS = new Set([
@@ -91,6 +100,7 @@ const semconvAttributes = (
     ['exception.type', asString(flat['error.name'])],
     ['exception.message', asString(flat['error.message'])],
     ['exception.stacktrace', asString(flat['error.stack'])],
+    ['user.id', userIdValue(flat[USER_ID_PATH])],
     ['gen_ai.request.model', asString(flat['context.ai.model'])],
     ['gen_ai.provider.name', asString(flat['context.ai.provider'])],
     ['gen_ai.usage.input_tokens', asInteger(flat['context.ai.inputTokens'])],

@@ -25,7 +25,7 @@ The fields land in the line's `context.ai`.
 
 | Field | Meaning |
 | --- | --- |
-| `calls` | Model calls in this request |
+| `calls` | Model calls in this request. Each step of a tool loop is one call |
 | `errors` | Calls that failed: rejected, stream failed, or finish reason `error` or `interrupted` (a stream that ended without a completion signal) |
 | `model`, `provider` | The last call's model and provider |
 | `finishReason` | The last call's finish reason, such as `stop` |
@@ -36,8 +36,57 @@ The fields land in the line's `context.ai`.
 | `msToFinish` | Time from the call to its last chunk |
 | `msToFirstChunk` | Streams only: the last call's time to its first text |
 | `tokensPerSecond` | Streams only: the last call's output tokens over the time from first text to finish |
+| `toolCalls` | The tools the model asked to call, one name per tool call, in order; see [Tools](#tools) |
 
-Several calls in one request are summed: `calls`, `errors`, the token counts, `costUsd` and `msToFinish` add up, while the other fields keep the last call's values. A field the provider did not report is left out. An SDK retry is its own call, so a request that retried and succeeded still carries `errors`.
+Several calls in one request are summed: `calls`, `errors`, the token counts, `costUsd` and `msToFinish` add up, `toolCalls` collects every call's names, and the other fields keep the last call's values. A field the provider did not report is left out. An SDK retry is its own call, so a request that retried and succeeded still carries `errors`.
+
+## Tools
+
+With `tools`, the AI SDK runs a loop: the model asks for tools, the SDK runs them and calls the model again with their results. Each of those model calls goes through the middleware, so `calls` counts the steps and `toolCalls` names the tools the model asked for, in order:
+
+```ts
+import {
+  gateway,
+  generateText,
+  jsonSchema,
+  stepCountIs,
+  tool,
+  wrapLanguageModel
+} from 'ai'
+import { aiMiddleware } from 'logixlysia/ai'
+
+const city = jsonSchema<{ city: string }>({
+  type: 'object',
+  properties: { city: { type: 'string' } },
+  required: ['city']
+})
+const weather = tool({
+  inputSchema: city,
+  execute: async ({ city }) => `Sunny in ${city}`
+})
+const search = tool({
+  inputSchema: city,
+  execute: async ({ city }) => `3 hotels in ${city}`
+})
+
+app.post('/agent', async ({ log }) => {
+  const { text } = await generateText({
+    model: wrapLanguageModel({
+      model: gateway('anthropic/claude-sonnet-4.5'),
+      middleware: aiMiddleware(log)
+    }),
+    tools: { weather, search },
+    stopWhen: stepCountIs(5),
+    prompt: 'Plan my trip'
+  })
+  return text
+})
+// context.ai: { calls: 3, toolCalls: ['weather', 'search', 'weather'], ... }
+```
+
+A tool called twice appears twice. A request whose model asked for no tool has no `toolCalls`. A stream that fails after the model asked for a tool still names it, since the SDK may have run it.
+
+Only the names are recorded, never a tool's input or output, so what a user typed does not reach the line through this field. How long a tool ran and whether it threw happen in the SDK's loop, outside the model call, so the middleware does not record them.
 
 ## Which line carries them
 

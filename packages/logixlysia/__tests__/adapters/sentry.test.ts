@@ -136,6 +136,40 @@ describe('logixlysia/sentry', () => {
     }
   })
 
+  test('sends context.userId as the user.id attribute', async () => {
+    const item = await sentItem({ context: { userId: 'user-42' } })
+
+    expect(item?.attributes['user.id']).toEqual({
+      type: 'string',
+      value: 'user-42'
+    })
+    expect(item?.attributes['context.userId']).toEqual({
+      type: 'string',
+      value: 'user-42'
+    })
+  })
+
+  test('a numeric user id is sent as a string', async () => {
+    const item = await sentItem({ context: { userId: 42 } })
+
+    expect(item?.attributes['user.id']).toEqual({
+      type: 'string',
+      value: '42'
+    })
+  })
+
+  test('a logged user.id field wins', async () => {
+    const item = await sentItem({ context: { userId: 'a' }, user: { id: 'b' } })
+
+    expect(item?.attributes['user.id']).toEqual({ type: 'string', value: 'b' })
+  })
+
+  test('no user id, no user.id attribute', async () => {
+    const item = await sentItem({ status: 200 })
+
+    expect(Object.hasOwn(item?.attributes ?? {}, 'user.id')).toBe(false)
+  })
+
   test('the environment and release options win over tags', async () => {
     const restoreEnv = stubEnv(CLEAR_ENV)
     const stub = stubFetch()

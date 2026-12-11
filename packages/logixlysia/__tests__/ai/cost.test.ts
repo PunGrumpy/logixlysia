@@ -426,4 +426,25 @@ describe('aiMiddleware price table checks', () => {
     expect(() => aiMiddleware(mockLog(), { prices: {} })).not.toThrow()
     expect(() => aiMiddleware(mockLog())).not.toThrow()
   })
+
+  test('a rate changed in the table is used by the next aiMiddleware call', async () => {
+    const table = { 'mock-model': { input: 3, output: 15 } }
+    const before = await lineAfter(log => callWith(log, mockModel(), table))
+    table['mock-model'].input = 6
+    const after = await lineAfter(log => callWith(log, mockModel(), table))
+
+    expect(before?.costUsd).toBeCloseTo(0.000111, 12)
+    expect(after?.costUsd).toBeCloseTo(0.000147, 12)
+  })
+
+  test('a bad rate added to a table that was checked before throws', () => {
+    const table: Record<string, unknown> = { m: { input: 3, output: 15 } }
+    expect(() =>
+      aiMiddleware(mockLog(), { prices: table } as never)
+    ).not.toThrow()
+    table.m = { input: -5, output: 15 }
+    expect(() => aiMiddleware(mockLog(), { prices: table } as never)).toThrow(
+      "logixlysia: invalid aiMiddleware config — prices['m'].input must be a finite number at or above 0, got -5"
+    )
+  })
 })

@@ -124,6 +124,88 @@ describe('defineErrors', () => {
     expect(events[0]?.error).toMatchObject({ code: 'PAYMENT_CARD_DECLINED' })
   })
 
+  test("a catalog link string is every entry's link unless the entry has one", () => {
+    const catalog = defineErrors(
+      {
+        GONE: { message: 'Gone', status: 410 },
+        OWN: { link: LINK, message: 'Own', status: 400 }
+      },
+      { link: 'https://docs.example.com/errors' }
+    )
+
+    expect(catalog.GONE().link).toBe('https://docs.example.com/errors')
+    expect(catalog.OWN().link).toBe(LINK)
+    expect(listErrors(catalog).map(entry => entry.link)).toEqual([
+      'https://docs.example.com/errors',
+      LINK
+    ])
+  })
+
+  test("a catalog link function builds each entry's link from its code and key", () => {
+    const link = mock(
+      ({ code, key }: { code: string; key: string }) =>
+        `https://docs.example.com/errors/${code}?key=${key}`
+    )
+    const catalog = defineErrors(
+      {
+        GONE: { message: 'Gone', status: 410 },
+        OWN: { link: LINK, message: 'Own', status: 400 }
+      },
+      { link, prefix: 'APP_' }
+    )
+
+    expect(catalog.GONE().link).toBe(
+      'https://docs.example.com/errors/APP_GONE?key=GONE'
+    )
+    expect(catalog.OWN().link).toBe(LINK)
+    expect(link).toHaveBeenCalledTimes(1)
+  })
+
+  test('meta is on the factory and the error, and never in the log or the response', async () => {
+    const meta = { retryable: true, secret: 'meta-only' }
+    const catalog = defineErrors({
+      BUSY: { message: 'Busy', meta, status: 503, why: 'Overloaded.' }
+    })
+    const events: Record<string, unknown>[] = []
+    const transport = mock(
+      (_level: string, _message: string, record?: Record<string, unknown>) => {
+        events.push(record ?? {})
+      }
+    )
+    const app = new Elysia()
+      .use(
+        logixlysia({
+          config: {
+            disableFileLogging: true,
+            disableInternalLogger: true,
+            transports: [{ log: transport }]
+          }
+        })
+      )
+      .get('/busy', () => {
+        throw catalog.BUSY()
+      })
+
+    const response = await app.handle(new Request('http://localhost/busy'))
+    const text = await response.text()
+    const error = catalog.BUSY()
+
+    expect(catalog.BUSY.meta).toBe(meta)
+    expect(error.meta).toBe(meta)
+    expect(error.toJSON()).not.toHaveProperty('meta')
+    expect(JSON.stringify(error)).not.toContain('meta-only')
+    expect(listErrors(catalog)[0]).not.toHaveProperty('meta')
+    expect(response.status).toBe(503)
+    expect(text).not.toContain('meta-only')
+    expect(events[0]?.error).toMatchObject({ code: 'BUSY' })
+    expect(JSON.stringify(events)).not.toContain('meta-only')
+  })
+
+  test('an entry without meta has none', () => {
+    expect(PaymentErrors.CARD_DECLINED.meta).toBeUndefined()
+    expect(PaymentErrors.CARD_DECLINED().meta).toBeUndefined()
+  })
+
   test.each([
     [
       { BAD: { message: 'x', status: 200 } },
@@ -162,6 +244,14 @@ describe('defineErrors', () => {
       "logixlysia: invalid error definition 'BAD' — link must be a string, got number"
     ],
     [
+      { BAD: { message: 'x', meta: 'retry', status: 400 } },
+      "logixlysia: invalid error definition 'BAD' — meta must be an object, got string"
+    ],
+    [
+      { BAD: { message: 'x', meta: [], status: 400 } },
+      "logixlysia: invalid error definition 'BAD' — meta must be an object, got array"
+    ],
+    [
       { BAD: null },
       "logixlysia: invalid error definition 'BAD' — must be an object, got null"
     ],
@@ -188,6 +278,26 @@ describe('defineErrors', () => {
       } as never)
     ).toThrow(
       'logixlysia: invalid error catalog — prefix must be a string, got number'
+    )
+  })
+
+  test('rejects a catalog link that is not a string or a function', () => {
+    expect(() =>
+      defineErrors({ A: { message: 'x', status: 400 } }, {
+        link: 1
+      } as never)
+    ).toThrow(
+      'logixlysia: invalid error catalog — link must be a string or a function, got number'
+    )
+  })
+
+  test('rejects a catalog link function that does not return a string', () => {
+    expect(() =>
+      defineErrors({ A: { message: 'x', status: 400 } }, {
+        link: () => null
+      } as never)
+    ).toThrow(
+      "logixlysia: invalid error definition 'A' — the catalog link function must return a string, got null"
     )
   })
 
