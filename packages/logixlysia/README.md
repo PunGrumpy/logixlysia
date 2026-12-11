@@ -106,7 +106,7 @@ const app = new Elysia()
 
 await app.handle(new Request('http://localhost/orders/42'))
 
-memory.last() // { level, message, method, path, status, durationMs, requestId, context, error, meta, timestamp }
+memory.last() // { level, message, method, path, route, status, durationMs, requestId, context, error, meta, timestamp }
 await memory.waitFor(record => record.message === 'order loaded')
 ```
 

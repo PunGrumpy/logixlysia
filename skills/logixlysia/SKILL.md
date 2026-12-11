@@ -613,10 +613,13 @@ test('logs the order id', async () => {
   expect(memory.last()).toMatchObject({
     method: 'GET',
     path: '/orders/42',
+    route: '/orders/:id',
     status: 200
   })
 })
 ```
+
+Each record has `level`, `message`, `method`, `path` (no query string), `route` (the pattern Elysia matched, `undefined` when none did), `status`, `durationMs`, `requestId`, `context`, `error`, `meta` (everything the transport received) and `timestamp`.
 
 ---
 

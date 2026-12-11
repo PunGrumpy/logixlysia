@@ -39,6 +39,7 @@ test('logs the order id', async () => {
   expect(memory.last()).toMatchObject({
     method: 'GET',
     path: '/orders/42',
+    route: '/orders/:id',
     status: 200
   })
 })
@@ -56,6 +57,7 @@ Every record is one `MemoryRecord`, so a test does not depend on the argument or
 | `message` | `string` | The logged message. Empty for an access line. |
 | `method` | `string \| undefined` | The request method. |
 | `path` | `string \| undefined` | The request pathname, without the query string. |
+| `route` | `string \| undefined` | The route pattern Elysia matched, such as `/orders/:id`. Absent for a 404 and other lines without a matched route. |
 | `status` | `number \| undefined` | The response status. Absent on a handler line, which is written before the response exists. |
 | `durationMs` | `number \| undefined` | Milliseconds since the request started. |
 | `requestId` | `string \| undefined` | `context.requestId`, when [`requestId`](/docs/features/request-id) is on. |
