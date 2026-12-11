@@ -14,7 +14,7 @@ import { formatJsonLine } from '../output/json-line'
 import type { SamplingRuntime } from '../sampling'
 import { elapsedMs } from '../utils/duration'
 import { redact, redactRequest, redactString } from '../utils/redact'
-import type { LoggedRequest } from '../utils/redact'
+import type { LoggedRequest, RedactRules } from '../utils/redact'
 import { createErrorReporter } from '../utils/report'
 import type { ErrorReporter } from '../utils/report'
 import { parseRequestUrlOnce } from '../utils/request-url'
@@ -24,6 +24,12 @@ import type { FormatContext, PrecomputedLogParts } from './create-logger'
 import { resolvePathFilter } from './path-filter'
 import type { PathFilter } from './path-filter'
 
+/** With `autoRedact`: the instance's rules, and each request's redacted copy. */
+interface Redaction {
+  requests: WeakMap<RequestInfo, LoggedRequest>
+  rules: RedactRules
+}
+
 export interface Sinks {
   hasFileLogging: boolean
   hasInternalLogger: boolean
@@ -31,6 +37,7 @@ export interface Sinks {
   isEffectivelyDisabled: boolean
   needsUrlParts: boolean
   pathFilter?: PathFilter
+  redaction?: Redaction
 }
 
 export const resolveSinks = (config: Options['config']): Sinks => {
@@ -56,7 +63,14 @@ export const resolveSinks = (config: Options['config']): Sinks => {
     hasTransports,
     isEffectivelyDisabled,
     needsUrlParts,
-    pathFilter: resolvePathFilter(config?.logFilter)
+    pathFilter: resolvePathFilter(config?.logFilter),
+    redaction:
+      config?.autoRedact === true
+        ? {
+            requests: new WeakMap(),
+            rules: { keys: config.redactKeys, patterns: config.redactPatterns }
+          }
+        : undefined
   }
 }
 
@@ -157,6 +171,20 @@ const formatTextLine = (
   return contextLines.length > 0 ? `${main}\n${contextLines.join('\n')}` : main
 }
 
+// A request's URL, method and headers do not change while it is logged,
+// and the rules are fixed per instance, so one copy serves every line.
+const redactedRequest = (
+  redaction: Redaction,
+  request: RequestInfo
+): LoggedRequest => {
+  let copy = redaction.requests.get(request)
+  if (copy === undefined) {
+    copy = redactRequest(request, redaction.rules)
+    redaction.requests.set(request, copy)
+  }
+  return copy
+}
+
 const writeRecord = ({
   contextStore,
   data,
@@ -175,14 +203,11 @@ const writeRecord = ({
   const dataWithContext = replayed
     ? data
     : mergeLogDataContext(data, contextStore.peekContext(request))
-  const redactRules =
-    config?.autoRedact === true
-      ? { keys: config.redactKeys, patterns: config.redactPatterns }
-      : undefined
-  const logData = redactRules
-    ? redact(dataWithContext, redactRules)
+  const { redaction } = sinks
+  const logData = redaction
+    ? redact(dataWithContext, redaction.rules)
     : dataWithContext
-  const logRequest = redactRules ? redactRequest(request, redactRules) : request
+  const logRequest = redaction ? redactedRequest(redaction, request) : request
 
   const precomputed = computePrecomputedLogParts(
     store,
@@ -194,8 +219,8 @@ const writeRecord = ({
   // Read from `request`: the redacted copy is a different object.
   const route = routeOf(request)
   if (route !== undefined) {
-    precomputed.route = redactRules
-      ? redactString(route, redactRules.patterns)
+    precomputed.route = redaction
+      ? redactString(route, redaction.rules.patterns)
       : route
   }
 
