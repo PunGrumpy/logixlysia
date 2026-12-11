@@ -1723,29 +1723,22 @@ describe('a process that ends on its own', () => {
         end: `let fires = 0
       process.on('beforeExit', () => {
         fires += 1
-        if (fires <= 3) {
-          transport.log('INFO', 'job ' + fires, {})
-          setTimeout(() => {}, 4100)
+        if (fires === 1) {
+          setTimeout(() => transport.log('INFO', 'late', {}), 10_500)
         }
       })
       process.on('exit', () => console.log('requests:' + count))`,
-        fetch: `async () => {
-        count += 1
-        await new Promise(resolve => setTimeout(resolve, 4000))
-        return new Response('')
-      }`,
-        options: 'timeout: 60_000, onError: () => {}'
+        options: `onDropped: dropped => console.log('dropped:' + dropped.count + ':' + dropped.reason),
+        onError: () => {}`
       })
-      const startedAt = performance.now()
       const proc = spawnSync(['bun', '-e', script], {
         cwd: packageRoot,
         timeout: CHILD_PROCESS_TIMEOUT_MS
       })
-      const elapsedMs = performance.now() - startedAt
 
-      expect(proc.stdout.toString()).toBe('requests:3\n')
+      // The first round sends 'hello'; 'late' comes after the window closed.
+      expect(proc.stdout.toString()).toBe('dropped:1:send-failed\nrequests:1\n')
       expect(proc.exitCode).toBe(0)
-      expect(elapsedMs).toBeLessThan(3 * EXIT_SEND_MS)
     },
     CHILD_PROCESS_TIMEOUT_MS
   )
