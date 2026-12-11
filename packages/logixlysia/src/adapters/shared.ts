@@ -627,8 +627,11 @@ type BatchEnd =
 interface DrainCaller {
   /** The first failure of a send the drain started. */
   failure?: unknown
-  /** A timer drain stops at a `Retry-After` hold; the others send through it. */
-  fromTimer: boolean
+  /**
+   * A `flush()` or `close()` sends through a `Retry-After` hold; a drain the
+   * interval timer or a `log()` started stops at it.
+   */
+  explicit: boolean
   waiting: boolean
 }
 
@@ -947,8 +950,9 @@ export const createBatchQueue = (input: {
     if (reached(target)) {
       return
     }
-    if (caller.fromTimer && onHold()) {
-      // A push during the wait may have armed the interval timer.
+    if (!caller.explicit && onHold()) {
+      // The drain cleared the interval timer, and a push during the wait may
+      // have armed it again; either way it next fires when the hold ends.
       clearTimeout(timer)
       armTimer(Math.min(heldUntil - Date.now(), MAX_TIMER_DELAY_MS))
       return
@@ -970,14 +974,14 @@ export const createBatchQueue = (input: {
    * of a send it started.
    */
   const drain = async (
-    signal?: AbortSignal,
-    fromTimer = false
+    explicit: boolean,
+    signal?: AbortSignal
   ): Promise<void> => {
     if (timer) {
       clearTimeout(timer)
       timer = undefined
     }
-    const caller: DrainCaller = { fromTimer, waiting: true }
+    const caller: DrainCaller = { explicit, waiting: true }
     try {
       await drainUntil(taken + buffer.length, signal, caller)
     } finally {
@@ -990,7 +994,7 @@ export const createBatchQueue = (input: {
 
   const flushFromTimer = async (): Promise<void> => {
     try {
-      await drain(undefined, true)
+      await drain(false)
     } catch (error) {
       report(error)
     }
@@ -1004,7 +1008,7 @@ export const createBatchQueue = (input: {
   const flush = (options?: { signal?: AbortSignal }): Promise<void> =>
     awaited(async () => {
       try {
-        await drain(options?.signal)
+        await drain(true, options?.signal)
       } finally {
         // A flush that stopped at its deadline cleared the interval timer;
         // what it left buffered goes out on the timer, as in normal running.
@@ -1053,7 +1057,7 @@ export const createBatchQueue = (input: {
     } else {
       signal?.addEventListener('abort', giveUp, { once: true })
       try {
-        await awaited(() => drain(signal))
+        await awaited(() => drain(true, signal))
       } catch (error) {
         if (lost === 0) {
           throw error
@@ -1105,7 +1109,9 @@ export const createBatchQueue = (input: {
       armTimer()
     }
     if (buffer.length >= input.maxBatchSize) {
-      return inFlight.size < maxConcurrent && !onHold() ? drain() : undefined
+      return inFlight.size < maxConcurrent && !onHold()
+        ? drain(false)
+        : undefined
     }
   }
 

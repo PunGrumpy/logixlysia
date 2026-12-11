@@ -2408,6 +2408,37 @@ describe('a Retry-After answer', () => {
     await queue.close()
     expect(sends).toEqual([2, 2])
   })
+
+  test('a send a log started stops at a hold its first batch set', async () => {
+    const sends: string[] = []
+    const queue = createBatchQueue({
+      flushIntervalMs: 10_000,
+      maxBatchSize: 3,
+      maxEntriesPerRequest: 1,
+      name: 'Test',
+      onError: quiet,
+      send: entries => {
+        sends.push(entries.map(each => each.message).join(','))
+        return sends.length === 1
+          ? Promise.reject(
+              Object.defineProperty(new Error('HTTP 429'), 'retryAfterMs', {
+                value: 3_600_000
+              })
+            )
+          : Promise.resolve()
+      }
+    })
+    queue.push(entry({ message: 'a' }))
+    queue.push(entry({ message: 'b' }))
+    const failed = await queue
+      .push(entry({ message: 'c' }))
+      ?.catch((error: unknown) => error)
+
+    expect((failed as Error).message).toBe('HTTP 429')
+    expect(sends).toEqual(['a'])
+    await queue.close()
+    expect(sends).toEqual(['a', 'b', 'c'])
+  })
 })
 
 describe('onDropped', () => {
