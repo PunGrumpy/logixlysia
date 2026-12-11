@@ -58,6 +58,15 @@ const eventWithMeta = async (
   return event
 }
 
+const siteError = (site: string): string => {
+  try {
+    createDatadogTransport({ apiKey: 'dd-secret-key', site })
+  } catch (error) {
+    return (error as Error).message
+  }
+  return 'created'
+}
+
 const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736'
 const SPAN_ID = '00f067aa0ba902b7'
 
@@ -190,6 +199,88 @@ describe('logixlysia/datadog', () => {
         createDatadogTransport({ apiKey: 'dd-key', site: 'bad site' })
       ).toThrow('Datadog')
     } finally {
+      restoreEnv()
+    }
+  })
+
+  test('throws at creation for a site that is a URL or an app host', () => {
+    const restoreEnv = stubEnv(CLEAR_ENV)
+    try {
+      for (const site of [
+        'https://datadoghq.eu',
+        'app.datadoghq.eu',
+        'datadoghq.eu/',
+        'http-intake.logs.datadoghq.eu',
+        'datadoghq.eu:443',
+        ' datadoghq.eu'
+      ]) {
+        const message = siteError(site)
+        expect(message).toContain('site (DD_SITE) must be')
+        expect(message).toContain("such as 'datadoghq.com'")
+        expect(message).toContain("Did you mean 'datadoghq.eu'?")
+        expect(message).not.toContain('dd-secret-key')
+      }
+    } finally {
+      restoreEnv()
+    }
+  })
+
+  test('a rejected site is not echoed and gets no guess when none is valid', () => {
+    const restoreEnv = stubEnv(CLEAR_ENV)
+    try {
+      const withCredentials = siteError('https://user:pw@datadoghq.eu/x?k=v')
+      expect(withCredentials).toContain("Did you mean 'datadoghq.eu'?")
+      for (const leaked of ['user', 'pw', '/x', 'k=v']) {
+        expect(withCredentials).not.toContain(leaked)
+      }
+      for (const site of ['', 'datadoghq', 'app.datadoghq', 'data_dog.com']) {
+        const message = siteError(site)
+        expect(message).toContain('site (DD_SITE) must be')
+        expect(message).not.toContain('Did you mean')
+      }
+    } finally {
+      restoreEnv()
+    }
+  })
+
+  test('checks DD_SITE the same way', () => {
+    const restoreEnv = stubEnv({ ...CLEAR_ENV, DD_SITE: 'app.datadoghq.com' })
+    try {
+      expect(() => createDatadogTransport({ apiKey: 'dd-key' })).toThrow(
+        "Did you mean 'datadoghq.com'?"
+      )
+    } finally {
+      restoreEnv()
+    }
+  })
+
+  test('accepts every Datadog site hostname', async () => {
+    const restoreEnv = stubEnv(CLEAR_ENV)
+    const stub = stubFetch()
+    try {
+      const sites = [
+        'datadoghq.com',
+        'us3.datadoghq.com',
+        'us5.datadoghq.com',
+        'datadoghq.eu',
+        'ap1.datadoghq.com',
+        'ap2.datadoghq.com',
+        'ddog-gov.com'
+      ]
+      await Promise.all(
+        sites.map(site => {
+          const transport = createDatadogTransport({ apiKey: 'dd-key', site })
+          transport.log('INFO', 'hi')
+          return transport.flush()
+        })
+      )
+      expect(stub.calls.map(call => call.url).toSorted()).toEqual(
+        sites
+          .map(site => `https://http-intake.logs.${site}/api/v2/logs`)
+          .toSorted()
+      )
+    } finally {
+      stub.restore()
       restoreEnv()
     }
   })
