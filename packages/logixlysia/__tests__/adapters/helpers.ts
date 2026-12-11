@@ -12,6 +12,7 @@ export interface FetchCall {
 export interface FetchStub {
   calls: FetchCall[]
   restore: () => void
+  trace: string[]
 }
 
 export type StubResponse =
@@ -23,6 +24,8 @@ export const stubFetch = (
 ): FetchStub => {
   const original = globalThis.fetch
   const calls: FetchCall[] = []
+  const trace: string[] = []
+  const startedAt = performance.now()
   let index = 0
 
   const fake = mock((input: string | URL | Request, init?: RequestInit) => {
@@ -30,6 +33,9 @@ export const stubFetch = (
     for (const [key, value] of new Headers(init?.headers).entries()) {
       headers[key] = value
     }
+    trace.push(
+      `+${(performance.now() - startedAt).toFixed(1)}ms ${String(input)} ${typeof init?.body === 'string' ? init.body.slice(0, 300) : ''}\n${new Error('fetch call').stack ?? ''}`
+    )
     calls.push({
       body: typeof init?.body === 'string' ? init.body : '',
       headers,
@@ -56,7 +62,8 @@ export const stubFetch = (
     calls,
     restore: () => {
       globalThis.fetch = original
-    }
+    },
+    trace
   }
 }
 

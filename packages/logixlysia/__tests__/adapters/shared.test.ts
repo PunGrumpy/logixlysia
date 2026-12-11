@@ -2817,6 +2817,9 @@ describe('a Retry-After answer', () => {
       logMany(transport, 2)
       await sleep(100)
 
+      if (stub.calls.length !== 1) {
+        console.error(`DIAG no-send-during-hold\n${stub.trace.join('\n---\n')}`)
+      }
       expect(stub.calls).toHaveLength(1)
       await transport.close().catch(quiet)
     } finally {
@@ -2856,6 +2859,9 @@ describe('a Retry-After answer', () => {
       logMany(transport, 2)
 
       await sleep(300)
+      if (stub.calls.length !== 1) {
+        console.error(`DIAG hold-ends\n${stub.trace.join('\n---\n')}`)
+      }
       expect(stub.calls).toHaveLength(1)
 
       await sleep(900)
@@ -3460,6 +3466,9 @@ describe('onDropped', () => {
       transport.log('INFO', 'a')
       await transport.flush()
 
+      if (stub.calls.length !== 2) {
+        console.error(`DIAG stays-silent\n${stub.trace.join('\n---\n')}`)
+      }
       expect(stub.calls).toHaveLength(2)
       expect(onDropped).not.toHaveBeenCalled()
     } finally {
