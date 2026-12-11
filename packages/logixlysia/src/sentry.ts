@@ -3,8 +3,11 @@ import {
   defaultBody,
   envString,
   flattenMeta,
+  getPath,
+  idValue,
   transportError,
-  tryParseUrl
+  tryParseUrl,
+  USER_ID_PATH
 } from './adapters/shared'
 import type {
   AdapterTransport,
@@ -163,6 +166,10 @@ export const createSentryTransport = (
           ])
         ),
         ...namedAttributes
+      }
+      const userId = idValue(getPath(entry.meta, USER_ID_PATH))
+      if (userId !== undefined && !Object.hasOwn(attributes, 'user.id')) {
+        attributes['user.id'] = toSentryAttribute(userId)
       }
       const { spanId, traceId } = traceIds(entry.meta)
       return {

@@ -2,7 +2,10 @@ import {
   createHttpTransport,
   defaultBody,
   envString,
-  transportError
+  getPath,
+  idValue,
+  transportError,
+  USER_ID_PATH
 } from './adapters/shared'
 import type {
   AdapterTransport,
@@ -134,6 +137,10 @@ export const createDatadogTransport = (
     }
     if (typeof entry.meta.status === 'number') {
       event.http = { status_code: entry.meta.status }
+    }
+    const userId = idValue(getPath(entry.meta, USER_ID_PATH))
+    if (userId !== undefined && event.usr === undefined) {
+      event.usr = { id: userId }
     }
     return event
   }
