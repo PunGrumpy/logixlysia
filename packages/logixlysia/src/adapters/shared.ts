@@ -758,6 +758,8 @@ interface HeldQueue {
   send: (signal: AbortSignal) => Promise<void>
   /** Reports what the queue still holds as lost, for a process that exits now. */
   giveUp: () => void
+  /** Reports entries logged after the process began to exit as lost. */
+  giveUpLate: () => void
 }
 
 /**
@@ -766,6 +768,8 @@ interface HeldQueue {
  * otherwise exit without them.
  */
 const heldQueues = new Set<HeldQueue>()
+/** Queues that took entries after `exit`, reported once all held ones are. */
+const lateQueues = new Set<HeldQueue>()
 let exitListenersAdded = false
 
 /**
@@ -851,6 +855,13 @@ const reportHeldAtExit = (): void => {
   processExited = true
   for (const queue of heldQueues) {
     queue.giveUp()
+  }
+  // One more pass for what the reports' own hooks logged, to any queue. What
+  // this pass's hooks log is not reported, so a hook cannot run forever.
+  const late = [...lateQueues]
+  lateQueues.clear()
+  for (const queue of late) {
+    queue.giveUpLate()
   }
 }
 
@@ -1314,23 +1325,27 @@ export const createBatchQueue = (input: {
     }
   }
 
+  const reportLost = (lost: number): void => {
+    if (lost > 0) {
+      report(
+        transportError(
+          input.name,
+          `could not send ${entriesText(lost)} before the process exited`
+        )
+      )
+    }
+  }
+
   const held: HeldQueue = {
     giveUp: () => {
-      let lost = abandon('send-failed')
-      // Reported once more, so a hook that logs again is not run forever.
+      reportLost(abandon('send-failed'))
+    },
+    giveUpLate: () => {
       const late = loggedAfterExit
       loggedAfterExit = 0
       if (late > 0) {
         notifyDropped(input.onDropped, late, 'send-failed')
-        lost += late
-      }
-      if (lost > 0) {
-        report(
-          transportError(
-            input.name,
-            `could not send ${entriesText(lost)} before the process exited`
-          )
-        )
+        reportLost(late)
       }
     },
     send: sendOnExit
@@ -1361,6 +1376,7 @@ export const createBatchQueue = (input: {
     }
     if (processExited) {
       loggedAfterExit += 1
+      lateQueues.add(held)
       return
     }
     if ((inFlight.size > 0 || holdsOwnSends()) && buffer.length >= maxWaiting) {

@@ -1570,7 +1570,51 @@ describe('a process that ends on its own', () => {
       })
 
       expect(proc.stdout.toString()).toBe(
-        'dropped:1:send-failed\ndropped:1:send-failed\nerror:[logixlysia] test transport: could not send 2 entries before the process exited\n'
+        'dropped:1:send-failed\nerror:[logixlysia] test transport: could not send 1 entry before the process exited\ndropped:1:send-failed\nerror:[logixlysia] test transport: could not send 1 entry before the process exited\n'
+      )
+      expect(proc.exitCode).toBe(0)
+    },
+    CHILD_PROCESS_TIMEOUT_MS
+  )
+
+  test(
+    'a line logged at exit to an adapter that already reported is reported too',
+    () => {
+      const script = exitScript({
+        end: `const other = createHttpTransport({
+        body: entries => JSON.stringify(entries),
+        headers: {},
+        name: 'other',
+        options: {
+          flushIntervalMs: 60_000,
+          onDropped: dropped => {
+            console.log('other:' + dropped.count + ':' + dropped.reason)
+            transport.log('WARNING', 'lost by other', {})
+          },
+          onError: error => console.log('error:' + error.message)
+        },
+        url: 'http://127.0.0.1:' + server.port + '/ingest'
+      })
+      other.log('INFO', 'hello', {})
+      process.exit(0)`,
+        options: `onDropped: dropped => console.log('test:' + dropped.count + ':' + dropped.reason),
+        onError: error => console.log('error:' + error.message)`
+      })
+      const proc = spawnSync(['bun', '-e', script], {
+        cwd: packageRoot,
+        timeout: CHILD_PROCESS_TIMEOUT_MS
+      })
+
+      expect(proc.stdout.toString()).toBe(
+        [
+          'test:1:send-failed',
+          'error:[logixlysia] test transport: could not send 1 entry before the process exited',
+          'other:1:send-failed',
+          'error:[logixlysia] other transport: could not send 1 entry before the process exited',
+          'test:1:send-failed',
+          'error:[logixlysia] test transport: could not send 1 entry before the process exited',
+          ''
+        ].join('\n')
       )
       expect(proc.exitCode).toBe(0)
     },
