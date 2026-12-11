@@ -8,7 +8,7 @@
     "clean": "git clean -xdf .blume .astro .cache .turbo dist node_modules",
     "dev": "blume dev --port 3000",
     "doctor": "blume doctor",
-    "test": "bun test ./scripts",
+    "test": "bun test ./scripts ../../scripts",
     "typecheck": "tsc --noEmit && bun scripts/typecheck-snippets.ts && bun scripts/check-exports-and-links.ts",
     "validate": "blume validate"
   },

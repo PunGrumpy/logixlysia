@@ -30,7 +30,8 @@
       ]
     },
     "docs#test": {
-      "dependsOn": []
+      "dependsOn": [],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/scripts/**"]
     },
     "dev": {
       "cache": false,
