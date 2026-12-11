@@ -140,6 +140,18 @@ describe('stringifyForLog', () => {
     )
   })
 
+  test('writes an object whose tag cannot be read next to an Error', () => {
+    const tagThrows = {
+      get [Symbol.toStringTag](): string {
+        throw new Error('no tag')
+      },
+      v: 1
+    }
+    expect(stringifyForLog({ e: new Error('e'), t: tagThrows })).toBe(
+      '{"e":{"message":"e","name":"Error"},"t":{"v":1}}'
+    )
+  })
+
   test('calls toJSON as JSON does', () => {
     const value = {
       at: {

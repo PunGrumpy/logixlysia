@@ -121,12 +121,13 @@ const BOX_VALUE_OF: Record<string, (this: unknown) => unknown> = {
  * and it throws on a BigInt box.
  */
 const unboxPrimitive = (value: object): unknown => {
-  const valueOf = BOX_VALUE_OF[Object.prototype.toString.call(value)]
-  if (valueOf === undefined) {
-    return undefined
-  }
   try {
-    // Throws for an object that only claims the tag through Symbol.toStringTag.
+    // Reading the tag runs a Symbol.toStringTag getter or a Proxy trap, and
+    // valueOf throws for an object that only claims the tag: neither is a box.
+    const valueOf = BOX_VALUE_OF[Object.prototype.toString.call(value)]
+    if (valueOf === undefined) {
+      return undefined
+    }
     const primitive = valueOf.call(value)
     return typeof primitive === 'bigint' ? primitive.toString() : primitive
   } catch {
