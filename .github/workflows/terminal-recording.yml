@@ -137,6 +137,7 @@ jobs:
       gif-url: ${{ steps.release.outputs.gif-url }}
       mp4-url: ${{ steps.release.outputs.mp4-url }}
       png-url: ${{ steps.release.outputs.png-url }}
+      kept: ${{ steps.release.outputs.kept }}
     steps:
       - name: ⬇️ Download recording artifact
         run: gh run download "${GITHUB_RUN_ID}" --name "${ARTIFACT_NAME}" --dir dist
@@ -163,11 +164,22 @@ jobs:
             echo "mp4-url=${base_url}/logixlysia-demo.mp4"
             echo "png-url=${base_url}/logixlysia-demo.png"
           } >> "$GITHUB_OUTPUT"
+          # The cleanup workflow runs once, when the PR closes. A PR merged while
+          # the assets were uploading closed before this release was published,
+          # so the cleanup found nothing; delete it here instead.
+          state="$(gh pr view "$PR_NUMBER" --json state --jq .state)"
+          if [ "$state" = OPEN ]; then
+            echo "kept=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "PR #${PR_NUMBER} is ${state}; deleting ${tag}"
+            gh release delete "$tag" --yes --cleanup-tag
+            echo "kept=false" >> "$GITHUB_OUTPUT"
+          fi
 
   comment:
     name: 💬 Post recording to PR
     needs: [record, publish]
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && needs.publish.outputs.kept == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
