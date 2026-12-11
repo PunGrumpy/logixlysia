@@ -218,7 +218,7 @@ What the console prints per record. `'text'` is the human line with its context 
 consoleFormat: 'json'
 ```
 
-The JSON line ignores `customLogFormat`, `useColors`, `showContextTree`, `contextDepth` and `timestamp`. See [Presets](/docs/features/presets) for the key order and an example line.
+The JSON line ignores `customLogFormat`, `useColors`, `showContextTree`, `contextDepth` and `timestamp`. See [Presets](/docs/features/presets) for the key order and an example line. A value that cannot be serialized, such as one whose getter or `toJSON` throws, is written as `"[Unserializable]"` in its place, and the rest of the line is kept.
 
 ### `customLogFormat`
 
@@ -312,7 +312,7 @@ How many levels of nested objects to expand in the context tree. At the default,
 contextDepth: 3
 ```
 
-It must be a non-negative integer or `Infinity`; a negative or fractional number or `NaN` throws at startup. `0` hides the context rows but keeps the error rows. An object that contains itself renders the repeat as `[Circular]`.
+It must be a non-negative integer or `Infinity`; a negative or fractional number or `NaN` throws at startup. `0` hides the context rows but keeps the error rows. An object that contains itself renders the repeat as `[Circular]`. A value whose getter throws renders as `[Unserializable]`.
 
 On a TTY, a string value longer than 200 characters is cut to 200 and ends in `… (<length> chars)`. On piped stdout, a value longer than 2048 characters is cut to 2048 and ends in `…`. A text line cuts its message at 2048 characters too, on any console and in the file, but a text file line keeps its context whole. JSON lines and transports keep the whole string.
 
