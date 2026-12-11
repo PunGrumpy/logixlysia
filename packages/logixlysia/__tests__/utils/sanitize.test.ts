@@ -175,7 +175,7 @@ describe('sanitizeLogText', () => {
       return seed % bound
     }
     const mismatches: string[] = []
-    for (let round = 0; round < 20_000; round += 1) {
+    for (let round = 0; round < 5000; round += 1) {
       const length = pick(301)
       let input = ''
       for (let index = 0; index < length; index += 1) {

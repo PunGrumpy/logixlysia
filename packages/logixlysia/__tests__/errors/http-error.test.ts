@@ -2,7 +2,7 @@ import { describe, expect, mock, test } from 'bun:test'
 import { Elysia } from 'elysia'
 import { logixlysia, HttpError, isHttpErrorPayload } from '../../src'
 import { normalizeLoggedError } from '../../src/utils/error'
-import { sleep } from '../_helpers/sleep'
+import { waitFor } from '../_helpers/wait-for'
 
 const INTERNAL_SECRET = 'sk_live_do_not_leak'
 
@@ -334,7 +334,6 @@ const request = async (
 ) => {
   const response = await app.handle(new Request(`http://localhost${path}`))
   const body = await response.text()
-  await sleep(30)
   return { body, status: response.status }
 }
 
@@ -373,6 +372,7 @@ describe('an HttpError with a status no response can carry', () => {
         const app = new Elysia({ aot }).use(plugin).use(bareRoutes())
 
         const response = await request(app, `/bare/${status}`)
+        await waitFor(() => events.length >= 1)
 
         expect(response).toEqual({ body: 'boom', status: 500 })
         expect(events).toHaveLength(1)
@@ -388,6 +388,7 @@ describe('an HttpError with a status no response can carry', () => {
       )
 
       const response = await request(app, '/api/bare/700')
+      await waitFor(() => events.length >= 1)
 
       expect(response).toEqual({ body: 'boom', status: 500 })
       expect(events).toHaveLength(1)

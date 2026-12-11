@@ -3,6 +3,7 @@ import { Elysia, status, t } from 'elysia'
 import { HttpError, logixlysia } from '../../src'
 import type { Options } from '../../src/interfaces'
 import { sleep } from '../_helpers/sleep'
+import { waitFor } from '../_helpers/wait-for'
 
 interface CapturedMeta {
   status?: number
@@ -38,16 +39,19 @@ interface Handles {
   handle: (request: Request) => Promise<Response>
 }
 
+/** Sends a request, reads the body, and waits for the transport to hold `lines` lines. */
 const run = async (
   app: Handles,
   path: string,
+  transport: ReturnType<typeof createCaptureTransport>['transport'],
+  lines: number,
   init?: RequestInit
 ): Promise<Response> => {
   const response = await app.handle(
     new Request(`http://localhost${path}`, init)
   )
   await response.text().catch(() => '')
-  await sleep(30)
+  await waitFor(() => transport.mock.calls.length >= lines)
   return response
 }
 
@@ -102,7 +106,7 @@ describe('logixlysia plugin - a thrown error on the hook path', () => {
     test(`inside ${name}, a thrown Error writes one ERROR line`, async () => {
       const { options, transport } = createCaptureTransport()
 
-      const response = await run(build(options), '/api/boom')
+      const response = await run(build(options), '/api/boom', transport, 1)
 
       expect(response.status).toBe(500)
       expect(transport).toHaveBeenCalledTimes(1)
@@ -115,7 +119,7 @@ describe('logixlysia plugin - a thrown error on the hook path', () => {
     test(`inside ${name}, a thrown HttpError writes one line with its status`, async () => {
       const { options, transport } = createCaptureTransport()
 
-      const response = await run(build(options), '/api/pay')
+      const response = await run(build(options), '/api/pay', transport, 1)
 
       expect(response.status).toBe(402)
       expect(transport).toHaveBeenCalledTimes(1)
@@ -127,7 +131,13 @@ describe('logixlysia plugin - a thrown error on the hook path', () => {
     test(`inside ${name}, a body that fails its schema writes one 422 line`, async () => {
       const { options, transport } = createCaptureTransport()
 
-      const response = await run(build(options), '/api/body', emptyJsonBody)
+      const response = await run(
+        build(options),
+        '/api/body',
+        transport,
+        1,
+        emptyJsonBody
+      )
 
       expect(response.status).toBe(422)
       expect(transport).toHaveBeenCalledTimes(1)
@@ -139,7 +149,7 @@ describe('logixlysia plugin - a thrown error on the hook path', () => {
     test(`inside ${name}, a line logged before the throw comes before the error line`, async () => {
       const { options, transport } = createCaptureTransport()
 
-      await run(build(options), '/api/pre')
+      await run(build(options), '/api/pre', transport, 2)
 
       expect(transport).toHaveBeenCalledTimes(2)
       expect(recordAt(transport, 0).message).toBe('pre')
@@ -153,13 +163,13 @@ describe('logixlysia plugin - a thrown error on the hook path', () => {
       const { options, transport } = createCaptureTransport()
       const app = build(options)
 
-      await run(app, '/api/ok')
+      await run(app, '/api/ok', transport, 1)
 
       expect(transport).toHaveBeenCalledTimes(1)
       expect(recordAt(transport, 0).level).toBe('INFO')
       expect(recordAt(transport, 0).meta.status).toBe(200)
 
-      const response = await run(app, '/api/forbidden')
+      const response = await run(app, '/api/forbidden', transport, 2)
 
       expect(response.status).toBe(403)
       expect(transport).toHaveBeenCalledTimes(2)
@@ -171,7 +181,12 @@ describe('logixlysia plugin - a thrown error on the hook path', () => {
   test('inside group() with aot: false, a thrown Error writes one line', async () => {
     const { options, transport } = createCaptureTransport()
 
-    const response = await run(insideGroup(options, false), '/api/boom')
+    const response = await run(
+      insideGroup(options, false),
+      '/api/boom',
+      transport,
+      1
+    )
 
     expect(response.status).toBe(500)
     expect(transport).toHaveBeenCalledTimes(1)
@@ -182,7 +197,12 @@ describe('logixlysia plugin - a thrown error on the hook path', () => {
   test('inside group() with aot: false, a thrown HttpError writes one line', async () => {
     const { options, transport } = createCaptureTransport()
 
-    const response = await run(insideGroup(options, false), '/api/pay')
+    const response = await run(
+      insideGroup(options, false),
+      '/api/pay',
+      transport,
+      1
+    )
 
     expect(response.status).toBe(402)
     expect(transport).toHaveBeenCalledTimes(1)
@@ -195,6 +215,8 @@ describe('logixlysia plugin - a thrown error on the hook path', () => {
     const response = await run(
       insideGroup(options, false),
       '/api/body',
+      transport,
+      1,
       emptyJsonBody
     )
 
@@ -207,7 +229,12 @@ describe('logixlysia plugin - a thrown error on the hook path', () => {
     test(`with aot: ${aot}, the line has the status an app-level onError answered with`, async () => {
       const { options, transport } = createCaptureTransport()
 
-      const response = await run(remapped(options, aot), '/api/boom')
+      const response = await run(
+        remapped(options, aot),
+        '/api/boom',
+        transport,
+        1
+      )
 
       expect(response.status).toBe(503)
       expect(transport).toHaveBeenCalledTimes(1)
@@ -229,7 +256,7 @@ describe('logixlysia plugin - a thrown error on the hook path', () => {
         })
     )
 
-    const response = await run(app, '/api/boom')
+    const response = await run(app, '/api/boom', transport, 1)
 
     expect(response.status).toBe(503)
     expect(transport).toHaveBeenCalledTimes(1)
@@ -252,7 +279,7 @@ describe('logixlysia plugin - a thrown error on the hook path', () => {
         })
     )
 
-    const response = await run(app, '/api/boom')
+    const response = await run(app, '/api/boom', transport, 1)
 
     expect(response.status).toBe(503)
     expect(transport).toHaveBeenCalledTimes(1)

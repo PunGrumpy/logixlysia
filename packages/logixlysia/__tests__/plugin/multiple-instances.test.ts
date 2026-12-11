@@ -5,6 +5,7 @@ import { HttpError, logixlysia, useLogger } from '../../src'
 import type { Options } from '../../src/interfaces'
 import { isElysia2 } from '../_helpers/elysia'
 import { sleep } from '../_helpers/sleep'
+import { waitFor } from '../_helpers/wait-for'
 
 interface CapturedMeta {
   context?: Record<string, unknown>
@@ -29,9 +30,28 @@ const createCaptureTransport = (config: Options['config'] = {}) => {
   return { options, transport }
 }
 
-const metas = (
-  transport: ReturnType<typeof createCaptureTransport>['transport']
-): CapturedMeta[] => transport.mock.calls.map(call => call[2] as CapturedMeta)
+type Transport = ReturnType<typeof createCaptureTransport>['transport']
+
+const metas = (transport: Transport): CapturedMeta[] =>
+  transport.mock.calls.map(call => call[2] as CapturedMeta)
+
+const hasLines = (transport: Transport, count: number): boolean =>
+  transport.mock.calls.length >= count
+
+const linesPerRequest = (transport: Transport): Map<string, number> => {
+  const groups = new Map<string, number>()
+  for (const meta of metas(transport)) {
+    const url = meta.request?.url ?? ''
+    groups.set(url, (groups.get(url) ?? 0) + 1)
+  }
+  return groups
+}
+
+/** Holds once some request has lines and every request seen has `count`. */
+const everyRequestHasLines = (transport: Transport, count: number): boolean => {
+  const groups = linesPerRequest(transport)
+  return groups.size > 0 && [...groups.values()].every(lines => lines === count)
+}
 
 describe('logixlysia plugin - several instances', () => {
   test('each sibling module logs its own routes through its own instance', async () => {
@@ -50,7 +70,7 @@ describe('logixlysia plugin - several instances', () => {
 
     await app.handle(new Request('http://localhost/a/x'))
     await app.handle(new Request('http://localhost/b/x'))
-    await sleep(30)
+    await waitFor(() => hasLines(a.transport, 1) && hasLines(b.transport, 1))
 
     expect(metas(a.transport).map(meta => meta.request?.url)).toEqual([
       'http://localhost/a/x'
@@ -74,7 +94,7 @@ describe('logixlysia plugin - several instances', () => {
     const app = new Elysia().use(moduleA).use(moduleB)
 
     await app.handle(new Request('http://localhost/b'))
-    await sleep(30)
+    await waitFor(() => hasLines(b.transport, 1))
 
     expect(metas(b.transport)[0]?.durationMs).toBeGreaterThanOrEqual(20)
   })
@@ -95,7 +115,9 @@ describe('logixlysia plugin - several instances', () => {
     const response = await outerApp.handle(
       new Request('http://localhost/legacy')
     )
-    await sleep(30)
+    await waitFor(
+      () => hasLines(inner.transport, 1) && hasLines(outer.transport, 1)
+    )
 
     expect(response.status).toBe(202)
     expect(metas(inner.transport).map(meta => meta.status)).toEqual([202])
@@ -119,7 +141,7 @@ describe('logixlysia plugin - several instances', () => {
     const response = await outerApp.handle(
       new Request('http://localhost/legacy')
     )
-    await sleep(30)
+    await waitFor(() => hasLines(inner.transport, 1))
 
     expect(response.headers.get('x-request-id')).toBe('id-inner')
     expect(metas(inner.transport).map(meta => meta.context?.requestId)).toEqual(
@@ -143,7 +165,11 @@ describe('logixlysia plugin - several instances, tail sampling', () => {
     const app = new Elysia().use(moduleA).use(moduleB)
 
     await app.handle(new Request('http://localhost/b'))
-    await sleep(30)
+    await waitFor(() =>
+      a.transport.mock.calls.some(
+        call => call[1] === 'from a later instance route'
+      )
+    )
 
     expect(a.transport.mock.calls.map(call => call[1])).toContain(
       'from a later instance route'
@@ -174,7 +200,7 @@ describe('logixlysia plugin - several instances, request scope', () => {
     const app = new Elysia().use(moduleA).use(moduleB)
 
     const response = await app.handle(new Request('http://localhost/b/x'))
-    await sleep(30)
+    await waitFor(() => hasLines(b.transport, 3))
 
     const requestId = response.headers.get('x-request-id')
     expect(requestId).toBeString()
@@ -201,7 +227,7 @@ describe('logixlysia plugin - several instances, request scope', () => {
     const app = new Elysia().use(moduleA).use(moduleB)
 
     const response = await app.handle(new Request('http://localhost/b/x'))
-    await sleep(30)
+    await waitFor(() => hasLines(b.transport, 1))
 
     const requestId = response.headers.get('x-request-id')
     expect(requestId).toBeString()
@@ -230,13 +256,9 @@ describe('logixlysia plugin - several instances, request scope', () => {
         app.handle(new Request(`http://localhost/b/${index}`))
       )
     )
-    await sleep(30)
+    await waitFor(() => everyRequestHasLines(b.transport, 3))
 
-    const groups = new Map<string, number>()
-    for (const meta of metas(b.transport)) {
-      const url = meta.request?.url ?? ''
-      groups.set(url, (groups.get(url) ?? 0) + 1)
-    }
+    const groups = linesPerRequest(b.transport)
     expect([...new Set(groups.values())]).toEqual([3])
     expect(groups.size).toBeGreaterThan(0)
     expect(groups.size).toBeLessThan(requestCount)
@@ -260,7 +282,7 @@ describe('logixlysia plugin - several instances, request scope', () => {
     const app = new Elysia().use(moduleA).use(moduleB)
 
     await app.handle(new Request('http://localhost/b/x'))
-    await sleep(30)
+    await waitFor(() => hasLines(b.transport, 3))
 
     expect(
       b.transport.mock.calls.map(call => String(call[1])).toSorted()
@@ -282,7 +304,7 @@ describe('logixlysia plugin - several instances, request scope', () => {
     const app = new Elysia().use(moduleA).use(moduleB)
 
     const response = await app.handle(new Request('http://localhost/b/x'))
-    await sleep(30)
+    await waitFor(() => hasLines(b.transport, 2))
 
     const requestId = response.headers.get('x-request-id')
     expect(requestId).toBeString()
@@ -308,7 +330,7 @@ describe('logixlysia plugin - several instances, request scope', () => {
     const app = new Elysia().use(moduleA).use(moduleB)
 
     const response = await app.handle(new Request('http://localhost/b/x'))
-    await sleep(30)
+    await waitFor(() => hasLines(b.transport, 1))
 
     expect(response.status).toBe(401)
     expect(metas(b.transport).map(meta => meta.status)).toEqual([401])
@@ -334,7 +356,9 @@ describe('logixlysia plugin - several instances, request scope', () => {
     const app = new Elysia().use(moduleA).use(moduleB)
 
     const response = await app.handle(new Request('http://localhost/b/legacy'))
-    await sleep(30)
+    await waitFor(
+      () => hasLines(inner.transport, 1) && hasLines(outer.transport, 1)
+    )
 
     expect(response.status).toBe(503)
     expect(metas(inner.transport).map(meta => meta.status)).toEqual([200])
@@ -407,7 +431,7 @@ describe('logixlysia plugin - several instances, errors', () => {
       const app = buildSiblingApp(shared.options, shared.options, aot)
 
       const response = await app.handle(new Request(`http://localhost${path}`))
-      await sleep(30)
+      await waitFor(() => hasLines(shared.transport, 1))
 
       expect(response.status).toBe(status)
       expect(records(shared.transport)).toEqual([
@@ -422,7 +446,7 @@ describe('logixlysia plugin - several instances, errors', () => {
     const app = buildSiblingApp(users.options, orders.options, true)
 
     await app.handle(new Request('http://localhost/orders/boom'))
-    await sleep(30)
+    await waitFor(() => hasLines(orders.transport, 1))
 
     expect(users.transport).not.toHaveBeenCalled()
     expect(records(orders.transport)).toEqual([
@@ -452,7 +476,7 @@ describe('logixlysia plugin - several instances, errors', () => {
     const response = await app.handle(
       new Request('http://localhost/orders/boom')
     )
-    await sleep(30)
+    await waitFor(() => hasLines(users.transport, 1))
 
     expect(response.status).toBe(500)
     expect(orders.transport).not.toHaveBeenCalled()
@@ -468,7 +492,7 @@ describe('logixlysia plugin - several instances, errors', () => {
     })
 
     const response = await app.handle(new Request('http://localhost/users/1'))
-    await sleep(30)
+    await waitFor(() => hasLines(shared.transport, 1))
 
     expect(response.status).toBe(500)
     expect(records(shared.transport)).toEqual([
@@ -518,7 +542,9 @@ describe('logixlysia plugin - several instances, forwarded requests', () => {
         .get('/x', ({ request }) => innerApp.handle(request))
 
       const response = await outerApp.handle(new Request('http://localhost/x'))
-      await sleep(30)
+      await waitFor(
+        () => hasLines(inner.transport, 1) && hasLines(outer.transport, 1)
+      )
 
       expect(response.status).toBe(500)
       expect(records(inner.transport)).toEqual([
@@ -547,7 +573,9 @@ describe('logixlysia plugin - several instances, forwarded requests', () => {
         })
 
       const response = await outerApp.handle(new Request('http://localhost/x'))
-      await sleep(30)
+      await waitFor(
+        () => hasLines(inner.transport, 1) && hasLines(outer.transport, 1)
+      )
 
       expect(response.status).toBe(500)
       expect(records(inner.transport)).toEqual([
@@ -596,7 +624,9 @@ describe('logixlysia plugin - several instances, an earlier onError', () => {
       const response = await app.handle(
         new Request('http://localhost/orders/boom')
       )
-      await sleep(30)
+      await waitFor(() =>
+        records(shared.transport).some(record => record.error === 'db down')
+      )
 
       expect(response.status).toBe(418)
       const withMessage = records(shared.transport).filter(
@@ -622,7 +652,7 @@ describe('logixlysia plugin - several instances, an earlier onError', () => {
       await app
         .handle(new Request('http://localhost/orders/boom'))
         .catch(() => {})
-      await sleep(30)
+      await waitFor(() => hasLines(shared.transport, 1))
 
       expect(records(shared.transport)).toHaveLength(1)
     }
@@ -658,7 +688,7 @@ describe('logixlysia plugin - several instances, an error before the handler', (
           method: 'POST'
         })
       )
-      await sleep(30)
+      await waitFor(() => hasLines(orders.transport, 1))
 
       // Compiled Elysia answers 400; without `aot` it answers 500.
       expect(records(users.transport)).toHaveLength(0)
@@ -687,7 +717,7 @@ describe('logixlysia plugin - several instances, an error before the handler', (
         )
 
       const response = await app.handle(new Request('http://localhost/orders'))
-      await sleep(30)
+      await waitFor(() => hasLines(orders.transport, 1))
 
       expect(response.status).toBe(500)
       expect(records(users.transport)).toHaveLength(0)

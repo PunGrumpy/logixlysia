@@ -5,6 +5,7 @@ import type { Options } from '../../src/interfaces'
 import { isElysia2 } from '../_helpers/elysia'
 import { neverSettles } from '../_helpers/never-settles'
 import { sleep } from '../_helpers/sleep'
+import { waitFor } from '../_helpers/wait-for'
 
 interface CapturedMeta {
   context?: Record<string, unknown>
@@ -44,13 +45,18 @@ interface Handles {
   handle: (request: Request) => Promise<Response>
 }
 
+type Transport = ReturnType<typeof createCaptureTransport>['transport']
+
+/** Sends a request, reads the body, and waits for the transport to hold `lines` lines. */
 const run = async (
   app: Handles,
-  path: string
+  path: string,
+  transport: Transport,
+  lines: number
 ): Promise<{ body: string; response: Response }> => {
   const response = await app.handle(new Request(`http://localhost${path}`))
   const body = await response.text().catch(() => '')
-  await sleep(30)
+  await waitFor(() => transport.mock.calls.length >= lines)
   return { body, response }
 }
 
@@ -94,7 +100,7 @@ describe('logixlysia plugin - final line', () => {
       throw new Error('nope')
     })
 
-    const { response } = await run(app, '/x')
+    const { response } = await run(app, '/x', transport, 1)
 
     // Elysia 2 answers a thrown plain Error with 500 whatever set.status says.
     const sent = isElysia2 ? 500 : 404
@@ -112,7 +118,7 @@ describe('logixlysia plugin - final line', () => {
       throw new Error('nope')
     })
 
-    const { response } = await run(app, '/x')
+    const { response } = await run(app, '/x', transport, 1)
 
     expect(response.status).toBe(500)
     expect(transport).toHaveBeenCalledTimes(1)
@@ -128,7 +134,7 @@ describe('logixlysia plugin - final line', () => {
       throw status(409, 'conflict')
     })
 
-    const { response } = await run(app, '/x')
+    const { response } = await run(app, '/x', transport, 1)
 
     expect(response.status).toBe(409)
     expect(transport).toHaveBeenCalledTimes(1)
@@ -147,7 +153,7 @@ describe('logixlysia plugin - final line', () => {
         throw new Error('m')
       })
 
-    const { response } = await run(app, '/x')
+    const { response } = await run(app, '/x', transport, 1)
 
     expect(response.status).toBe(404)
     expect(transport).toHaveBeenCalledTimes(1)
@@ -166,7 +172,7 @@ describe('logixlysia plugin - final line', () => {
         throw new Error('m')
       })
 
-    const { response } = await run(app, '/x')
+    const { response } = await run(app, '/x', transport, 1)
 
     expect(response.status).toBe(404)
     expect(transport).toHaveBeenCalledTimes(1)
@@ -182,7 +188,7 @@ describe('logixlysia plugin - final line', () => {
       .mapResponse(() => new Response('teapot', { status: 418 }))
       .get('/map', () => 'ok')
 
-    const { response } = await run(app, '/map')
+    const { response } = await run(app, '/map', transport, 1)
 
     expect(response.status).toBe(418)
     expect(transport).toHaveBeenCalledTimes(1)
@@ -201,7 +207,7 @@ describe('logixlysia plugin - final line', () => {
       })
       .get('/', () => 'ok')
 
-    const { response } = await run(app, '/')
+    const { response } = await run(app, '/', transport, 1)
 
     expect(response.status).toBe(429)
     expect(transport).toHaveBeenCalledTimes(1)
@@ -217,13 +223,13 @@ describe('logixlysia plugin - final line', () => {
       .get('/envelope', () => ({ code: 0, response: { ok: true } }))
       .get('/business-error', () => ({ code: 40_001, response: null }))
 
-    await run(app, '/envelope')
+    await run(app, '/envelope', transport, 1)
 
     expect(transport).toHaveBeenCalledTimes(1)
     expect(recordAt(transport, 0).level).toBe('INFO')
     expect(recordAt(transport, 0).meta.status).toBe(200)
 
-    await run(app, '/business-error')
+    await run(app, '/business-error', transport, 2)
 
     expect(transport).toHaveBeenCalledTimes(2)
     expect(recordAt(transport, 1).level).toBe('INFO')
@@ -237,13 +243,13 @@ describe('logixlysia plugin - final line', () => {
       .get('/envelope', () => ({ code: 0, response: { ok: true } }))
       .get('/business-error', () => ({ code: 40_001, response: null }))
 
-    await run(app, '/envelope')
+    await run(app, '/envelope', transport, 1)
 
     expect(transport).toHaveBeenCalledTimes(1)
     expect(recordAt(transport, 0).level).toBe('INFO')
     expect(recordAt(transport, 0).meta.status).toBe(200)
 
-    await run(app, '/business-error')
+    await run(app, '/business-error', transport, 2)
 
     expect(transport).toHaveBeenCalledTimes(2)
     expect(recordAt(transport, 1).level).toBe('INFO')
@@ -256,7 +262,7 @@ describe('logixlysia plugin - final line', () => {
       throw status(302, 'moved')
     })
 
-    const { response } = await run(app, '/x')
+    const { response } = await run(app, '/x', transport, 1)
 
     expect(response.status).toBe(302)
     expect(transport).toHaveBeenCalledTimes(1)
@@ -269,7 +275,7 @@ describe('logixlysia plugin - final line', () => {
     const { options, transport } = createCaptureTransport()
     const app = new Elysia().use(logixlysia(options)).get('/s', slowStream)
 
-    const { body } = await run(app, '/s')
+    const { body } = await run(app, '/s', transport, 1)
 
     expect(body).toBe('ab')
     expect(transport).toHaveBeenCalledTimes(1)
@@ -289,7 +295,7 @@ describe('logixlysia plugin - final line', () => {
         throw new Error('mid')
       })
 
-    await run(app, '/s')
+    await run(app, '/s', transport, 1)
 
     expect(transport).toHaveBeenCalledTimes(1)
     const { level, meta } = recordAt(transport, 0)
@@ -308,7 +314,7 @@ describe('logixlysia plugin - final line', () => {
         throw new Error('sync mid')
       })
 
-    await run(app, '/s')
+    await run(app, '/s', transport, 1)
 
     expect(transport).toHaveBeenCalledTimes(1)
     const { level, meta } = recordAt(transport, 0)
@@ -324,7 +330,7 @@ describe('logixlysia plugin - final line', () => {
       .use(logixlysia(options))
       .get('/events', () => sse(failingEvents()))
 
-    await run(app, '/events')
+    await run(app, '/events', transport, 1)
 
     expect(transport).toHaveBeenCalledTimes(1)
     const { level, meta } = recordAt(transport, 0)
@@ -346,7 +352,7 @@ describe('logixlysia plugin - final line', () => {
         yield 'b'
       })
 
-    await run(app, '/s')
+    await run(app, '/s', transport, 1)
 
     expect(transport).toHaveBeenCalledTimes(1)
     expect(recordAt(transport, 0).meta.durationMs).toBeGreaterThanOrEqual(15)
@@ -358,7 +364,7 @@ describe('logixlysia plugin - final line', () => {
     })
     const app = new Elysia().use(logixlysia(options)).get('/s', slowStream)
 
-    await run(app, '/s')
+    await run(app, '/s', transport, 1)
 
     expect(transport).toHaveBeenCalledTimes(1)
     expect(recordAt(transport, 0).meta.status).toBe(200)
@@ -372,7 +378,7 @@ describe('logixlysia plugin - final line', () => {
         .use(logixlysia(options))
         .get('/events', () => sse(slowStream()))
 
-      const { body, response } = await run(app, '/events')
+      const { body, response } = await run(app, '/events', transport, 1)
 
       expect(response.headers.get('content-type')).toBe('text/event-stream')
       expect(body).toBe('data: a\n\ndata: b\n\n')
@@ -391,7 +397,7 @@ describe('logixlysia plugin - final line', () => {
       .mapResponse(() => new Response('replaced', { status: 203 }))
       .get('/s', slowStream)
 
-    const { body, response } = await run(app, '/s')
+    const { body, response } = await run(app, '/s', transport, 1)
 
     expect(response.status).toBe(203)
     expect(body).toBe('replaced')
@@ -418,7 +424,7 @@ describe('logixlysia plugin - final line', () => {
         )
         .get('/s', slowStream)
 
-      const { body } = await run(app, '/s')
+      const { body } = await run(app, '/s', transport, 1)
 
       expect(body).toBe('data: x\n\n')
       expect(transport).toHaveBeenCalledTimes(1)
@@ -439,7 +445,7 @@ describe('logixlysia plugin - final line', () => {
       })
       .get('/x', () => 'ok')
 
-    await run(app, '/x')
+    await run(app, '/x', transport, 2)
 
     expect(transport).toHaveBeenCalledTimes(2)
     expect(transport.mock.calls[0]?.[1]).toBe('from hook')
@@ -460,7 +466,7 @@ describe('logixlysia plugin - final line', () => {
         yield 'b'
       })
 
-    await run(app, '/s')
+    await run(app, '/s', transport, 2)
 
     expect(transport).toHaveBeenCalledTimes(2)
     expect(transport.mock.calls[0]?.[1]).toBe('from stream')
@@ -480,7 +486,7 @@ describe('logixlysia plugin - final line', () => {
         yield 'b'
       })
 
-    await run(app, '/s')
+    await run(app, '/s', transport, 2)
 
     expect(transport).toHaveBeenCalledTimes(2)
     expect(transport.mock.calls[0]?.[1]).toBe('from sync stream')
@@ -501,7 +507,7 @@ describe('logixlysia plugin - final line', () => {
         return 'out'
       })
 
-    await run(app, '/outer')
+    await run(app, '/outer', transport, 3)
 
     expect(transport).toHaveBeenCalledTimes(3)
     const innerLine = recordAt(transport, 0)
@@ -527,7 +533,7 @@ describe('logixlysia plugin - final line', () => {
         throw new Error('x')
       })
 
-    await run(app, '/b')
+    await run(app, '/b', transport, 2)
 
     const mapped = transport.mock.calls.findIndex(call => call[1] === 'mapped')
     const { meta } = recordAt(transport, mapped)
@@ -546,7 +552,7 @@ describe('logixlysia plugin - final line', () => {
         .macro({ auth: { resolve: () => status(401, 'no') } })
         .guard({ auth: true }, guarded => guarded.get('/p', () => 'x'))
 
-      const { response } = await run(app, '/p')
+      const { response } = await run(app, '/p', transport, 1)
 
       expect(response.status).toBe(401)
       const header = response.headers.get('x-request-id')
@@ -562,7 +568,7 @@ describe('logixlysia plugin - final line', () => {
     })
     const app = new Elysia().use(logixlysia(options)).get('/x', () => 'ok')
 
-    await run(app, '/x')
+    await run(app, '/x', transport, 1)
 
     expect(transport).toHaveBeenCalledTimes(1)
     useLogger().info('after')
@@ -589,13 +595,13 @@ describe('logixlysia plugin - final line', () => {
       })
       .get('/early', () => 'never')
 
-    await run(app, '/plain')
+    await run(app, '/plain', transport, 1)
     expect(transport).toHaveBeenCalledTimes(1)
-    await run(app, '/throw')
+    await run(app, '/throw', transport, 2)
     expect(transport).toHaveBeenCalledTimes(2)
-    await run(app, '/stream')
+    await run(app, '/stream', transport, 3)
     expect(transport).toHaveBeenCalledTimes(3)
-    await run(app, '/early')
+    await run(app, '/early', transport, 4)
     expect(transport).toHaveBeenCalledTimes(4)
   })
 
@@ -640,7 +646,7 @@ describe('logixlysia plugin - final line', () => {
           yield 'never'
         })
 
-      const { response } = await run(app, '/g')
+      const { response } = await run(app, '/g', transport, 1)
 
       expect(response.status).toBe(401)
       expect(transport).toHaveBeenCalledTimes(1)
@@ -662,7 +668,7 @@ describe('logixlysia plugin - final line', () => {
         yield 'never'
       })
 
-    const { response } = await run(app, '/g')
+    const { response } = await run(app, '/g', transport, 1)
 
     expect(response.status).toBe(500)
     expect(transport).toHaveBeenCalledTimes(1)
@@ -686,7 +692,7 @@ describe('logixlysia plugin - final line', () => {
         yield 'b'
       })
 
-    const { response } = await run(app, '/g')
+    const { response } = await run(app, '/g', transport, 1)
 
     expect(response.status).toBe(500)
     expect(transport).toHaveBeenCalledTimes(1)
@@ -708,7 +714,7 @@ describe('logixlysia plugin - final line', () => {
         })
       })
 
-    const { body } = await run(app, '/g')
+    const { body } = await run(app, '/g', transport, 1)
 
     expect(body).toBe('x')
     expect(transport).toHaveBeenCalledTimes(1)
@@ -726,13 +732,13 @@ describe('logixlysia plugin - final line', () => {
         throw new Error('b')
       })
 
-    await run(app, '/x')
+    await run(app, '/x', transport, 1)
 
     expect(transport).toHaveBeenCalledTimes(1)
     expect(recordAt(transport, 0).level).toBe('INFO')
     expect(recordAt(transport, 0).meta.status).toBe(200)
 
-    await run(app, '/boom')
+    await run(app, '/boom', transport, 2)
 
     expect(transport).toHaveBeenCalledTimes(2)
     expect(recordAt(transport, 1).level).toBe('ERROR')
@@ -746,7 +752,7 @@ describe('logixlysia plugin - final line', () => {
       group.use(logixlysia(options)).get('/x', () => 'ok')
     )
 
-    await run(app, '/api/x')
+    await run(app, '/api/x', transport, 1)
 
     expect(transport).toHaveBeenCalledTimes(1)
     const { level, meta } = recordAt(transport, 0)
@@ -759,7 +765,7 @@ describe('logixlysia plugin - final line', () => {
     const sub = new Elysia().use(logixlysia(options)).get('/sub', () => 'sub')
     const app = new Elysia().use(sub).get('/health', () => 'ok')
 
-    await run(app, '/health')
+    await run(app, '/health', transport, 1)
 
     expect(transport).toHaveBeenCalledTimes(1)
     const { level, meta } = recordAt(transport, 0)
@@ -776,7 +782,7 @@ describe('logixlysia plugin - final line', () => {
         throw payload
       })
 
-    const { response } = await run(app, '/t')
+    const { response } = await run(app, '/t', transport, 1)
 
     expect(response.status).toBe(500)
     expect(transport).toHaveBeenCalledTimes(1)
@@ -815,7 +821,7 @@ describe('logixlysia plugin - final line', () => {
       )
     )
 
-    const { response } = await run(app, '/api/x')
+    const { response } = await run(app, '/api/x', transport, isElysia2 ? 1 : 2)
 
     expect(response.status).toBe(500)
     if (isElysia2) {
@@ -851,7 +857,7 @@ describe('logixlysia plugin - final line', () => {
 
     const response = await app.handle(new Request('http://localhost/c'))
     await response.body?.cancel()
-    await sleep(30)
+    await waitFor(() => cleaned && transport.mock.calls.length >= 1)
 
     expect(cleaned).toBe(true)
     expect(transport).toHaveBeenCalledTimes(1)
@@ -876,7 +882,7 @@ describe('logixlysia plugin - final line', () => {
 
     const response = await app.handle(new Request('http://localhost/c'))
     await response.body?.cancel()
-    await sleep(30)
+    await waitFor(() => cleaned && transport.mock.calls.length >= 1)
 
     expect(cleaned).toBe(true)
     expect(transport).toHaveBeenCalledTimes(1)
@@ -900,7 +906,7 @@ describe('logixlysia plugin - final line', () => {
     await response.body?.getReader().read()
     await sleep(20)
     controller.abort()
-    await sleep(30)
+    await waitFor(() => transport.mock.calls.length >= 1)
 
     expect(transport).toHaveBeenCalledTimes(1)
     const { level, meta } = recordAt(transport, 0)
@@ -918,6 +924,8 @@ describe('logixlysia plugin - final line', () => {
     )
     await response.text()
     controller.abort()
+    await waitFor(() => transport.mock.calls.length >= 1)
+    // Leaves the abort time to write a second line, which is the bug.
     await sleep(30)
 
     expect(transport).toHaveBeenCalledTimes(1)
@@ -996,7 +1004,7 @@ describe('logixlysia plugin - final line', () => {
         throw new Error('session expired')
       })
 
-    const { response } = await run(app, '/x')
+    const { response } = await run(app, '/x', transport, 1)
 
     expect(response.status).toBe(302)
     expect(transport).toHaveBeenCalledTimes(1)
