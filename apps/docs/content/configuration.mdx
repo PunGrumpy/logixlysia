@@ -270,7 +270,7 @@ service: 'my-api'
 
 ### `slowThreshold`
 
-Duration threshold (ms) for **green** duration text when colors are enabled. Between this value and `verySlowThreshold`, duration is **yellow**. Must be a finite number at or above 0, and `slowThreshold` must not exceed `verySlowThreshold`; otherwise startup throws `logixlysia: invalid formatting config`.
+Duration threshold (ms) for **green** duration text when colors are enabled. Between this value and `verySlowThreshold`, duration is **yellow**. Must be a finite number at or above 0. When you set both, `slowThreshold` must not exceed `verySlowThreshold`; otherwise startup throws `logixlysia: invalid formatting config`. When you set only `slowThreshold` and it is above 1000, `verySlowThreshold` follows it, so `slowThreshold: 2000` alone also moves the red limit to 2000 ms.
 
 - **Type:** `number`
 - **Default:** `500`
@@ -281,7 +281,7 @@ slowThreshold: 500
 
 ### `verySlowThreshold`
 
-Duration threshold (ms) at or above which duration is **red** (bold when colors are on) and the `{speed}` token adds `⚡ slow`. Must be a finite number at or above 0, and `slowThreshold` must not exceed `verySlowThreshold`; otherwise startup throws `logixlysia: invalid formatting config`.
+Duration threshold (ms) at or above which duration is **red** (bold when colors are on) and the `{speed}` token adds `⚡ slow`. Must be a finite number at or above 0. When you set both, `slowThreshold` must not exceed `verySlowThreshold`; otherwise startup throws `logixlysia: invalid formatting config`. When you set only `verySlowThreshold` and it is below 500, `slowThreshold` follows it, so `verySlowThreshold: 300` alone also moves the green limit to 300 ms.
 
 - **Type:** `number`
 - **Default:** `1000`

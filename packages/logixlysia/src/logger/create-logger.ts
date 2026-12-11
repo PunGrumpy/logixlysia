@@ -209,13 +209,20 @@ export const formatDuration = (ms: number): string => {
   return `${Math.round(ms)}ms`
 }
 
+// Only a pair the user set both halves of is checked at startup, so an unset
+// threshold follows the set one instead of contradicting it.
 const getSlowThresholds = (
   options: Options
 ): { slow: number; verySlow: number } => {
-  const { config } = options
+  const slowThreshold = options.config?.slowThreshold
+  const verySlowThreshold = options.config?.verySlowThreshold
   return {
-    slow: config?.slowThreshold ?? DEFAULT_SLOW_MS,
-    verySlow: config?.verySlowThreshold ?? DEFAULT_VERY_SLOW_MS
+    slow:
+      slowThreshold ??
+      Math.min(DEFAULT_SLOW_MS, verySlowThreshold ?? DEFAULT_SLOW_MS),
+    verySlow:
+      verySlowThreshold ??
+      Math.max(DEFAULT_VERY_SLOW_MS, slowThreshold ?? DEFAULT_VERY_SLOW_MS)
   }
 }
 
