@@ -13,7 +13,8 @@ Other scripts:
 
 ```bash
 bun run build      # static build to dist/
-bun run typecheck  # tsc --noEmit
+bun run typecheck  # tsc, the snippet typecheck, and the export, link and navigation check
+bun run test       # tests for the docs checker and the release scripts in scripts/
 bun run clean      # remove build output and caches
 ```
 
@@ -46,7 +47,7 @@ Search, `llms.txt`, per-page raw Markdown (append `.md` to any URL), Open Graph 
 
 ## Mintlify assistant
 
-Blume renders the documentation; Mintlify supplies the "Ask AI" assistant on top of it, under the Mintlify OSS program. The two read the same `content/` tree, so there is one copy of every page — Blume orders it with `meta.ts`, Mintlify with `content/docs.json`, and each ignores the other's file. The Mintlify agent also opens pull requests against `content/` from code changes; those PRs are checked against the source like any other docs change before merging.
+Blume renders the documentation; Mintlify supplies the "Ask AI" assistant on top of it, under the Mintlify OSS program. The two read the same `content/` tree, so there is one copy of every page — Blume orders it with `meta.ts`, Mintlify with `content/docs.json`, and each ignores the other's file. `bun run typecheck` fails when a page is missing from either, or when the two list pages in a different order. The Mintlify agent also opens pull requests against `content/` from code changes; those PRs are checked against the source like any other docs change before merging.
 
 The Mintlify deployment is a mirror, not a second docs site: it is marked `noindex, nofollow` and carries a banner pointing back to `logixlysia.vercel.app`, so it never competes with the canonical site in search results.
 
