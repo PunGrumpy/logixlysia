@@ -24,6 +24,8 @@ const SETTLES_MS = 2000
 const RETRY_SLEEP_MS = 30_000
 /** Without a deadline the child would wait 15 s or more; with one, well under this. */
 const MAX_EXIT_MS = 5000
+/** The most an adapter waits before exit for what it still holds. */
+const EXIT_SEND_MS = 5000
 /** Ends a child that still runs, so a failing test leaves no process behind. */
 const CHILD_KILL_MS = 20_000
 const TIMEOUT_REPORT =
@@ -322,7 +324,7 @@ describe('a process that shuts down with a deadline', () => {
   )
 
   test(
-    'exits by itself after a bounded flush against a backend answering 429 with Retry-After: 30',
+    'exits by itself after a bounded flush against a backend answering 429 with Retry-After: 30, and reports the batch it gave up at exit',
     async () => {
       const result = await runChild(
         'await flushLogixlysia(options, { timeoutMs: 300 })',
@@ -330,8 +332,8 @@ describe('a process that shuts down with a deadline', () => {
           new Response('', { headers: { 'retry-after': '30' }, status: 429 })
       )
 
-      expect(result.dropped).toEqual([])
-      expect(result.exitMs).toBeLessThan(MAX_EXIT_MS)
+      expect(result.dropped).toEqual([{ count: 3, reason: 'send-failed' }])
+      expect(result.exitMs).toBeLessThan(EXIT_SEND_MS + MAX_EXIT_MS)
     },
     CHILD_PROCESS_TIMEOUT_MS
   )
