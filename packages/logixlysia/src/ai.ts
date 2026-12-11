@@ -27,10 +27,16 @@ export interface AIMetrics {
   provider?: string
   reasoningTokens?: number
   tokensPerSecond?: number
+  /**
+   * The tools the model asked to call, one name per tool call, in order,
+   * appended over the request's calls. Tool inputs and outputs are not
+   * recorded.
+   */
+  toolCalls?: string[]
   totalTokens?: number
 }
 
-const COMBINE: Record<keyof AIMetrics, 'last' | 'sum'> = {
+const COMBINE: Record<keyof AIMetrics, 'append' | 'last' | 'sum'> = {
   cacheReadTokens: 'sum',
   cacheWriteTokens: 'sum',
   calls: 'sum',
@@ -45,10 +51,11 @@ const COMBINE: Record<keyof AIMetrics, 'last' | 'sum'> = {
   provider: 'last',
   reasoningTokens: 'sum',
   tokensPerSecond: 'last',
+  toolCalls: 'append',
   totalTokens: 'sum'
 }
 
-type Totals = Map<string, number | string>
+type Totals = Map<string, number | string | string[]>
 
 const totals = new WeakMap<object, Totals>()
 
@@ -59,6 +66,16 @@ const foldMetrics = (total: Totals, metrics: AIMetrics): void => {
   }
   for (const [key, rule] of Object.entries(COMBINE)) {
     const value = incoming.get(key)
+    if (rule === 'append') {
+      const names = Array.isArray(value)
+        ? value.filter(name => typeof name === 'string')
+        : []
+      if (names.length > 0) {
+        const previous = total.get(key)
+        total.set(key, [...(Array.isArray(previous) ? previous : []), ...names])
+      }
+      continue
+    }
     if (typeof value !== 'number' && typeof value !== 'string') {
       continue
     }
@@ -81,7 +98,7 @@ type MergeAIMetricsArgs =
 const foldInto = (
   scope: object,
   metrics: AIMetrics
-): Record<string, number | string> | undefined => {
+): Record<string, number | string | string[]> | undefined => {
   if (Object.keys(metrics).length === 0) {
     return
   }
@@ -148,12 +165,15 @@ interface AIFinish {
 }
 
 interface AIStreamChunk extends Partial<AIFinish> {
+  toolName?: unknown
   type: string
 }
 
 /** Fits the AI SDK's `LanguageModelMiddleware` without importing the SDK. */
 export interface AIMiddleware {
-  wrapGenerate: <T extends AIFinish>(options: {
+  wrapGenerate: <
+    T extends AIFinish & { content?: readonly AIStreamChunk[] }
+  >(options: {
     doGenerate: () => PromiseLike<T>
     model: AIModelRef
   }) => Promise<T>
@@ -174,6 +194,16 @@ const isFinishChunk = (
   chunk: AIStreamChunk
 ): chunk is AIStreamChunk & AIFinish => chunk.type === 'finish'
 
+// A stream announces a tool with `tool-input-start` before its `tool-call`;
+// only the `tool-call` counts, so each call is named once.
+const toolCallName = (part: AIStreamChunk): string | undefined =>
+  part.type === 'tool-call' && typeof part.toolName === 'string'
+    ? part.toolName
+    : undefined
+
+const toolCallNames = (parts: readonly AIStreamChunk[] | undefined): string[] =>
+  Array.isArray(parts) ? parts.flatMap(part => toolCallName(part) ?? []) : []
+
 const isLineSettled = (log: object): boolean =>
   LINE_SETTLED in log &&
   typeof log[LINE_SETTLED] === 'function' &&
@@ -184,6 +214,7 @@ const recordCall = (
   prices: Record<string, AIModelPrice> | undefined,
   model: AIModelRef,
   { finishReason, usage }: AIFinish,
+  toolCalls: string[],
   startedAt: number,
   msToFirstChunk?: number
 ): void => {
@@ -212,6 +243,7 @@ const recordCall = (
         outputTokens !== undefined && msStreaming > 0
           ? outputTokens / (msStreaming / MS_PER_SECOND)
           : undefined,
+      toolCalls,
       totalTokens:
         inputTokens !== undefined && outputTokens !== undefined
           ? inputTokens + outputTokens
@@ -232,7 +264,8 @@ const recordCall = (
 const recordFailure = (
   log: AILog,
   model: AIModelRef,
-  startedAt: number
+  startedAt: number,
+  toolCalls: string[] = []
 ): void => {
   try {
     mergeAIMetrics(log, {
@@ -241,7 +274,8 @@ const recordFailure = (
       finishReason: 'error',
       model: model.modelId,
       msToFinish: performance.now() - startedAt,
-      provider: model.provider
+      provider: model.provider,
+      toolCalls
     })
     if (isLineSettled(log)) {
       log.warn('ai call failed')
@@ -436,7 +470,14 @@ const middlewareFor = (
       model,
       doGenerate
     )
-    recordCall(log, prices, model, result, startedAt)
+    recordCall(
+      log,
+      prices,
+      model,
+      result,
+      toolCallNames(result.content),
+      startedAt
+    )
     return result
   },
   wrapStream: async ({ doStream, model }) => {
@@ -448,6 +489,7 @@ const middlewareFor = (
     const reader = result.stream.getReader()
     let finish: AIFinish | undefined
     let msToFirstChunk: number | undefined
+    const toolCalls: string[] = []
     let settled = false
     const settle = (): void => {
       if (settled) {
@@ -455,9 +497,17 @@ const middlewareFor = (
       }
       settled = true
       if (finish) {
-        recordCall(log, prices, model, finish, startedAt, msToFirstChunk)
+        recordCall(
+          log,
+          prices,
+          model,
+          finish,
+          toolCalls,
+          startedAt,
+          msToFirstChunk
+        )
       } else {
-        recordFailure(log, model, startedAt)
+        recordFailure(log, model, startedAt, toolCalls)
       }
     }
     // Bun 1.3 never calls a TransformStream's cancel, so a transformer cannot
@@ -493,6 +543,10 @@ const middlewareFor = (
         }
         if (isFinishChunk(chunk)) {
           finish = chunk
+        }
+        const toolName = toolCallName(chunk)
+        if (toolName !== undefined) {
+          toolCalls.push(toolName)
         }
         controller.enqueue(chunk)
       }
