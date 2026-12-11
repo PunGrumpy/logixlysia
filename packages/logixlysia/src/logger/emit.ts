@@ -171,8 +171,9 @@ const formatTextLine = (
   return contextLines.length > 0 ? `${main}\n${contextLines.join('\n')}` : main
 }
 
-// A request's URL, method and headers do not change while it is logged,
-// and the rules are fixed per instance, so one copy serves every line.
+// The rules are fixed per instance, so one copy serves every line of a
+// request. Headers are read at its first line: a header set later on a
+// user-built Request does not reach later lines.
 const redactedRequest = (
   redaction: Redaction,
   request: RequestInfo
