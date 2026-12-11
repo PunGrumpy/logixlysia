@@ -1306,6 +1306,19 @@ export const getPath = (
   return current
 }
 
+/** Where the docs put the request's user: `log.mergeContext({ userId })`. */
+export const USER_ID_PATH = 'context.userId'
+
+/** An id as backends take it: a non-empty string, or a number as a string. */
+export const idValue = (value: unknown): string | undefined => {
+  if (typeof value === 'string' && value.length > 0) {
+    return value
+  }
+  if (typeof value === 'number') {
+    return String(value)
+  }
+}
+
 /**
  * A one-line text for an entry: its message, or `METHOD /path` for an access
  * line, which has no message. Falls back to the level when neither exists.

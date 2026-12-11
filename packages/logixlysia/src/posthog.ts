@@ -5,8 +5,10 @@ import {
   envString,
   flattenMeta,
   getPath,
+  idValue,
   stripTrailingSlashes,
-  transportError
+  transportError,
+  USER_ID_PATH
 } from './adapters/shared'
 import type {
   AdapterTransport,
@@ -17,7 +19,6 @@ import type {
 const DEFAULT_HOST = 'https://us.i.posthog.com'
 const DEFAULT_EVENT_NAME = 'logixlysia_log'
 const DEFAULT_DISTINCT_ID = 'logixlysia-server'
-const DEFAULT_DISTINCT_ID_FIELD = 'context.userId'
 const DEFAULT_SESSION_ID_FIELD = 'context.sessionId'
 const DEFAULT_SERVICE_NAME = 'logixlysia'
 
@@ -41,16 +42,6 @@ const resolveConnection = (
     options.host ?? envString('POSTHOG_HOST') ?? DEFAULT_HOST
   )
   return { apiKey, host }
-}
-
-const idAt = (entry: LogEntry, path: string): string | undefined => {
-  const resolved = getPath(entry.meta, path)
-  if (typeof resolved === 'string' && resolved.length > 0) {
-    return resolved
-  }
-  if (typeof resolved === 'number') {
-    return String(resolved)
-  }
 }
 
 export interface PostHogTransportOptions extends BatchTransportOptions {
@@ -100,10 +91,10 @@ export const createPostHogTransport = (
   const { apiKey, host } = resolveConnection(options, 'createPostHogTransport')
   const eventName = options.eventName ?? DEFAULT_EVENT_NAME
   const distinctId = options.distinctId ?? DEFAULT_DISTINCT_ID
-  const distinctIdField = options.distinctIdField ?? DEFAULT_DISTINCT_ID_FIELD
+  const distinctIdField = options.distinctIdField ?? USER_ID_PATH
 
   const distinctIdFor = (entry: LogEntry): string =>
-    idAt(entry, distinctIdField) ?? distinctId
+    idValue(getPath(entry.meta, distinctIdField)) ?? distinctId
 
   return createHttpTransport({
     body: entries =>
@@ -188,13 +179,13 @@ export const createPostHogLogsTransport = (
     options,
     'createPostHogLogsTransport'
   )
-  const distinctIdField = options.distinctIdField ?? DEFAULT_DISTINCT_ID_FIELD
+  const distinctIdField = options.distinctIdField ?? USER_ID_PATH
   const sessionIdField = options.sessionIdField ?? DEFAULT_SESSION_ID_FIELD
 
   return createOtlpCore({
     attributes: entry => {
-      const posthogDistinctId = idAt(entry, distinctIdField)
-      const sessionId = idAt(entry, sessionIdField)
+      const posthogDistinctId = idValue(getPath(entry.meta, distinctIdField))
+      const sessionId = idValue(getPath(entry.meta, sessionIdField))
       return {
         ...(posthogDistinctId && { posthogDistinctId }),
         ...(sessionId && { sessionId })
