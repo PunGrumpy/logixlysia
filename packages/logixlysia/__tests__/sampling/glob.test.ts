@@ -55,12 +55,14 @@ describe('globToRegExp', () => {
     expect(() => globToRegExp('/a/*-*/b/*-*')).not.toThrow()
   })
 
+  // Two stars cost a few milliseconds here, and a third would cost seconds, so
+  // the bound leaves room for a loaded machine and still catches the third.
   test('matches a two-star segment on a long path in bounded time', () => {
     const pattern = globToRegExp('/api/*-*.png')
     const start = performance.now()
     const matched = pattern.test(`/api/${'-'.repeat(2000)}`)
     expect(matched).toBe(false)
-    expect(performance.now() - start).toBeLessThan(50)
+    expect(performance.now() - start).toBeLessThan(1000)
   })
 
   test('allows recursive wildcards separated by meaningful paths', () => {

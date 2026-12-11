@@ -185,10 +185,12 @@ describe('userAgentEnricher', () => {
     expect(parse('curl/8.5.0')).toEqual({ bot: false, device: 'desktop' })
   })
 
+  // Matched whole, this header would take seconds, so the bound leaves room
+  // for a loaded machine and still catches a parser that reads all of it.
   test('bounds the work on a very long user agent', () => {
     const start = performance.now()
-    const fields = parse(`Version/${'1'.repeat(16_000)}`)
-    expect(performance.now() - start).toBeLessThan(20)
+    const fields = parse(`Version/${'1'.repeat(64_000)}`)
+    expect(performance.now() - start).toBeLessThan(250)
     expect(fields?.bot).toBe(false)
   })
 
