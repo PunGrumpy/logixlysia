@@ -24,6 +24,7 @@ const MAX_RETRY_AFTER_MS = 30_000
 /** `setTimeout` runs a timer above 2^31 - 1 ms after 1 ms. */
 const MAX_TIMER_DELAY_MS = 2_147_483_647
 const MILLIS_PER_SECOND = 1000
+const HTTP_BAD_REQUEST = 400
 const HTTP_REQUEST_TIMEOUT = 408
 const HTTP_PAYLOAD_TOO_LARGE = 413
 const HTTP_TOO_MANY_REQUESTS = 429
@@ -280,11 +281,11 @@ export interface PostWithRetryInput {
   failureStatus?: number
   name: string
   /**
-   * Reads a failed response's whole body for entries a backend dropped from
-   * a push it otherwise stored. A count means the batch was delivered with
+   * Reads a 400 response's whole body for entries a backend dropped from a
+   * push it otherwise stored. A count means the batch was delivered with
    * that many rejected; `undefined` fails it as before.
    */
-  partial?: (status: number, body: string) => RejectedEntries | undefined
+  partial?: (body: string) => RejectedEntries | undefined
   /** Reads a successful response; see `HttpTransportInput.rejected`. */
   rejected?: (response: unknown) => RejectedEntries | undefined
   retries: number
@@ -515,13 +516,11 @@ const attemptPost = async (
   // the body reaches an error only when debugging asks for it.
   const debugging = envString(DEBUG_TRANSPORT_ERRORS_ENV) === '1'
   let body: string
-  if (input.partial) {
+  if (input.partial && response.status === HTTP_BAD_REQUEST) {
     const whole = await readWholeBody(response)
     const { partial } = input
     const rejected =
-      whole === undefined
-        ? undefined
-        : checkedRejected(() => partial(response.status, whole))
+      whole === undefined ? undefined : checkedRejected(() => partial(whole))
     if (rejected) {
       return debugging ? rejected : { count: rejected.count }
     }
@@ -1094,9 +1093,9 @@ const assertSendableHeaders = (
 /**
  * `createHttpTransport` for a built-in adapter whose backend may answer
  * `failureStatus`, a 2xx status, when it stored none of the batch (that
- * status fails the batch like an HTTP error and is not retried), or an error
- * status that `partial` reads as some entries dropped from a push it
- * otherwise stored.
+ * status fails the batch like an HTTP error and is not retried), or a 400
+ * that `partial` reads as some entries dropped from a push it otherwise
+ * stored.
  */
 export const createAdapterTransport = (
   input: HttpTransportInput,

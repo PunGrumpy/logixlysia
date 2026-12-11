@@ -18,7 +18,6 @@ import { stringifyForLog } from './utils/json'
 /** Loki's default answer when an operator has blocked ingestion: nothing in the push was stored. */
 const HTTP_INGESTION_BLOCKED = 260
 
-const HTTP_BAD_REQUEST = 400
 // One per dropped entry: Loki's line-too-long and timestamp-range messages.
 // Label errors name a whole stream, so a body with one cannot be counted.
 const DROPPED_ENTRY =
@@ -33,13 +32,7 @@ const GROUP_SEPARATOR = /; (?=\d+ errors like: )/u
  * distributor answers 400 with one message per dropped entry, grouped as
  * `<n> errors like: <message>` and joined with `; `.
  */
-const droppedEntries = (
-  status: number,
-  body: string
-): RejectedEntries | undefined => {
-  if (status !== HTTP_BAD_REQUEST) {
-    return
-  }
+const droppedEntries = (body: string): RejectedEntries | undefined => {
   let count = 0
   for (const part of body.trim().split(GROUP_SEPARATOR)) {
     const match = DROPPED_ENTRY.exec(part)
