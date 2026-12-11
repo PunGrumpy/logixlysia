@@ -134,53 +134,57 @@ const unboxPrimitive = (value: object): unknown => {
   }
 }
 
-const stringifyWithReplacer = (value: unknown): string => {
+/**
+ * Throws when a getter or `toJSON` throws, unless `isolate` is set: then each
+ * child is read into a copy on its own and only the one that failed is
+ * replaced. The copy doubles the cost, so it runs only after a pass without
+ * it threw.
+ */
+const stringifyWithReplacer = (value: unknown, isolate: boolean): string => {
   const levels: OpenLevel[] = []
   const seen = new Set<unknown>()
-  try {
-    return (
-      JSON.stringify(
-        value,
-        // A `function`, not an arrow, so `this` is the object holding `current`.
-        function replacer(
-          this: unknown,
-          _key: string,
-          current: unknown
-        ): unknown {
-          if (typeof current === 'bigint') {
-            return current.toString()
-          }
-          if (typeof current !== 'object' || current === null) {
-            return current
-          }
-          while (levels.length > 0 && levels.at(-1)?.plain !== this) {
-            seen.delete(levels.pop()?.origin)
-          }
-          if (seen.has(current)) {
-            return CIRCULAR_REF
-          }
-          if (levels.length >= MAX_DEPTH) {
-            return DEPTH_TEXT
-          }
-          let plain: object
-          try {
-            const primitive = unboxPrimitive(current)
-            if (primitive !== undefined) {
-              return primitive
-            }
-            plain = readChildren(toJsonShape(current))
-          } catch {
-            return UNSERIALIZABLE_TEXT
-          }
-          levels.push({ origin: current, plain })
-          seen.add(current)
-          return plain
+  return (
+    JSON.stringify(
+      value,
+      // A `function`, not an arrow, so `this` is the object holding `current`.
+      function replacer(
+        this: unknown,
+        _key: string,
+        current: unknown
+      ): unknown {
+        if (typeof current === 'bigint') {
+          return current.toString()
         }
-      ) ?? ''
-    )
-  } catch {
-    return UNSERIALIZABLE
-  }
+        if (typeof current !== 'object' || current === null) {
+          return current
+        }
+        while (levels.length > 0 && levels.at(-1)?.plain !== this) {
+          seen.delete(levels.pop()?.origin)
+        }
+        if (seen.has(current)) {
+          return CIRCULAR_REF
+        }
+        if (levels.length >= MAX_DEPTH) {
+          return DEPTH_TEXT
+        }
+        let plain: object
+        try {
+          const primitive = unboxPrimitive(current)
+          if (primitive !== undefined) {
+            return primitive
+          }
+          plain = isolate
+            ? readChildren(toJsonShape(current))
+            : toJsonShape(current)
+        } catch {
+          return UNSERIALIZABLE_TEXT
+        }
+        levels.push({ origin: current, plain })
+        seen.add(current)
+        return plain
+      }
+    ) ?? ''
+  )
 }
 
 /**
@@ -203,7 +207,16 @@ export const stringifyForLog = (value: unknown): string => {
       return JSON.stringify(value) ?? ''
     }
   } catch {
-    // A getter or `toJSON` threw. The replacer path gives the same result.
+    // A getter or `toJSON` threw. The passes below replace only that value.
   }
-  return stringifyWithReplacer(value)
+  try {
+    return stringifyWithReplacer(value, false)
+  } catch {
+    // Something inside threw; find it and replace only that.
+  }
+  try {
+    return stringifyWithReplacer(value, true)
+  } catch {
+    return UNSERIALIZABLE
+  }
 }
