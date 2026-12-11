@@ -265,7 +265,9 @@ export interface FormattingConfig {
   showStartupMessage?: boolean
   /**
    * Duration (ms) below this uses green; default 500. Must be a finite
-   * non-negative number, and must not exceed `verySlowThreshold`.
+   * non-negative number, and must not exceed `verySlowThreshold` when both
+   * are set. Set alone, it raises the default `verySlowThreshold` to match
+   * when it is higher.
    */
   slowThreshold?: number
   startupMessageFormat?: 'simple' | 'banner'
@@ -288,7 +290,9 @@ export interface FormattingConfig {
   useColors?: boolean
   /**
    * Duration (ms) at or above this uses red + `{speed}` badge; default 1000.
-   * Must be a finite non-negative number, and must be at least `slowThreshold`.
+   * Must be a finite non-negative number, and must be at least `slowThreshold`
+   * when both are set. Set alone, it lowers the default `slowThreshold` to
+   * match when it is lower.
    */
   verySlowThreshold?: number
 }
