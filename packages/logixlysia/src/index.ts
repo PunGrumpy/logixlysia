@@ -121,6 +121,14 @@ const discarded = new WeakSet<object>()
  */
 const lineOwners = new WeakMap<object, symbol>()
 
+/**
+ * The logger current when the hook path entered a request's scope, given
+ * back when it leaves: `enterWith` runs in the caller's async context, which
+ * for `app.handle()` from another handler is that handler's. Shared by every
+ * instance, and set by the first, so all of them give back the same one.
+ */
+const callerLoggers = new WeakMap<Request, RequestScopedLogger | undefined>()
+
 const upgradedRequests = new WeakSet<Request>()
 const patchedServers = new WeakSet<object>()
 
@@ -753,9 +761,9 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
   const useAsyncLocalStorage = options.config?.useAsyncLocalStorage === true
   recordStorageMode(useAsyncLocalStorage)
 
-  const exitRequestScope = (): void => {
+  const exitRequestScope = (request: Request): void => {
     if (useAsyncLocalStorage) {
-      loggerStorage.enterWith(noopRequestLogger)
+      loggerStorage.enterWith(callerLoggers.get(request) ?? noopRequestLogger)
     }
   }
 
@@ -922,7 +930,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
   ): void => {
     claimLine(record, setHeaders)
     finishRequest(request, record, status, responseHeaders)
-    exitRequestScope()
+    exitRequestScope(request)
   }
 
   const closeUnwrappedLater = (
@@ -1158,6 +1166,9 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       openRequestScope(request, record, set.headers)
 
       if (useAsyncLocalStorage && !record.seenByWrap) {
+        if (!callerLoggers.has(request)) {
+          callerLoggers.set(request, loggerStorage.getStore())
+        }
         loggerStorage.enterWith(getRequestScopedLogger(request))
       }
     })
@@ -1193,7 +1204,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
         // Thrown after the line was written (a route afterHandle, a response
         // schema): a second, error line.
         logger.handleHttpError(request, error, { beforeTime: record.startedAt })
-        exitRequestScope()
+        exitRequestScope(request)
       } else {
         // An instance whose wrap saw the request finishes it before the close
         // below runs, and must find the line taken. The line is taken here
