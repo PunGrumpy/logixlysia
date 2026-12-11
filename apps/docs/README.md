@@ -14,6 +14,7 @@ Other scripts:
 ```bash
 bun run build      # static build to dist/
 bun run typecheck  # tsc --noEmit
+bun run test       # tests for the docs checker
 bun run clean      # remove build output and caches
 ```
 
