@@ -2293,6 +2293,37 @@ describe('a Retry-After answer', () => {
     }
     await closed
   })
+
+  test('a send that ends with a full batch waiting starts no send during the hold', async () => {
+    const first: PromiseWithResolvers<void> = Promise.withResolvers()
+    const sends: number[] = []
+    const queue = createBatchQueue({
+      flushIntervalMs: 10_000,
+      maxBatchSize: 2,
+      name: 'Test',
+      onError: quiet,
+      send: entries => {
+        sends.push(entries.length)
+        return sends.length === 1 ? first.promise : Promise.resolve()
+      }
+    })
+    queue.push(entry({ message: 'a' }))
+    queue.push(entry({ message: 'b' }))?.catch(quiet)
+    // A full batch waits while the first is on the wire.
+    queue.push(entry({ message: 'c' }))
+    queue.push(entry({ message: 'd' }))
+
+    first.reject(
+      Object.defineProperty(new Error('HTTP 429'), 'retryAfterMs', {
+        value: 3_600_000
+      })
+    )
+    await sleep(50)
+
+    expect(sends).toEqual([2])
+    await queue.close()
+    expect(sends).toEqual([2, 2])
+  })
 })
 
 describe('onDropped', () => {
