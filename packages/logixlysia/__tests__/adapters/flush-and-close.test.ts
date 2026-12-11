@@ -170,7 +170,7 @@ describe('a flush with a deadline', () => {
         [{ count: 1, reason: 'send-failed' }]
       ])
       expect(onError.mock.calls).toEqual([
-        [new Error('[logixlysia] Test transport: HTTP 401 — bad key')]
+        [new Error('[logixlysia] Test transport: HTTP 401')]
       ])
     } finally {
       fetch.restore()

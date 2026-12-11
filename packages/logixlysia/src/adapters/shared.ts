@@ -29,6 +29,7 @@ const HTTP_PAYLOAD_TOO_LARGE = 413
 const HTTP_TOO_MANY_REQUESTS = 429
 const HTTP_SERVER_ERROR_MIN = 500
 const ERROR_BODY_PREVIEW_LENGTH = 200
+const DEBUG_TRANSPORT_ERRORS_ENV = 'LOGIXLYSIA_DEBUG_TRANSPORT_ERRORS'
 const ERROR_BODY_MAX_READ = 1024
 const SUCCESS_BODY_MAX_READ = 1_048_576
 const FLATTEN_MAX_DEPTH = 3
@@ -498,7 +499,12 @@ const attemptPost = async (
     return
   }
   const body = await readErrorPreview(response)
-  const detail = sanitizeLogText(body.slice(0, ERROR_BODY_PREVIEW_LENGTH))
+  // Some backends quote the request's credentials back in an error body, so
+  // the body reaches the error only when debugging asks for it.
+  const detail =
+    envString(DEBUG_TRANSPORT_ERRORS_ENV) === '1'
+      ? sanitizeLogText(body.slice(0, ERROR_BODY_PREVIEW_LENGTH))
+      : ''
   // Not enumerable, so the error a user's onError or stderr sees is unchanged.
   const httpError = Object.defineProperty(
     new Error(
