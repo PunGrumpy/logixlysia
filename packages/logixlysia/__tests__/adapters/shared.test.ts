@@ -1447,6 +1447,66 @@ describe('a process that ends on its own', () => {
     CHILD_PROCESS_TIMEOUT_MS
   )
 
+  test(
+    'entries beyond the waiting bound are dropped once the exit budget is spent',
+    () => {
+      const script = exitScript({
+        end: `let fires = 0
+      process.on('beforeExit', () => {
+        fires += 1
+        if (fires < 4) {
+          transport.log('INFO', 'round ' + fires, {})
+        } else if (fires === 4) {
+          for (const message of ['a', 'b', 'c']) transport.log('INFO', message, {})
+        }
+      })
+      process.on('exit', () => console.log('sent:' + count))`,
+        fetch: `async request => {
+        count += (await request.json()).length
+        return new Response('')
+      }`,
+        options: `maxBatchSize: 2,
+        maxPendingBatches: 1,
+        onDropped: dropped => console.log('dropped:' + dropped.count + ':' + dropped.reason),
+        onError: () => {}`
+      })
+      const proc = spawnSync(['bun', '-e', script], {
+        cwd: packageRoot,
+        timeout: CHILD_PROCESS_TIMEOUT_MS
+      })
+
+      expect(proc.stdout.toString()).toBe(
+        'dropped:1:queue-full\ndropped:1:queue-full\ndropped:2:send-failed\nsent:3\n'
+      )
+      expect(proc.exitCode).toBe(0)
+    },
+    CHILD_PROCESS_TIMEOUT_MS
+  )
+
+  test(
+    'a line an onDropped logs while the exit report runs is reported too',
+    () => {
+      const script = exitScript({
+        end: 'process.exit(0)',
+        options: `onDropped: dropped => {
+          console.log('dropped:' + dropped.count + ':' + dropped.reason)
+          transport.log('WARNING', 'lost', {})
+        },
+        onError: error => console.log('error:' + error.message)`
+      })
+      const proc = spawnSync(['bun', '-e', script], {
+        cwd: packageRoot,
+        timeout: CHILD_PROCESS_TIMEOUT_MS
+      })
+
+      expect(proc.stdout.toString()).toBe(
+        'dropped:1:send-failed\ndropped:1:send-failed\nerror:[logixlysia] test transport: 2 entries were not sent before the process exited\n'
+      )
+      expect(proc.exitCode).toBe(0)
+    },
+    CHILD_PROCESS_TIMEOUT_MS
+  )
+
   test('a batch waiting to retry when the script ends is still sent', () => {
     const script = exitScript({
       end: `await new Promise(resolve => setTimeout(resolve, 200))

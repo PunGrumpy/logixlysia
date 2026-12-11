@@ -830,10 +830,12 @@ const sendHeldEntries = async (): Promise<void> => {
   }
 }
 
+/** Set at `exit`, before any loss is reported: a queue takes no more entries. */
+let processExited = false
+
 const reportHeldAtExit = (): void => {
-  // A copy, because an `onDropped` that logs registers its queue again.
-  const queues = [...heldQueues]
-  for (const queue of queues) {
+  processExited = true
+  for (const queue of heldQueues) {
     queue.giveUp()
   }
 }
@@ -878,6 +880,8 @@ export const createBatchQueue = (input: {
   let taken = 0
   let callers = 0
   let closed = false
+  /** Entries logged after the process exited, by a hook the exit report ran. */
+  let loggedAfterExit = 0
   /** Until then the queue starts no send on its own, as a `Retry-After` asked. */
   let heldUntil = 0
   const onHold = (): boolean => Date.now() < heldUntil
@@ -1302,7 +1306,14 @@ export const createBatchQueue = (input: {
 
   const held: HeldQueue = {
     giveUp: () => {
-      const lost = abandon('send-failed')
+      let lost = abandon('send-failed')
+      // Reported once more, so a hook that logs again is not run forever.
+      const late = loggedAfterExit
+      loggedAfterExit = 0
+      if (late > 0) {
+        notifyDropped(input.onDropped, late, 'send-failed')
+        lost += late
+      }
       if (lost > 0) {
         report(
           transportError(
@@ -1338,7 +1349,11 @@ export const createBatchQueue = (input: {
       notifyDropped(input.onDropped, 1, 'closed')
       return
     }
-    if ((inFlight.size > 0 || onHold()) && buffer.length >= maxWaiting) {
+    if (processExited) {
+      loggedAfterExit += 1
+      return
+    }
+    if ((inFlight.size > 0 || holdsOwnSends()) && buffer.length >= maxWaiting) {
       dropped += 1
       notifyDropped(input.onDropped, 1, 'queue-full')
       if (!evictQuieter(entry.level)) {
