@@ -10,6 +10,12 @@ const NOW = new Date('2026-01-02T03:04:05.678Z')
 const ISO_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u
 const DURATION = /\d+(?:\.\d+)?m?s/u
 
+const unserializable = {
+  toJSON: () => {
+    throw new Error('nope')
+  }
+}
+
 const buildApp = (options: Options) =>
   new Elysia()
     .use(logixlysia(options))
@@ -34,6 +40,14 @@ const buildApp = (options: Options) =>
     .get('/users/:email', () => 'ok')
     .get('/multiline', ({ log }) => {
       log.info('line one\nline two', { note: 'first\nsecond' })
+      return 'ok'
+    })
+    .get('/unserializable', ({ log }) => {
+      log.info('order placed', { orderId: 'o-1', upstream: unserializable })
+      return 'ok'
+    })
+    .get('/merged-unserializable', ({ log }) => {
+      log.mergeContext({ upstream: unserializable })
       return 'ok'
     })
 
@@ -248,6 +262,29 @@ describe('consoleFormat', () => {
 
     expect(record.level).toBe('INFO')
     expect(record.status).toBe(200)
+  })
+
+  test('a value that cannot be serialized is replaced in its place and the line is kept', async () => {
+    const { custom } = await customAndAccess(
+      { config: { consoleFormat: 'json' } },
+      get('/unserializable')
+    )
+
+    expect(custom.message).toBe('order placed')
+    expect(custom.context).toEqual({
+      orderId: 'o-1',
+      upstream: '[Unserializable]'
+    })
+  })
+
+  test('a merged value that cannot be serialized keeps the access line', async () => {
+    const record = await jsonRecord(
+      { config: { consoleFormat: 'json' } },
+      get('/merged-unserializable')
+    )
+
+    expect(record.status).toBe(200)
+    expect(record.context).toEqual({ upstream: '[Unserializable]' })
   })
 })
 

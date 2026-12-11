@@ -82,13 +82,89 @@ describe('stringifyForLog', () => {
     expect(stringifyForLog(nested)).toBe(JSON.stringify(nested))
   })
 
-  test('replaces a value whose getter throws with "[Unserializable]"', () => {
+  test('replaces only the value whose getter throws', () => {
     const value = {
       get broken(): never {
         throw new Error('nope')
       }
     }
-    expect(stringifyForLog({ value })).toBe('"[Unserializable]"')
+    expect(stringifyForLog({ value })).toBe(
+      '{"value":{"broken":"[Unserializable]"}}'
+    )
+  })
+
+  const bad = {
+    toJSON: () => {
+      throw new Error('nope')
+    }
+  }
+
+  test('replaces only the child whose toJSON throws', () => {
+    expect(stringifyForLog({ bad, ok: 1 })).toBe(
+      '{"bad":"[Unserializable]","ok":1}'
+    )
+  })
+
+  test('replaces a failing value at any depth and in arrays', () => {
+    expect(stringifyForLog({ a: { b: [1, bad, 3] }, c: 'x' })).toBe(
+      '{"a":{"b":[1,"[Unserializable]",3]},"c":"x"}'
+    )
+  })
+
+  test('keeps the siblings of a value that fails inside an Error, Map and Set', () => {
+    const error = Object.assign(new Error('e'), { detail: bad })
+    expect(
+      stringifyForLog({
+        e: error,
+        m: new Map([['k', bad]]),
+        n: 1n,
+        s: new Set([bad])
+      })
+    ).toBe(
+      '{"e":{"detail":"[Unserializable]","message":"e","name":"Error"},"m":{"k":"[Unserializable]"},"n":"1","s":["[Unserializable]"]}'
+    )
+  })
+
+  test('writes a boxed primitive as its value next to an Error or a failing value', () => {
+    const boxes = {
+      b: new Object(false),
+      n: new Object(1),
+      s: new Object('s'),
+      x: new Object(1n)
+    }
+    expect(stringifyForLog({ ...boxes, e: new Error('e') })).toBe(
+      '{"b":false,"n":1,"s":"s","x":"1","e":{"message":"e","name":"Error"}}'
+    )
+    expect(stringifyForLog({ ...boxes, bad })).toBe(
+      '{"b":false,"n":1,"s":"s","x":"1","bad":"[Unserializable]"}'
+    )
+  })
+
+  test('writes an object whose tag cannot be read next to an Error', () => {
+    const tagThrows = {
+      get [Symbol.toStringTag](): string {
+        throw new Error('no tag')
+      },
+      v: 1
+    }
+    expect(stringifyForLog({ e: new Error('e'), t: tagThrows })).toBe(
+      '{"e":{"message":"e","name":"Error"},"t":{"v":1}}'
+    )
+  })
+
+  test('calls toJSON as JSON does', () => {
+    const value = {
+      at: {
+        toJSON: (key: string) => ({ key, toJSON: () => 'never' })
+      }
+    }
+    expect(stringifyForLog(value)).toBe(JSON.stringify(value))
+    expect(stringifyForLog(value)).toBe('{"at":{"key":"at"}}')
+
+    const dates = { list: [new Date(0)], when: new Date(0) }
+    expect(stringifyForLog({ ...dates, n: 1n })).toBe(
+      JSON.stringify({ ...dates, n: '1' })
+    )
   })
 
   test('returns an empty string when there is nothing to write', () => {

@@ -95,6 +95,37 @@ describe('createMemoryTransport', () => {
     expect(memory.last()).toMatchObject({ path: '/missing', route: undefined })
   })
 
+  test('keeps the other context fields when one value cannot be serialized', async () => {
+    const memory = createMemoryTransport()
+    const upstream = {
+      toJSON: () => {
+        throw new Error('nope')
+      }
+    }
+    const app = new Elysia()
+      .use(
+        logixlysia({
+          config: {
+            disableFileLogging: true,
+            disableInternalLogger: true,
+            transports: [memory]
+          }
+        })
+      )
+      .get('/order', ({ log }) => {
+        log.info('order placed', { orderId: 'o-1', upstream })
+        return 'ok'
+      })
+
+    await get(app, '/order')
+
+    const line = memory.find(record => record.message === 'order placed')
+    expect(line?.context).toEqual({
+      orderId: 'o-1',
+      upstream: '[Unserializable]'
+    })
+  })
+
   test('exposes the request id from the context', async () => {
     const memory = createMemoryTransport()
     const app = buildApp(memory, { requestId: true })

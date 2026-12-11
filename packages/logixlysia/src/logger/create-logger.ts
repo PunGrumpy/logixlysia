@@ -469,6 +469,7 @@ const shortenForTty = (value: unknown, text: string): string =>
     : text
 
 const CIRCULAR_REF = '[Circular]'
+const UNSERIALIZABLE_TEXT = '[Unserializable]'
 
 /** `ancestors` holds only the objects on the current path, so a shared sibling still expands. */
 const collectContextEntries = (
@@ -480,30 +481,53 @@ const collectContextEntries = (
 ): [string, string][] => {
   const out: [string, string][] = []
   ancestors.add(obj)
-  for (const [k, v] of Object.entries(obj)) {
-    const safeKey = sanitizeLogText(k, MAX_KEY_LENGTH)
-    const key = prefix ? `${prefix}.${safeKey}` : safeKey
-    const expandable = isExpandableObject(v) && depthRemaining > 1
-
-    if (expandable && ancestors.has(v)) {
-      out.push([key, CIRCULAR_REF])
-    } else if (expandable) {
-      out.push(
-        ...collectContextEntries(
-          v,
-          key,
-          depthRemaining - 1,
-          shortenStrings,
-          ancestors
+  try {
+    for (const k of Object.keys(obj)) {
+      const safeKey = sanitizeLogText(k, MAX_KEY_LENGTH)
+      const key = prefix ? `${prefix}.${safeKey}` : safeKey
+      try {
+        out.push(
+          ...collectFieldEntries(
+            key,
+            obj[k],
+            depthRemaining,
+            shortenStrings,
+            ancestors
+          )
         )
-      )
-    } else {
-      const text = stringifyTreeValue(v)
-      out.push([key, shortenStrings ? shortenForTty(v, text) : text])
+      } catch {
+        // A getter, or a Proxy trap while the value is inspected, threw.
+        out.push([key, UNSERIALIZABLE_TEXT])
+      }
     }
+  } finally {
+    ancestors.delete(obj)
   }
-  ancestors.delete(obj)
   return out
+}
+
+const collectFieldEntries = (
+  key: string,
+  value: unknown,
+  depthRemaining: number,
+  shortenStrings: boolean,
+  ancestors: WeakSet<object>
+): [string, string][] => {
+  const expandable = isExpandableObject(value) && depthRemaining > 1
+  if (expandable && ancestors.has(value)) {
+    return [[key, CIRCULAR_REF]]
+  }
+  if (expandable) {
+    return collectContextEntries(
+      value,
+      key,
+      depthRemaining - 1,
+      shortenStrings,
+      ancestors
+    )
+  }
+  const text = stringifyTreeValue(value)
+  return [[key, shortenStrings ? shortenForTty(value, text) : text]]
 }
 
 type TreeEntry = [key: string, value: string, separator?: string]

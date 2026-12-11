@@ -1,7 +1,8 @@
 const CIRCULAR_REF = '[Circular]'
 const DEPTH_TEXT = '[Depth]'
 const MAX_DEPTH = 64
-const UNSERIALIZABLE = '"[Unserializable]"'
+const UNSERIALIZABLE_TEXT = '[Unserializable]'
+const UNSERIALIZABLE = `"${UNSERIALIZABLE_TEXT}"`
 
 /**
  * What JSON would lose entirely: an Error's own fields are not enumerable,
@@ -28,6 +29,43 @@ const toJsonShape = (value: object): object => {
     return [...value]
   }
   return value
+}
+
+/**
+ * Reads a child as `JSON.stringify` would, `toJSON` included, so a getter
+ * or `toJSON` that throws replaces that child alone.
+ */
+const readChild = (holder: object, key: string): unknown => {
+  try {
+    const child: unknown = Reflect.get(holder, key)
+    if (
+      typeof child === 'object' &&
+      child !== null &&
+      typeof (child as { toJSON?: unknown }).toJSON === 'function'
+    ) {
+      const result: unknown = (
+        child as { toJSON: (key: string) => unknown }
+      ).toJSON(key)
+      // JSON.stringify calls `toJSON` once per value; wrapped, the result's
+      // own `toJSON` is not called again.
+      return { toJSON: () => result }
+    }
+    return child
+  } catch {
+    return UNSERIALIZABLE_TEXT
+  }
+}
+
+const readChildren = (shape: object): object => {
+  if (Array.isArray(shape)) {
+    return Array.from({ length: shape.length }, (_, index) =>
+      readChild(shape, String(index))
+    )
+  }
+  // fromEntries defines own properties, so an own `__proto__` key stays a key.
+  return Object.fromEntries(
+    Object.keys(shape).map(key => [key, readChild(shape, key)])
+  )
 }
 
 interface OpenLevel {
@@ -69,44 +107,85 @@ const isPlainJson = (value: unknown, ancestors: object[]): boolean => {
   return true
 }
 
-const stringifyWithReplacer = (value: unknown): string => {
+const BOX_VALUE_OF: Record<string, (this: unknown) => unknown> = {
+  '[object BigInt]': BigInt.prototype.valueOf,
+  '[object Boolean]': Boolean.prototype.valueOf,
+  '[object Number]': Number.prototype.valueOf,
+  '[object String]': String.prototype.valueOf
+}
+
+/**
+ * The primitive inside a String, Number, Boolean or BigInt box, or
+ * `undefined` for any other object. JSON unwraps the first three only when
+ * the replacer returns the box itself, so the copy would write them as `{}`,
+ * and it throws on a BigInt box.
+ */
+const unboxPrimitive = (value: object): unknown => {
+  try {
+    // Reading the tag runs a Symbol.toStringTag getter or a Proxy trap, and
+    // valueOf throws for an object that only claims the tag: neither is a box.
+    const valueOf = BOX_VALUE_OF[Object.prototype.toString.call(value)]
+    if (valueOf === undefined) {
+      return undefined
+    }
+    const primitive = valueOf.call(value)
+    return typeof primitive === 'bigint' ? primitive.toString() : primitive
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Throws when a getter or `toJSON` throws, unless `isolate` is set: then each
+ * child is read into a copy on its own and only the one that failed is
+ * replaced. The copy doubles the cost, so it runs only after a pass without
+ * it threw.
+ */
+const stringifyWithReplacer = (value: unknown, isolate: boolean): string => {
   const levels: OpenLevel[] = []
   const seen = new Set<unknown>()
-  try {
-    return (
-      JSON.stringify(
-        value,
-        // A `function`, not an arrow, so `this` is the object holding `current`.
-        function replacer(
-          this: unknown,
-          _key: string,
-          current: unknown
-        ): unknown {
-          if (typeof current === 'bigint') {
-            return current.toString()
-          }
-          if (typeof current !== 'object' || current === null) {
-            return current
-          }
-          while (levels.length > 0 && levels.at(-1)?.plain !== this) {
-            seen.delete(levels.pop()?.origin)
-          }
-          if (seen.has(current)) {
-            return CIRCULAR_REF
-          }
-          if (levels.length >= MAX_DEPTH) {
-            return DEPTH_TEXT
-          }
-          const plain = toJsonShape(current)
-          levels.push({ origin: current, plain })
-          seen.add(current)
-          return plain
+  return (
+    JSON.stringify(
+      value,
+      // A `function`, not an arrow, so `this` is the object holding `current`.
+      function replacer(
+        this: unknown,
+        _key: string,
+        current: unknown
+      ): unknown {
+        if (typeof current === 'bigint') {
+          return current.toString()
         }
-      ) ?? ''
-    )
-  } catch {
-    return UNSERIALIZABLE
-  }
+        if (typeof current !== 'object' || current === null) {
+          return current
+        }
+        while (levels.length > 0 && levels.at(-1)?.plain !== this) {
+          seen.delete(levels.pop()?.origin)
+        }
+        if (seen.has(current)) {
+          return CIRCULAR_REF
+        }
+        if (levels.length >= MAX_DEPTH) {
+          return DEPTH_TEXT
+        }
+        let plain: object
+        try {
+          const primitive = unboxPrimitive(current)
+          if (primitive !== undefined) {
+            return primitive
+          }
+          plain = isolate
+            ? readChildren(toJsonShape(current))
+            : toJsonShape(current)
+        } catch {
+          return UNSERIALIZABLE_TEXT
+        }
+        levels.push({ origin: current, plain })
+        seen.add(current)
+        return plain
+      }
+    ) ?? ''
+  )
 }
 
 /**
@@ -116,8 +195,9 @@ const stringifyWithReplacer = (value: unknown): string => {
  * JSON would. A value nested deeper than 64 levels becomes "[Depth]".
  * An `Error` is written as its `name`, `message`, `cause` and own fields (no
  * stack), a `Map` as an object keyed by `String(key)`, and a `Set` as an
- * array. Anything else that fails, such as a throwing `toJSON`, becomes
- * "[Unserializable]". Returns '' when there is nothing to write
+ * array. Anything else that fails, such as a throwing `toJSON` or getter,
+ * becomes "[Unserializable]" in its own place; the rest of the value is
+ * written. Returns '' when there is nothing to write
  * (`undefined`, a function, a symbol).
  */
 export const stringifyForLog = (value: unknown): string => {
@@ -128,7 +208,16 @@ export const stringifyForLog = (value: unknown): string => {
       return JSON.stringify(value) ?? ''
     }
   } catch {
-    // A getter or `toJSON` threw. The replacer path gives the same result.
+    // A getter or `toJSON` threw. The passes below replace only that value.
   }
-  return stringifyWithReplacer(value)
+  try {
+    return stringifyWithReplacer(value, false)
+  } catch {
+    // Something inside threw; find it and replace only that.
+  }
+  try {
+    return stringifyWithReplacer(value, true)
+  } catch {
+    return UNSERIALIZABLE
+  }
 }
