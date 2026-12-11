@@ -95,8 +95,7 @@ describe('option types checked when the plugin is created', () => {
 
   test.each([
     ['yes', 'string'],
-    [5, 'number'],
-    [null, 'null']
+    [5, 'number']
   ])('rejects timestamp %p', (value, type) => {
     expect(() => logixlysia({ config: { timestamp: value as never } })).toThrow(
       `logixlysia: invalid formatting config — timestamp must be an object, got ${type}`

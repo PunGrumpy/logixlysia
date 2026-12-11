@@ -115,6 +115,51 @@ describe('resolveOptions', () => {
     expect(resolved.config?.requestId).toBe(true)
   })
 
+  test('null config keys keep the preset value', () => {
+    const resolved = resolveOptions({
+      config: {
+        autoRedact: null as never,
+        consoleFormat: null as never,
+        useColors: null as never
+      },
+      preset: 'prod'
+    })
+
+    expect(resolved.config?.autoRedact).toBe(true)
+    expect(resolved.config?.consoleFormat).toBe('json')
+    expect(resolved.config?.useColors).toBe(false)
+  })
+
+  test.each([
+    'consoleFormat',
+    'customLogFormat',
+    'enrichers',
+    'fileFormat',
+    'flushTimeoutMs',
+    'redactKeys',
+    'redactPatterns',
+    'slowThreshold',
+    'timestamp',
+    'transports',
+    'verySlowThreshold',
+    'waitUntil'
+  ] as const)('%s: null counts as unset', option => {
+    const resolved = resolveOptions({ config: { [option]: null as never } })
+
+    expect(Object.keys(resolved.config ?? {})).not.toContain(option)
+  })
+
+  test.each([undefined, 'prod'] as const)(
+    'requestId: null still throws with preset %p',
+    preset => {
+      expect(() =>
+        resolveOptions({ config: { requestId: null as never }, preset })
+      ).toThrow(
+        'logixlysia: invalid requestId config — must be a boolean or an object, got null'
+      )
+    }
+  )
+
   test('undefined config keys no preset defines stay absent', () => {
     const resolved = resolveOptions({
       config: { logFilePath: undefined },
