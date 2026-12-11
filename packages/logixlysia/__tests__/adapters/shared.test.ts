@@ -2220,6 +2220,37 @@ describe('a Retry-After answer', () => {
       stub.restore()
     }
   })
+
+  test('a timer flush waiting on a send starts no send once that send sets a hold', async () => {
+    const first: PromiseWithResolvers<void> = Promise.withResolvers()
+    const sends: number[] = []
+    const queue = createBatchQueue({
+      flushIntervalMs: 10,
+      maxBatchSize: 2,
+      name: 'Test',
+      onError: quiet,
+      send: entries => {
+        sends.push(entries.length)
+        return sends.length === 1 ? first.promise : Promise.resolve()
+      }
+    })
+    queue.push(entry({ message: 'a' }))?.catch(quiet)
+    queue.push(entry({ message: 'b' }))?.catch(quiet)
+    // Waits in the buffer; the timer fires while the first batch is on the wire.
+    queue.push(entry({ message: 'c' }))
+    await sleep(50)
+
+    first.reject(
+      Object.defineProperty(new Error('HTTP 429'), 'retryAfterMs', {
+        value: 3_600_000
+      })
+    )
+    await sleep(50)
+
+    expect(sends).toEqual([2])
+    await queue.close().catch(quiet)
+    expect(sends).toEqual([2, 1])
+  })
 })
 
 describe('onDropped', () => {

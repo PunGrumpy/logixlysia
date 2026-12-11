@@ -864,10 +864,14 @@ export const createBatchQueue = (input: {
     return send
   }
 
-  /** Sends until `target` entries have ended, or until `signal` aborts. */
+  /**
+   * Sends until `target` entries have ended, or until `signal` aborts. A drain
+   * the timer started stops at a hold and leaves the rest to the timer.
+   */
   const drainUntil = async (
     target: number,
     signal: AbortSignal | undefined,
+    fromTimer: boolean,
     failure?: unknown
   ): Promise<void> => {
     if (settled >= target) {
@@ -880,6 +884,11 @@ export const createBatchQueue = (input: {
     let finished: boolean
     if (inFlight) {
       finished = await settlesBefore(inFlight, signal)
+    } else if (fromTimer && onHold()) {
+      // A push during the wait may have armed the interval timer.
+      clearTimeout(timer)
+      armTimer(Math.min(heldUntil - Date.now(), MAX_TIMER_DELAY_MS))
+      finished = false
     } else {
       const send = startSend()
       try {
@@ -895,28 +904,24 @@ export const createBatchQueue = (input: {
       }
     }
     if (finished && !signal?.aborted) {
-      return drainUntil(target, signal, error)
+      return drainUntil(target, signal, fromTimer, error)
     }
     if (error !== undefined) {
       throw error
     }
   }
 
-  const drain = (signal?: AbortSignal): Promise<void> => {
+  const drain = (signal?: AbortSignal, fromTimer = false): Promise<void> => {
     if (timer) {
       clearTimeout(timer)
       timer = undefined
     }
-    return drainUntil(accepted, signal)
+    return drainUntil(accepted, signal, fromTimer)
   }
 
   const flushFromTimer = async (): Promise<void> => {
-    if (onHold()) {
-      armTimer(Math.min(heldUntil - Date.now(), MAX_TIMER_DELAY_MS))
-      return
-    }
     try {
-      await drain()
+      await drain(undefined, true)
     } catch (error) {
       report(error)
     }
