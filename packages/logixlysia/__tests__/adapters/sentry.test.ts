@@ -1,6 +1,11 @@
 import { describe, expect, test } from 'bun:test'
+import { Elysia } from 'elysia'
+import { logixlysia } from '../../src'
 import { DEFAULT_MAX_BATCH_SIZE } from '../../src/adapters/shared'
+import type { LogLevel } from '../../src/interfaces'
 import { createSentryTransport } from '../../src/sentry'
+import type { SentryTransportOptions } from '../../src/sentry'
+import type { FetchCall } from './helpers'
 import { stubEnv, stubFetch } from './helpers'
 
 const CLEAR_ENV = {
@@ -406,4 +411,257 @@ describe('logixlysia/sentry', () => {
       }
     }
   )
+})
+
+interface SentryEvent {
+  contexts?: { trace?: { span_id: string; trace_id: string } }
+  environment?: string
+  event_id: string
+  exception: {
+    values: {
+      stacktrace?: { frames: Record<string, unknown>[] }
+      type: string
+      value: string
+    }[]
+  }
+  extra: Record<string, unknown>
+  level: string
+  logger: string
+  message: { formatted: string }
+  platform: string
+  release?: string
+  request?: { method?: string; url?: string }
+  tags?: Record<string, string>
+  timestamp: number
+  user?: { id: string }
+}
+
+const itemType = (call: FetchCall): unknown =>
+  (JSON.parse(call.body.split('\n')[1] ?? '{}') as { type?: unknown }).type
+
+const eventEnvelopes = (calls: FetchCall[]) =>
+  calls
+    .filter(call => itemType(call) === 'event')
+    .map(call => {
+      const lines = call.body.split('\n')
+      return {
+        header: JSON.parse(lines[0] ?? '{}') as Record<string, unknown>,
+        itemHeader: JSON.parse(lines[1] ?? '{}') as Record<string, unknown>,
+        lineCount: lines.length,
+        payload: JSON.parse(lines[2] ?? '{}') as SentryEvent
+      }
+    })
+
+const SERVER_ERROR = {
+  error: {
+    message: 'boom',
+    name: 'TypeError',
+    stack: [
+      'TypeError: boom',
+      '    at handler (/app/src/routes.ts:10:5)',
+      '    at map (native:1:11)',
+      '    at async run (/app/node_modules/elysia/dist/index.mjs:3:7)',
+      '    at /app/src/index.ts:2:1'
+    ].join('\n')
+  },
+  status: 500
+}
+
+const sentWithIssues = async (
+  records: [LogLevel, string, Record<string, unknown>][],
+  options: SentryTransportOptions
+): Promise<FetchCall[]> => {
+  const restoreEnv = stubEnv(CLEAR_ENV)
+  const stub = stubFetch()
+  try {
+    const transport = createSentryTransport({ dsn: DSN, ...options })
+    for (const [level, message, meta] of records) {
+      transport.log(level, message, meta)
+    }
+    await transport.flush()
+    return stub.calls
+  } finally {
+    stub.restore()
+    restoreEnv()
+  }
+}
+
+describe('logixlysia/sentry issues', () => {
+  test('sends a server error as an event envelope beside its log', async () => {
+    const traceId = 'ab'.repeat(16)
+    const spanId = 'cd'.repeat(8)
+    const calls = await sentWithIssues(
+      [
+        [
+          'ERROR',
+          'boom',
+          {
+            ...SERVER_ERROR,
+            context: { span_id: spanId, trace_id: traceId, userId: 42 },
+            request: { method: 'GET', url: 'http://localhost/users/1' }
+          }
+        ]
+      ],
+      {
+        environment: 'production',
+        issues: true,
+        release: '1.2.3',
+        tags: { team: 'backend' }
+      }
+    )
+
+    expect(calls).toHaveLength(2)
+    expect(
+      calls.every(
+        call => call.url === 'https://o123.ingest.sentry.io/api/456/envelope/'
+      )
+    ).toBe(true)
+    const logCall = calls.find(call => itemType(call) === 'log')
+    expect(parseEnvelope(logCall?.body ?? '').items).toHaveLength(1)
+
+    const [event] = eventEnvelopes(calls)
+    expect(event?.lineCount).toBe(3)
+    expect(event?.header.dsn).toBe(DSN)
+    expect(event?.header.event_id).toMatch(/^[0-9a-f]{32}$/u)
+    expect(event?.itemHeader).toEqual({
+      content_type: 'application/json',
+      type: 'event'
+    })
+    const payload = event?.payload
+    expect(payload?.event_id).toBe(event?.header.event_id as string)
+    expect(payload).toMatchObject({
+      contexts: { trace: { span_id: spanId, trace_id: traceId } },
+      environment: 'production',
+      level: 'error',
+      logger: 'logixlysia',
+      message: { formatted: 'boom' },
+      platform: 'node',
+      release: '1.2.3',
+      request: { method: 'GET', url: 'http://localhost/users/1' },
+      tags: { team: 'backend' },
+      user: { id: '42' }
+    })
+    expect(typeof payload?.timestamp).toBe('number')
+    expect(payload?.extra.status).toBe(500)
+    expect(payload?.exception.values).toEqual([
+      {
+        stacktrace: {
+          frames: [
+            {
+              colno: 1,
+              filename: '/app/src/index.ts',
+              in_app: true,
+              lineno: 2
+            },
+            {
+              colno: 7,
+              filename: '/app/node_modules/elysia/dist/index.mjs',
+              function: 'run',
+              in_app: false,
+              lineno: 3
+            },
+            {
+              colno: 11,
+              filename: 'native',
+              function: 'map',
+              in_app: false,
+              lineno: 1
+            },
+            {
+              colno: 5,
+              filename: '/app/src/routes.ts',
+              function: 'handler',
+              in_app: true,
+              lineno: 10
+            }
+          ]
+        },
+        type: 'TypeError',
+        value: 'boom'
+      }
+    ])
+  })
+
+  test('sends an error with no status, as log.error(error) logs it', async () => {
+    const calls = await sentWithIssues(
+      [['ERROR', 'kaput', { error: { message: 'kaput', name: 'Error' } }]],
+      { issues: true }
+    )
+    const [event] = eventEnvelopes(calls)
+    expect(event?.payload.exception.values).toEqual([
+      { type: 'Error', value: 'kaput' }
+    ])
+    expect(event?.payload).not.toHaveProperty('contexts')
+    expect(event?.payload).not.toHaveProperty('user')
+  })
+
+  test.each<[string, [LogLevel, string, Record<string, unknown>], boolean]>([
+    ['a 4xx error', ['ERROR', 'nope', { ...SERVER_ERROR, status: 404 }], true],
+    ['a warning', ['WARNING', 'slow', SERVER_ERROR], true],
+    ['an error record with no error', ['ERROR', 'down', { status: 500 }], true],
+    ['a server error with issues off', ['ERROR', 'boom', SERVER_ERROR], false]
+  ])('sends no event for %s', async (_name, record, issues) => {
+    const calls = await sentWithIssues([record], { issues })
+    expect(calls.map(itemType)).toEqual(['log'])
+  })
+
+  test('sends each event in its own envelope and the logs in one', async () => {
+    const calls = await sentWithIssues(
+      [
+        ['ERROR', 'one', SERVER_ERROR],
+        ['ERROR', 'two', SERVER_ERROR],
+        ['INFO', 'fine', {}],
+        ['ERROR', 'three', SERVER_ERROR]
+      ],
+      { issues: true }
+    )
+    const events = eventEnvelopes(calls)
+    expect(events.map(event => event.payload.message.formatted)).toEqual([
+      'one',
+      'two',
+      'three'
+    ])
+    expect(new Set(events.map(event => event.payload.event_id)).size).toBe(3)
+    const logCalls = calls.filter(call => itemType(call) === 'log')
+    expect(logCalls).toHaveLength(1)
+    expect(parseEnvelope(logCalls[0]?.body ?? '').items).toHaveLength(4)
+  })
+
+  test('a route that throws opens an issue; a 404 does not', async () => {
+    const restoreEnv = stubEnv(CLEAR_ENV)
+    const stub = stubFetch()
+    try {
+      const transport = createSentryTransport({ dsn: DSN, issues: true })
+      const app = new Elysia()
+        .use(
+          logixlysia({
+            config: { transports: [transport], useTransportsOnly: true }
+          })
+        )
+        .get('/broken', () => {
+          throw new RangeError('out of range')
+        })
+      await app.handle(new Request('http://localhost/broken'))
+      await app.handle(new Request('http://localhost/missing'))
+      await transport.flush()
+
+      const events = eventEnvelopes(stub.calls)
+      expect(events).toHaveLength(1)
+      const payload = events[0]?.payload
+      expect(payload?.request).toEqual({
+        method: 'GET',
+        url: 'http://localhost/broken'
+      })
+      const [exception] = payload?.exception.values ?? []
+      expect(exception?.type).toBe('RangeError')
+      expect(exception?.value).toBe('out of range')
+      expect(exception?.stacktrace?.frames.at(-1)).toMatchObject({
+        filename: expect.stringContaining('sentry.test.ts'),
+        in_app: true
+      })
+    } finally {
+      stub.restore()
+      restoreEnv()
+    }
+  })
 })
