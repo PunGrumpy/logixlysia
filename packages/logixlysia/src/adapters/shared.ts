@@ -811,7 +811,8 @@ const sendHeldEntries = async (): Promise<void> => {
   if (heldQueues.size === 0 || exitBudget.over) {
     return
   }
-  const now = Date.now()
+  // Monotonic, so a wall clock set back cannot stretch the bounds.
+  const now = performance.now()
   exitBudget.closesAt ||= now + EXIT_SEND_WINDOW_MS
   exitBudget.deadlineAt ||= now + EXIT_SEND_TIMEOUT_MS
   const left = Math.min(exitBudget.deadlineAt, exitBudget.closesAt) - now
