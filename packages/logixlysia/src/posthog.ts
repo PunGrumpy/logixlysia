@@ -62,7 +62,9 @@ export interface PostHogTransportOptions extends BatchTransportOptions {
   /**
    * Static `distinct_id` used when {@link distinctIdField} resolves to
    * nothing — e.g. a service name for a backend acting as one identity.
-   * @default 'logixlysia-server'
+   * Events sent under it are identified and build that person's profile.
+   * When unset, such events go out under `'logixlysia-server'` as anonymous
+   * events (`$process_person_profile: false`), which build no profile.
    */
   distinctId?: string
   /**
@@ -99,27 +101,31 @@ export const createPostHogTransport = (
 ): AdapterTransport => {
   const { apiKey, host } = resolveConnection(options, 'createPostHogTransport')
   const eventName = options.eventName ?? DEFAULT_EVENT_NAME
-  const distinctId = options.distinctId ?? DEFAULT_DISTINCT_ID
   const distinctIdField = options.distinctIdField ?? DEFAULT_DISTINCT_ID_FIELD
 
-  const distinctIdFor = (entry: LogEntry): string =>
-    idAt(entry, distinctIdField) ?? distinctId
+  const toEvent = (entry: LogEntry) => {
+    const userId = idAt(entry, distinctIdField)
+    return {
+      distinct_id: userId ?? options.distinctId ?? DEFAULT_DISTINCT_ID,
+      event: eventName,
+      properties: {
+        ...flattenMeta(entry.meta),
+        // PostHog bills identified events at up to 4x anonymous ones, and
+        // the default id is one meaningless person shared by every record.
+        ...(userId === undefined &&
+          options.distinctId === undefined && {
+            $process_person_profile: false
+          }),
+        level: entry.level,
+        message: defaultBody(entry)
+      },
+      timestamp: entry.timestamp.toISOString()
+    }
+  }
 
   return createHttpTransport({
     body: entries =>
-      JSON.stringify({
-        api_key: apiKey,
-        batch: entries.map(entry => ({
-          distinct_id: distinctIdFor(entry),
-          event: eventName,
-          properties: {
-            ...flattenMeta(entry.meta),
-            level: entry.level,
-            message: defaultBody(entry)
-          },
-          timestamp: entry.timestamp.toISOString()
-        }))
-      }),
+      JSON.stringify({ api_key: apiKey, batch: entries.map(toEvent) }),
     headers: { 'Content-Type': 'application/json' },
     name: 'PostHog',
     options,
