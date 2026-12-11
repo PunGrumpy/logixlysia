@@ -767,6 +767,54 @@ describe('postWithRetry', () => {
     }
   })
 
+  test('leaves the response body out of the error by default', async () => {
+    const echoed = 'scheme or token does not match: Bearer test-token-123'
+    const stub = stubFetch([{ body: echoed, status: 401 }])
+    try {
+      const rejection = await postWithRetry({
+        body: '{}',
+        headers: {},
+        name: 'Test',
+        retries: 0,
+        timeout: 1000,
+        url: 'https://example.com/ingest'
+      }).catch((error: Error) => error)
+      expect(rejection).toEqual(
+        new Error('[logixlysia] Test transport: HTTP 401')
+      )
+    } finally {
+      stub.restore()
+    }
+  })
+
+  test.each([
+    ['1', 'HTTP 401 — bad key'],
+    ['true', 'HTTP 401'],
+    ['', 'HTTP 401']
+  ])(
+    'with LOGIXLYSIA_DEBUG_TRANSPORT_ERRORS=%p the error ends in %p',
+    async (value, ending) => {
+      const stub = stubFetch([{ body: 'bad key', status: 401 }])
+      process.env.LOGIXLYSIA_DEBUG_TRANSPORT_ERRORS = value
+      try {
+        const rejection = await postWithRetry({
+          body: '{}',
+          headers: {},
+          name: 'Test',
+          retries: 0,
+          timeout: 1000,
+          url: 'https://example.com/ingest'
+        }).catch((error: Error) => error)
+        expect((rejection as Error).message).toBe(
+          `[logixlysia] Test transport: ${ending}`
+        )
+      } finally {
+        delete process.env.LOGIXLYSIA_DEBUG_TRANSPORT_ERRORS
+        stub.restore()
+      }
+    }
+  )
+
   test('honors Retry-After on 429', async () => {
     const stub = stubFetch([
       { headers: { 'retry-after': '1' }, status: 429 },
@@ -849,6 +897,7 @@ describe('postWithRetry', () => {
 
   test('sanitizes escape sequences out of the response body preview', async () => {
     const stub = stubFetch([{ body: 'x\u001B[31my', status: 500 }])
+    process.env.LOGIXLYSIA_DEBUG_TRANSPORT_ERRORS = '1'
     try {
       const rejection = await postWithRetry({
         body: '{}',
@@ -859,8 +908,10 @@ describe('postWithRetry', () => {
         url: 'https://example.com/ingest'
       }).catch((error: Error) => error)
       expect(rejection).toBeInstanceOf(Error)
+      expect((rejection as Error).message).toContain('HTTP 500 — x')
       expect((rejection as Error).message).not.toContain('\u001B')
     } finally {
+      delete process.env.LOGIXLYSIA_DEBUG_TRANSPORT_ERRORS
       stub.restore()
     }
   })
@@ -889,6 +940,7 @@ describe('postWithRetry', () => {
         )
       )
     ) as unknown as typeof fetch
+    process.env.LOGIXLYSIA_DEBUG_TRANSPORT_ERRORS = '1'
     try {
       const rejection = await postWithRetry({
         body: '{}',
@@ -903,6 +955,7 @@ describe('postWithRetry', () => {
         `HTTP 400 — ${body.slice(0, 200)}`
       )
     } finally {
+      delete process.env.LOGIXLYSIA_DEBUG_TRANSPORT_ERRORS
       globalThis.fetch = original
     }
   })
