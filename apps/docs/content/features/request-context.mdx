@@ -129,6 +129,36 @@ async function findUser(id: string) {
 }
 ```
 
+## Identifying the user
+
+Put the signed-in user's id on the request context as `userId`. The Sentry, Datadog and OTLP adapters also send it as their user attribute, and the PostHog adapters use it as the distinct id.
+
+With [Better Auth](https://www.better-auth.com/docs/integrations/elysia), read the session in the macro that guards your routes and merge the id there. `auth` is your `betterAuth({ ... })` instance:
+
+```ts
+import { Elysia } from 'elysia'
+import logixlysia from 'logixlysia'
+
+const app = new Elysia()
+  .use(logixlysia())
+  .mount(auth.handler)
+  .macro({
+    auth: {
+      async resolve({ log, request: { headers }, status }) {
+        const session = await auth.api.getSession({ headers })
+        if (!session) {
+          return status(401)
+        }
+        log.mergeContext({ userId: session.user.id })
+        return { session: session.session, user: session.user }
+      }
+    }
+  })
+  .get('/me', ({ user }) => user, { auth: true })
+```
+
+On a route with `auth: true`, the access line and every line logged after the macro runs carry `context.userId`. A request without a session gets its `401` line without one. Merge only the fields you want in your logs: the session also holds the user's email and name, and [`autoRedact`](/docs/configuration#autoredact) masks an email by its value but not a name.
+
 ## Typed Fields
 
 `userId` on one route and `user_id` on the next is the kind of drift that makes a dashboard query quietly incomplete. Pass a field type to the plugin and TypeScript catches it at compile time:
