@@ -68,11 +68,11 @@ const lineOwners = new WeakMap<object, symbol>()
 **Leaving the scope**, `src/index.ts:756-760`:
 
 ```ts
-  const exitRequestScope = (): void => {
-    if (useAsyncLocalStorage) {
-      loggerStorage.enterWith(noopRequestLogger)
-    }
+const exitRequestScope = (): void => {
+  if (useAsyncLocalStorage) {
+    loggerStorage.enterWith(noopRequestLogger)
   }
+}
 ```
 
 Two callers, both with `request` in hand: `finishUnwrapped` (`src/index.ts:916-926`, last line `exitRequestScope()`), and the `onError` branch for an error thrown after the line was written (`src/index.ts:1192-1196`).

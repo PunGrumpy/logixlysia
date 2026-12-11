@@ -276,23 +276,23 @@ In `src/output/file-sink.ts`:
 1. In `write`, replace
 
    ```ts
-       this.pendingBatch = batch
+   this.pendingBatch = batch
 
-       queueMicrotask(() => {
-         this.pendingBatch = null
-         this.flushChain = this.flushAfter(this.flushChain, batch)
-       })
+   queueMicrotask(() => {
+     this.pendingBatch = null
+     this.flushChain = this.flushAfter(this.flushChain, batch)
+   })
 
-       return promise
+   return promise
    ```
 
    with
 
    ```ts
-       this.pendingBatch = batch
-       this.flushChain = this.flushAfter(this.flushChain, batch)
+   this.pendingBatch = batch
+   this.flushChain = this.flushAfter(this.flushChain, batch)
 
-       return promise
+   return promise
    ```
 
 2. In `flushAfter`, close the batch after the previous one settles and before this one is written:

@@ -33,26 +33,26 @@ A prototype of Step 2 at `1f3f0d3`: the script above made 1 request (Bun, and No
 
 ```ts
 // src/adapters/shared.ts:870-889
-  const drain = (signal?: AbortSignal): Promise<void> => {
-    if (timer) {
-      clearTimeout(timer)
-      timer = undefined
-    }
-    return drainUntil(accepted, signal)
+const drain = (signal?: AbortSignal): Promise<void> => {
+  if (timer) {
+    clearTimeout(timer)
+    timer = undefined
   }
+  return drainUntil(accepted, signal)
+}
 
-  const flushFromTimer = async (): Promise<void> => {
-    try {
-      await drain()
-    } catch (error) {
-      report(error)
-    }
+const flushFromTimer = async (): Promise<void> => {
+  try {
+    await drain()
+  } catch (error) {
+    report(error)
   }
+}
 
-  const armTimer = (): void => {
-    timer = setTimeout(flushFromTimer, input.flushIntervalMs)
-    timer.unref?.()
-  }
+const armTimer = (): void => {
+  timer = setTimeout(flushFromTimer, input.flushIntervalMs)
+  timer.unref?.()
+}
 ```
 
 `armTimer` runs when an entry is pushed and no timer is set (`push`, `:990-994`), and again when a `flush` that stopped at its deadline left entries behind (`:891-902`). So "a timer is armed" means exactly "entries wait on the unref'd timer". `drain` clears the timer and sends everything accepted so far.
@@ -203,10 +203,17 @@ import http from 'node:http'
 const dist = process.argv[2]
 const { createBetterStackTransport } = await import(`${dist}/better-stack.js`)
 let hits = 0
-const server = http.createServer((req, res) => { hits++; req.resume(); req.on('end', () => res.end('ok')) })
+const server = http.createServer((req, res) => {
+  hits++
+  req.resume()
+  req.on('end', () => res.end('ok'))
+})
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
 server.unref()
-const transport = createBetterStackTransport({ sourceToken: 'x', endpoint: `http://127.0.0.1:${server.address().port}` })
+const transport = createBetterStackTransport({
+  sourceToken: 'x',
+  endpoint: `http://127.0.0.1:${server.address().port}`
+})
 transport.log('INFO', 'hello', {})
 process.on('exit', () => console.log(`node hits at exit: ${hits}`))
 ```

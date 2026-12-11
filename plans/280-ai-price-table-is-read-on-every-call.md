@@ -151,7 +151,9 @@ Append to the `describe('aiMiddleware price table checks', ...)` block in `__tes
 
    ```ts
    const table: Record<string, unknown> = { m: { input: 3, output: 15 } }
-   expect(() => aiMiddleware(mockLog(), { prices: table } as never)).not.toThrow()
+   expect(() =>
+     aiMiddleware(mockLog(), { prices: table } as never)
+   ).not.toThrow()
    table.m = { input: -5, output: 15 }
    expect(() => aiMiddleware(mockLog(), { prices: table } as never)).toThrow(
      "logixlysia: invalid aiMiddleware config — prices['m'].input must be a finite number at or above 0, got -5"

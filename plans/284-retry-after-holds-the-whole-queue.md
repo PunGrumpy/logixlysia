@@ -259,7 +259,9 @@ In `src/adapters/shared.ts`:
 
    ```ts
    /** The delay a `Retry-After` header asks for, uncapped; `undefined` without one. */
-   const retryAfterOf = (response: Response | undefined): number | undefined => {
+   const retryAfterOf = (
+     response: Response | undefined
+   ): number | undefined => {
      const header = response?.headers.get('retry-after')
      const ms = header ? parseRetryAfterMs(header) : undefined
      return ms === undefined ? undefined : Math.max(ms, 0)

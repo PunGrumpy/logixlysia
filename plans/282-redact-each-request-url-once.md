@@ -27,35 +27,35 @@ Paths that start with `src/` or `__tests__/` are relative to `packages/logixlysi
 
 ```ts
 // src/logger/emit.ts:168-196
-  const { config } = options
+const { config } = options
 
-  const dataWithContext = mergeLogDataContext(
-    data,
-    contextStore.peekContext(request)
-  )
-  const redactRules =
-    config?.autoRedact === true
-      ? { keys: config.redactKeys, patterns: config.redactPatterns }
-      : undefined
-  const logData = redactRules
-    ? redact(dataWithContext, redactRules)
-    : dataWithContext
-  const logRequest = redactRules ? redactRequest(request, redactRules) : request
+const dataWithContext = mergeLogDataContext(
+  data,
+  contextStore.peekContext(request)
+)
+const redactRules =
+  config?.autoRedact === true
+    ? { keys: config.redactKeys, patterns: config.redactPatterns }
+    : undefined
+const logData = redactRules
+  ? redact(dataWithContext, redactRules)
+  : dataWithContext
+const logRequest = redactRules ? redactRequest(request, redactRules) : request
 
-  const precomputed = computePrecomputedLogParts(
-    store,
-    logRequest,
-    sinks.needsUrlParts,
-    durationOverride,
-    loggedAt
-  )
-  // Read from `request`: the redacted copy is a different object.
-  const route = routeOf(request)
-  if (route !== undefined) {
-    precomputed.route = redactRules
-      ? redactString(route, redactRules.patterns)
-      : route
-  }
+const precomputed = computePrecomputedLogParts(
+  store,
+  logRequest,
+  sinks.needsUrlParts,
+  durationOverride,
+  loggedAt
+)
+// Read from `request`: the redacted copy is a different object.
+const route = routeOf(request)
+if (route !== undefined) {
+  precomputed.route = redactRules
+    ? redactString(route, redactRules.patterns)
+    : route
+}
 ```
 
 `logData` (the record's own data and context) does change from line to line and stays redacted per record. Only `logRequest` is cached by this plan.
@@ -175,16 +175,16 @@ In `src/logger/emit.ts`:
    ```
 
    and a `redaction?: Redaction` member to `Sinks` (keep members sorted).
+
 3. In `resolveSinks`, add to the returned object:
 
    ```ts
-   redaction:
-     config?.autoRedact === true
-       ? {
-           requests: new WeakMap(),
-           rules: { keys: config.redactKeys, patterns: config.redactPatterns }
-         }
-       : undefined
+   redaction: config?.autoRedact === true
+     ? {
+         requests: new WeakMap(),
+         rules: { keys: config.redactKeys, patterns: config.redactPatterns }
+       }
+     : undefined
    ```
 
 4. Above `writeRecord`, add:
@@ -220,12 +220,17 @@ const { logixlysia } = await import(`${src}/index.ts`)
 const sink = { log: () => {} }
 const make = (autoRedact: boolean) =>
   new Elysia()
-    .use(logixlysia({ config: { autoRedact, transports: [sink], useTransportsOnly: true } }))
+    .use(
+      logixlysia({
+        config: { autoRedact, transports: [sink], useTransportsOnly: true }
+      })
+    )
     .get('/v1/users/:id/orders', ({ log }) => {
       for (let i = 0; i < 5; i++) log.info('step', { i, region: 'eu-west-1' })
       return 'ok'
     })
-const url = 'https://api.example.com/v1/users/12345/orders?page=2&limit=50&sort=desc'
+const url =
+  'https://api.example.com/v1/users/12345/orders?page=2&limit=50&sort=desc'
 const apps = { off: make(false), on: make(true) }
 const best: Record<string, number> = {}
 for (let round = 0; round < 8; round++) {
@@ -237,7 +242,11 @@ for (let round = 0; round < 8; round++) {
     if (round > 0) best[name] = Math.min(best[name] ?? Infinity, us)
   }
 }
-console.log(Object.entries(best).map(([k, v]) => `${k}=${v.toFixed(1)}us`).join(' '))
+console.log(
+  Object.entries(best)
+    .map(([k, v]) => `${k}=${v.toFixed(1)}us`)
+    .join(' ')
+)
 ```
 
 Run it against the base and against your branch, from the repository root:

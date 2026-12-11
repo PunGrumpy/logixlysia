@@ -64,50 +64,50 @@ The label rules live in `.github/labeler.yml` (not a workflow; out of scope). `a
 **The recording publish job.** `.github/workflows/terminal-recording.yml:117-165`:
 
 ```yaml
-  publish:
-    name: 📦 Publish recording to pre-release
-    needs: record
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      # actions:read lets `gh run download` fetch this run's artifact without
-      # a third-party download action; contents:write manages the release.
-      actions: read
-      contents: write
-    env:
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      # No checkout in this job: point gh at the repo explicitly so it does
-      # not fall back to reading a git remote.
-      GH_REPO: ${{ github.repository }}
-      ARTIFACT_NAME: logixlysia-demo-${{ github.event.pull_request.number }}
-      PR_NUMBER: ${{ github.event.pull_request.number }}
-      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-    outputs:
-      gif-url: ${{ steps.release.outputs.gif-url }}
-      mp4-url: ${{ steps.release.outputs.mp4-url }}
-      png-url: ${{ steps.release.outputs.png-url }}
-    steps:
-      - name: ⬇️ Download recording artifact
-        run: gh run download "${GITHUB_RUN_ID}" --name "${ARTIFACT_NAME}" --dir dist
-      - name: 📦 Upload assets to recording pre-release
-        id: release
-        run: |
-          set -euo pipefail
-          tag="recording-pr-${PR_NUMBER}"
-          base_url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}"
-          if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" \
-              dist/logixlysia-demo.gif dist/logixlysia-demo.mp4 dist/logixlysia-demo.png --clobber
-          else
-            gh release create "$tag" \
-              ...
-          fi
-          {
-            echo "gif-url=${base_url}/logixlysia-demo.gif"
-            echo "mp4-url=${base_url}/logixlysia-demo.mp4"
-            echo "png-url=${base_url}/logixlysia-demo.png"
-          } >> "$GITHUB_OUTPUT"
+publish:
+  name: 📦 Publish recording to pre-release
+  needs: record
+  if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+  runs-on: ubuntu-latest
+  timeout-minutes: 5
+  permissions:
+    # actions:read lets `gh run download` fetch this run's artifact without
+    # a third-party download action; contents:write manages the release.
+    actions: read
+    contents: write
+  env:
+    GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    # No checkout in this job: point gh at the repo explicitly so it does
+    # not fall back to reading a git remote.
+    GH_REPO: ${{ github.repository }}
+    ARTIFACT_NAME: logixlysia-demo-${{ github.event.pull_request.number }}
+    PR_NUMBER: ${{ github.event.pull_request.number }}
+    HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+  outputs:
+    gif-url: ${{ steps.release.outputs.gif-url }}
+    mp4-url: ${{ steps.release.outputs.mp4-url }}
+    png-url: ${{ steps.release.outputs.png-url }}
+  steps:
+    - name: ⬇️ Download recording artifact
+      run: gh run download "${GITHUB_RUN_ID}" --name "${ARTIFACT_NAME}" --dir dist
+    - name: 📦 Upload assets to recording pre-release
+      id: release
+      run: |
+        set -euo pipefail
+        tag="recording-pr-${PR_NUMBER}"
+        base_url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}"
+        if gh release view "$tag" >/dev/null 2>&1; then
+          gh release upload "$tag" \
+            dist/logixlysia-demo.gif dist/logixlysia-demo.mp4 dist/logixlysia-demo.png --clobber
+        else
+          gh release create "$tag" \
+            ...
+        fi
+        {
+          echo "gif-url=${base_url}/logixlysia-demo.gif"
+          echo "mp4-url=${base_url}/logixlysia-demo.mp4"
+          echo "png-url=${base_url}/logixlysia-demo.png"
+        } >> "$GITHUB_OUTPUT"
 ```
 
 The `comment` job (`terminal-recording.yml:167-219`) has `needs: [record, publish]` and upserts a PR comment with the three URLs.
@@ -148,8 +148,7 @@ Run from the repository root.
 - Branch `improve/p19b-278-ci-labeler-and-recordings` from `origin/main` (`git switch -c improve/p19b-278-ci-labeler-and-recordings origin/main`). If your dispatcher already created it, stay on it.
 - Two commits, one per workflow, Conventional Commits, lower case after the colon, body in plain prose wrapped at 72 columns that says why:
   1. `ci: run the labeler on pull_request`
-  2. `ci: delete a recording pre-release whose pull request closed during upload`
-  Example subject from this repo: `ci: hash the Bun version into turbo tasks and give each job its own turbo cache`.
+  2. `ci: delete a recording pre-release whose pull request closed during upload` Example subject from this repo: `ci: hash the Bun version into turbo tasks and give each job its own turbo cache`.
 - NO attribution trailers of any kind (no `Co-Authored-By`, no `Signed-off-by`, no "Generated with" line), and no mention of AI, agents, assistants, plans or plan numbers in any commit or file.
 - Commit with `git -c commit.gpgsign=false commit ...`. Never edit git config.
 - No changeset: nothing under `packages/logixlysia/src/` changes, and `scripts/check-changeset.ts` only asks for one when it does.
@@ -191,7 +190,7 @@ In `.github/workflows/terminal-recording.yml`, `publish` job:
 1. Add one output under `outputs:`, after `png-url`:
 
    ```yaml
-      kept: ${{ steps.release.outputs.kept }}
+   kept: ${{ steps.release.outputs.kept }}
    ```
 
 2. At the end of the `📦 Upload assets to recording pre-release` step's `run:` script, after the `} >> "$GITHUB_OUTPUT"` block that writes the three URLs, append:
@@ -215,7 +214,7 @@ In `.github/workflows/terminal-recording.yml`, `publish` job:
 3. In the `comment` job, extend its `if:` so a deleted recording is not posted:
 
    ```yaml
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && needs.publish.outputs.kept == 'true'
+   if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && needs.publish.outputs.kept == 'true'
    ```
 
 Why after the upload and not before: a check before `gh release create` sees the PR still open in the #809 case (it merged one second after the release was created). A check after the release is published closes the window: if the PR closes after this check, the cleanup workflow starts after the close and finds a published release.
@@ -251,7 +250,7 @@ Why after the upload and not before: a check before `gh release create` sees the
   → these five lines, in this order (checked at planning time):
 
   ```text
-  OPEN -> kept=true | 
+  OPEN -> kept=true |
   PR #1 is MERGED; deleting recording-pr-1
   MERGED -> kept=false | gh release delete recording-pr-1 --yes --cleanup-tag
   PR #1 is CLOSED; deleting recording-pr-1

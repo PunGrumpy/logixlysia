@@ -38,11 +38,13 @@ Examples of bodies the parser must count:
 ```
 max entry size '262144' bytes exceeded for stream '{level="INFO", service_name="api"}' while adding an entry with length '300000' bytes
 ```
+
 → 1
 
 ```
 2 errors like: entry for stream '{level="INFO", service_name="api"}' has timestamp too old: 2020-01-01 00:00:00 +0000 UTC, oldest acceptable timestamp is: 2026-12-04 00:00:00 +0000 UTC; 1 errors like: entry for stream '{level="ERROR", service_name="api"}' has timestamp too new: 2027-01-01 00:00:00 +0000 UTC
 ```
+
 → 3
 
 Bodies that must keep today's behaviour (batch fails as `send-failed`): `error parsing labels '{level=}' with error: ...`; any body where one `"; "`-separated part is not one of the three per-entry messages; any status other than `400`.
@@ -59,16 +61,16 @@ Paths that start with `src/` or `__tests__/` are relative to `packages/logixlysi
 `src/loki.ts:163-172`:
 
 ```ts
-  return createAdapterTransport(
-    {
-      body,
-      headers,
-      name: 'Loki',
-      options,
-      url
-    },
-    HTTP_INGESTION_BLOCKED
-  )
+return createAdapterTransport(
+  {
+    body,
+    headers,
+    name: 'Loki',
+    options,
+    url
+  },
+  HTTP_INGESTION_BLOCKED
+)
 ```
 
 `src/adapters/shared.ts:1066-1078` (the signature, only caller is `loki.ts`; it is not exported from any public entry):
@@ -83,24 +85,24 @@ export const createAdapterTransport = (
 and its `send` (lines 1165-1183):
 
 ```ts
-    send: (entries, { signal, sleep }) =>
-      postSplittingOn413(
-        entries,
-        part =>
-          postWithRetry({
-            body: input.body(part),
-            failureStatus,
-            headers,
-            name: input.name,
-            rejected: input.rejected,
-            retries,
-            signal,
-            sleep,
-            timeout,
-            url
-          }),
-        false
-      )
+send: (entries, { signal, sleep }) =>
+  postSplittingOn413(
+    entries,
+    part =>
+      postWithRetry({
+        body: input.body(part),
+        failureStatus,
+        headers,
+        name: input.name,
+        rejected: input.rejected,
+        retries,
+        signal,
+        sleep,
+        timeout,
+        url
+      }),
+    false
+  )
 ```
 
 `readRejected`, `src/adapters/shared.ts:403-433`, after plan 255 (the last lines call `previewOf`):
@@ -296,7 +298,8 @@ In `src/loki.ts`:
    const HTTP_BAD_REQUEST = 400
    // One per dropped entry: Loki's line-too-long and timestamp-range messages.
    // Label errors name a whole stream, so a body with one cannot be counted.
-   const DROPPED_ENTRY = /^(?:(?<count>\d+) errors like: )?(?:max entry size '\d+' bytes exceeded for stream |entry for stream '.*' has timestamp too (?:old|new): )/isu
+   const DROPPED_ENTRY =
+     /^(?:(?<count>\d+) errors like: )?(?:max entry size '\d+' bytes exceeded for stream |entry for stream '.*' has timestamp too (?:old|new): )/isu
 
    /**
     * The entries Loki dropped from a push it stored the rest of: its
@@ -316,7 +319,8 @@ In `src/loki.ts`:
        if (!match) {
          return
        }
-       count += match.groups?.count === undefined ? 1 : Number(match.groups.count)
+       count +=
+         match.groups?.count === undefined ? 1 : Number(match.groups.count)
      }
      return { count, detail: body }
    }

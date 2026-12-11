@@ -25,13 +25,13 @@ After this plan, a `validate.yml` job sets up Node 22, builds the package, and r
 - `.github/workflows/release.yml:153-159` already pins `actions/setup-node` and says why `package-manager-cache` is off:
 
   ```yaml
-      - name: 🟢 Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: '24'
-          # setup-node v7 turns npm caching on (it finds npm in package.json's
-          # devEngines.packageManager) and then fails: there is no npm lockfile.
-          package-manager-cache: false
+  - name: 🟢 Setup Node
+    uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+    with:
+      node-version: '24'
+      # setup-node v7 turns npm caching on (it finds npm in package.json's
+      # devEngines.packageManager) and then fails: there is no npm lockfile.
+      package-manager-cache: false
   ```
 
 - The `demo-smoke` job (`validate.yml:152-209`) is the shape to copy: checkout with `persist-credentials: false`, `oven-sh/setup-bun` from `package.json`, the `🌵 Cache Bun` step, `bun install --frozen-lockfile`, `bun run build --filter logixlysia`. Every action is pinned by commit SHA with the version in a trailing comment.
@@ -89,8 +89,7 @@ Run from the repository root.
 - Branch `improve/p19b-289-node-smoke` from `origin/main` (`git switch -c improve/p19b-289-node-smoke origin/main`). If your dispatcher already created it, stay on it.
 - Two commits, Conventional Commits, lower case after the colon, body in plain prose wrapped at 72 columns that says why:
   1. `test: add a smoke script that serves requests on Node` (the script)
-  2. `ci: serve requests on Node 22 in validate` (the job)
-  Example subjects from this repo: `ci: hash the Bun version into turbo tasks and give each job its own turbo cache`, `test: turn coverage on from the test script so a subset run exits 0`.
+  2. `ci: serve requests on Node 22 in validate` (the job) Example subjects from this repo: `ci: hash the Bun version into turbo tasks and give each job its own turbo cache`, `test: turn coverage on from the test script so a subset run exits 0`.
 - NO attribution trailers of any kind (no `Co-Authored-By`, no "Generated with" line), and no mention of AI, agents, assistants, plans or plan numbers in any commit or file.
 - Commit with `git -c commit.gpgsign=false commit ...`. Never edit git config.
 - Do NOT push and do NOT open a pull request; your dispatcher does.
@@ -222,40 +221,40 @@ Commit 1.
 In `.github/workflows/validate.yml`, add this job after the `elysia-2` job and before `demo-smoke` (two-space indentation under `jobs:`, like its neighbours):
 
 ```yaml
-  node:
-    name: Serve requests on Node 22
-    runs-on: ubuntu-latest
-    steps:
-      - name: 🛫 Checkout Code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: 🍞 Setup Bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version-file: package.json
-      - name: 🟢 Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          # The oldest major that engines.node in packages/logixlysia allows.
-          node-version: '22'
-          # setup-node v7 turns npm caching on (it finds npm in package.json's
-          # devEngines.packageManager) and then fails: there is no npm lockfile.
-          package-manager-cache: false
-      - name: 🌵 Cache Bun
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.bun/install/cache
-          key: ${{ runner.os }}-bun-${{ hashFiles('**/bun.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-bun-
-      - name: 🔽 Install Dependencies
-        run: bun install --frozen-lockfile
-      - name: 🦊 Build Logixlysia
-        run: bun run build --filter logixlysia
-      - name: 🧪 Serve requests on Node
-        run: node packages/logixlysia/scripts/node-smoke.mjs
+node:
+  name: Serve requests on Node 22
+  runs-on: ubuntu-latest
+  steps:
+    - name: 🛫 Checkout Code
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - name: 🍞 Setup Bun
+      uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      with:
+        bun-version-file: package.json
+    - name: 🟢 Setup Node
+      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      with:
+        # The oldest major that engines.node in packages/logixlysia allows.
+        node-version: '22'
+        # setup-node v7 turns npm caching on (it finds npm in package.json's
+        # devEngines.packageManager) and then fails: there is no npm lockfile.
+        package-manager-cache: false
+    - name: 🌵 Cache Bun
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/.bun/install/cache
+        key: ${{ runner.os }}-bun-${{ hashFiles('**/bun.lock') }}
+        restore-keys: |
+          ${{ runner.os }}-bun-
+    - name: 🔽 Install Dependencies
+      run: bun install --frozen-lockfile
+    - name: 🦊 Build Logixlysia
+      run: bun run build --filter logixlysia
+    - name: 🧪 Serve requests on Node
+      run: node packages/logixlysia/scripts/node-smoke.mjs
 ```
 
 Copy the `uses:` lines for checkout, setup-bun and cache from the existing `demo-smoke` job of the file you have, not from this plan, in case a Dependabot bump changed a SHA since `1f3f0d3`; copy setup-node from `release.yml` the same way. The job has no Turbo cache step on purpose: it runs one build, and every Turbo cache key in this file is per job (`github.job`), so leaving it out shares nothing by accident.
