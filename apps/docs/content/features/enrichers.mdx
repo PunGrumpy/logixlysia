@@ -166,4 +166,4 @@ logixlysia({
 
 ## Enrichers and Sampling
 
-Enricher fields live in the request context, which is merged at emit time. A record rescued by [tail sampling](/docs/features/sampling) is replayed after the response phase has run, so replayed records carry the response-phase fields too.
+Enricher fields live in the request context. A record rescued by [tail sampling](/docs/features/sampling) keeps the context it was logged with, even though it is replayed after the response phase has run. A line logged inside the handler therefore carries the request-phase fields but not the response-phase fields, just as it would without sampling. The request's final access or error line still carries both.
