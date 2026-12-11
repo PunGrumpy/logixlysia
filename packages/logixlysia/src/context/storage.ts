@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { LogFields, RequestScopedLogger } from '../interfaces'
+import { createErrorReporter } from '../utils/report'
 
 export const loggerStorage: AsyncLocalStorage<RequestScopedLogger> =
   new AsyncLocalStorage<RequestScopedLogger>()
@@ -21,13 +22,24 @@ export const assertForkArguments = (label: unknown, fn: unknown): void => {
   }
 }
 
+const reportOutsideRequestFailure = createErrorReporter(
+  'format',
+  'log.fork() outside a request failed'
+)
+
 const runOutsideRequest = async (
+  label: string,
   fn: (log: RequestScopedLogger) => unknown
 ): Promise<void> => {
   try {
     await fn(noopRequestLogger)
   } catch (error) {
-    console.error('[logixlysia] log.fork() outside a request failed:', error)
+    // No plugin is in scope, so neither its onError nor its redaction can
+    // apply: name the kind of failure, never its message or stack.
+    const kind = error instanceof Error ? error.name : typeof error
+    reportOutsideRequestFailure(
+      `'${label}' threw ${kind}. Run it inside a request with useAsyncLocalStorage: true, or with plugin.runJob(), to log the error.`
+    )
   }
 }
 
@@ -37,7 +49,7 @@ export const noopRequestLogger: RequestScopedLogger = {
   error: writeNothing,
   fork: (label, fn) => {
     assertForkArguments(label, fn)
-    return runOutsideRequest(fn)
+    return runOutsideRequest(label, fn)
   },
   info: writeNothing,
   mergeContext: writeNothing,
