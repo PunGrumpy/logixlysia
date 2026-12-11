@@ -56,7 +56,7 @@ This will start the Blume app on [http://localhost:3000](http://localhost:3000).
 
 ## Verify your work
 
-Run `bun run check` from the repository root before you open a pull request. It runs the lint and format check, the changeset check, the typecheck, the build and the tests, and CI runs the same commands. `bun run format` fixes formatting. Tests live in `packages/logixlysia/__tests__/<area>/*.test.ts`.
+Run `bun run check` from the repository root before you open a pull request. It runs the lint and format check, the changeset check, the check that `bun.lock` lists the version each workspace `package.json` has, the typecheck, the build and the tests, and CI runs the same commands. `bun run format` fixes formatting. Tests live in `packages/logixlysia/__tests__/<area>/*.test.ts`.
 
 To run the package's tests on their own, build first, because the API tests read `dist/`: `cd packages/logixlysia && bun run build && bun test`.
 
@@ -99,7 +99,7 @@ From the root directory:
 - `bun run test` - Run all tests through Turborepo (builds first)
 - `bun run build` - Build all packages
 - `bun run check` - Run every check CI runs
-- `bun run lint` - Run the linter, the format check and the changeset check
+- `bun run lint` - Run the linter, the format check, the changeset check and the lockfile version check
 - `bun run format` - Auto-fix linting and formatting issues
 - `bun dev` - Start all development servers
 - `bun run typecheck` - Run TypeScript type checking

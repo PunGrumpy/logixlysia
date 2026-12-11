@@ -14,7 +14,7 @@ Send your logs to external observability platforms with built-in adapters. Each 
 | [Axiom](/docs/adapters/axiom) | `logixlysia/axiom` | Schema-free log analytics — every field is queryable |
 | [Better Stack](/docs/adapters/better-stack) | `logixlysia/better-stack` | Logs, uptime, and alerting in one place |
 | [Datadog](/docs/adapters/datadog) | `logixlysia/datadog` | Enterprise observability with facets and pipelines |
-| [Sentry](/docs/adapters/sentry) | `logixlysia/sentry` | Structured logs next to your errors and traces |
+| [Sentry](/docs/adapters/sentry) | `logixlysia/sentry` | Structured logs next to your errors and traces, and Issues for server errors |
 | [PostHog](/docs/adapters/posthog) | `logixlysia/posthog` | Product analytics — link logs to persons and funnels |
 
 ### Self-Hosted & Open Standards
@@ -93,7 +93,7 @@ By default, requests are sent one at a time, so entries arrive in the order they
 
 ### Counting lost entries
 
-`onDropped` receives `{ count, reason }` each time entries are lost. `reason` is `'queue-full'` when too many entries were already waiting (`count` is `1`, whichever entry was dropped), `'send-failed'` when a request failed after its retries (`count` is the size of that batch), `'rejected'` when the backend answered with success and reported that it did not store part of the batch (`count` is how many it rejected; the OTLP, HyperDX and Axiom adapters and the PostHog Logs transport read this) or answered `413` to a single record of a batch that was split (`count` is `1`), and `'closed'` for a `log()` after `close()` (`count` is `1`) and for the entries a close still held when its deadline passed (`count` is all of them, in one call). A rejected batch is not retried, and its explanation reaches the adapter's `onError`.
+`onDropped` receives `{ count, reason }` each time entries are lost. `reason` is `'queue-full'` when too many entries were already waiting (`count` is `1`, whichever entry was dropped), `'send-failed'` when a request failed after its retries (`count` is the size of that batch), `'rejected'` when the backend answered with success and reported that it did not store part of the batch (`count` is how many it rejected; the OTLP, HyperDX and Axiom adapters and the PostHog Logs transport read this; the Loki adapter counts the lines a `400` says Loki dropped from a push it otherwise stored, and quotes Loki's answer in `onError` only when `LOGIXLYSIA_DEBUG_TRANSPORT_ERRORS=1` is set) or answered `413` to a single record of a batch that was split (`count` is `1`), and `'closed'` for a `log()` after `close()` (`count` is `1`) and for the entries a close still held when its deadline passed (`count` is all of them, in one call). A rejected batch is not retried, and its explanation reaches the adapter's `onError`.
 
 ```ts
 let lost = 0

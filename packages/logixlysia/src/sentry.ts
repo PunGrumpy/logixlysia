@@ -5,6 +5,7 @@ import {
   flattenMeta,
   getPath,
   idValue,
+  isPlainObject,
   transportError,
   tryParseUrl,
   USER_ID_PATH
@@ -20,6 +21,11 @@ import type { LogLevel } from './interfaces'
 
 const MILLIS_PER_SECOND = 1000
 const TRACE_ID_BYTES = 16
+const SPAN_ID_BYTES = 8
+const SERVER_ERROR_MIN = 500
+// V8 and Bun print `at fn (file:line:col)`, or `at file:line:col` without a name.
+const STACK_FRAME =
+  /^\s*at (?:(?:async )?(?<name>.+?) \()?(?<file>.+?):(?<line>\d+):(?<column>\d+)\)?$/u
 
 export interface SentryTransportOptions extends BatchTransportOptions {
   /**
@@ -43,6 +49,14 @@ export interface SentryTransportOptions extends BatchTransportOptions {
    * tag.
    */
   tags?: Record<string, string>
+  /**
+   * Also send each server error as a Sentry error event, so it opens an
+   * Issue with its stack trace. An event is sent for an `ERROR` record with
+   * an `error` field and a `status` of 500 or more, or no status. A 4xx
+   * never sends one.
+   * @default false
+   */
+  issues?: boolean
 }
 
 const SENTRY_LEVEL: Record<LogLevel, string> = {
@@ -69,14 +83,74 @@ const toSentryAttribute = (value: FlatValue): SentryAttribute => {
   return { type: 'string', value }
 }
 
-const randomTraceId = (): string => {
-  const bytes = new Uint8Array(TRACE_ID_BYTES)
+const randomHex = (byteCount: number): string => {
+  const bytes = new Uint8Array(byteCount)
   crypto.getRandomValues(bytes)
   let hex = ''
   for (const byte of bytes) {
     hex += byte.toString(16).padStart(2, '0')
   }
   return hex
+}
+
+interface SentryFrame {
+  colno: number
+  filename: string
+  function?: string
+  in_app: boolean
+  lineno: number
+}
+
+/** Frames oldest first, as Sentry wants them. Lines that are not frames are skipped. */
+const parseStack = (stack: string): SentryFrame[] => {
+  const frames: SentryFrame[] = []
+  for (const line of stack.split('\n')) {
+    const match = STACK_FRAME.exec(line)
+    if (!match) {
+      continue
+    }
+    const {
+      column,
+      file: filename = '',
+      line: lineno,
+      name
+    } = match.groups ?? {}
+    frames.push({
+      colno: Number(column),
+      filename,
+      ...(name && { function: name }),
+      in_app: !(
+        filename === 'native' ||
+        filename.startsWith('node:') ||
+        filename.includes('/node_modules/')
+      ),
+      lineno: Number(lineno)
+    })
+  }
+  return frames.toReversed()
+}
+
+const opensIssue = (
+  level: LogLevel,
+  meta: Record<string, unknown> = {}
+): boolean => {
+  if (level !== 'ERROR' || !isPlainObject(meta.error)) {
+    return false
+  }
+  const { status } = meta
+  return typeof status !== 'number' || status >= SERVER_ERROR_MIN
+}
+
+const waitAll = async (work: (Promise<void> | void)[]): Promise<void> => {
+  await Promise.all(work)
+}
+
+const stringAt = (
+  meta: Record<string, unknown>,
+  path: string
+): string | undefined => {
+  const value = getPath(meta, path)
+  return typeof value === 'string' && value !== '' ? value : undefined
 }
 
 interface ParsedDsn {
@@ -153,6 +227,59 @@ export const createSentryTransport = (
     namedAttributes['sentry.release'] = toSentryAttribute(release)
   }
 
+  const eventEnvironment = environment ?? options.tags?.['sentry.environment']
+  const eventRelease = release ?? options.tags?.['sentry.release']
+
+  const eventEnvelope = (entry: LogEntry): string => {
+    const eventId = crypto.randomUUID().replaceAll('-', '')
+    const stack = stringAt(entry.meta, 'error.stack')
+    const frames = stack ? parseStack(stack) : []
+    const method = stringAt(entry.meta, 'request.method')
+    const url = stringAt(entry.meta, 'request.url')
+    const { spanId, traceId } = traceIds(entry.meta)
+    const userId = idValue(getPath(entry.meta, USER_ID_PATH))
+    const event = {
+      event_id: eventId,
+      exception: {
+        values: [
+          {
+            type: stringAt(entry.meta, 'error.name') ?? 'Error',
+            value: stringAt(entry.meta, 'error.message') ?? defaultBody(entry),
+            ...(frames.length > 0 && { stacktrace: { frames } })
+          }
+        ]
+      },
+      extra: flattenMeta(entry.meta),
+      level: 'error',
+      logger: 'logixlysia',
+      message: { formatted: defaultBody(entry) },
+      platform: 'node',
+      timestamp: entry.timestamp.getTime() / MILLIS_PER_SECOND,
+      ...(eventEnvironment && { environment: eventEnvironment }),
+      ...(eventRelease && { release: eventRelease }),
+      ...(options.tags && { tags: options.tags }),
+      ...((method || url) && { request: { method, url } }),
+      ...(userId !== undefined && { user: { id: userId } }),
+      ...(traceId && {
+        contexts: {
+          trace: {
+            span_id: spanId ?? randomHex(SPAN_ID_BYTES),
+            trace_id: traceId
+          }
+        }
+      })
+    }
+    return [
+      JSON.stringify({
+        dsn,
+        event_id: eventId,
+        sent_at: new Date().toISOString()
+      }),
+      JSON.stringify({ content_type: 'application/json', type: 'event' }),
+      JSON.stringify(event)
+    ].join('\n')
+  }
+
   const envelope = (entries: LogEntry[]): string => {
     const items = entries.map(entry => {
       // Spread and `Object.fromEntries` define own properties, so a
@@ -177,7 +304,7 @@ export const createSentryTransport = (
         body: defaultBody(entry),
         level: SENTRY_LEVEL[entry.level],
         timestamp: entry.timestamp.getTime() / MILLIS_PER_SECOND,
-        trace_id: traceId ?? randomTraceId(),
+        trace_id: traceId ?? randomHex(TRACE_ID_BYTES),
         ...(traceId && spanId && { span_id: spanId })
       }
     })
@@ -192,12 +319,13 @@ export const createSentryTransport = (
     ].join('\n')
   }
 
-  return createHttpTransport({
+  const headers = {
+    'Content-Type': 'application/x-sentry-envelope',
+    'X-Sentry-Auth': `Sentry sentry_version=7, sentry_client=logixlysia, sentry_key=${publicKey}`
+  }
+  const logs = createHttpTransport({
     body: envelope,
-    headers: {
-      'Content-Type': 'application/x-sentry-envelope',
-      'X-Sentry-Auth': `Sentry sentry_version=7, sentry_client=logixlysia, sentry_key=${publicKey}`
-    },
+    headers,
     name: 'Sentry',
     options: {
       ...options,
@@ -205,6 +333,34 @@ export const createSentryTransport = (
     },
     url: envelopeUrl
   })
+  if (!options.issues) {
+    return logs
+  }
+
+  // Sentry takes one event per envelope and no logs beside it, so events
+  // have their own queue; it also keeps a rate limit on one kind from
+  // holding back the other.
+  const issues = createHttpTransport({
+    body: entries => eventEnvelope(entries[0] as LogEntry),
+    headers,
+    name: 'Sentry',
+    options: { ...options, maxEntriesPerRequest: 1 },
+    url: envelopeUrl
+  })
+  return {
+    close: (closeOptions?: { signal?: AbortSignal }) =>
+      waitAll([logs.close(closeOptions), issues.close(closeOptions)]),
+    flush: (flushOptions?: { signal?: AbortSignal }) =>
+      waitAll([logs.flush(flushOptions), issues.flush(flushOptions)]),
+    log: (level, message, meta, details) => {
+      const logged = logs.log(level, message, meta, details)
+      if (!opensIssue(level, meta)) {
+        return logged
+      }
+      return waitAll([logged, issues.log(level, message, meta, details)])
+    },
+    minLevel: logs.minLevel
+  }
 }
 
 export type { AdapterTransport } from './adapters/shared'

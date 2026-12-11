@@ -28,6 +28,7 @@ afterAll(() => {
 type ConsoleMethod = 'debug' | 'error' | 'info' | 'log' | 'warn'
 
 const DATE_PATTERN_REGEX = /\d{4}-\d{2}-\d{2}/u
+const GREEN_DURATION = /\[32m[\d.]+m?s.\[39m/u
 
 const capture = (
   config: LogixlysiaConfig,
@@ -270,6 +271,36 @@ describe('colorized console output', () => {
     )
 
     expect(output).toContain('\u001B[32m')
+    expect(output).not.toContain('⚡ slow')
+  })
+
+  test('verySlowThreshold alone also lowers the green limit', () => {
+    const request = createMockRequest('http://localhost/hello')
+    const beforeTime = process.hrtime.bigint() - 10_000_000n
+    const output = capture(
+      { disableFileLogging: true, verySlowThreshold: 2 },
+      'info',
+      logger => {
+        logger.log('INFO', request, { status: 200 }, { beforeTime })
+      }
+    )
+
+    expect(output).toContain('⚡ slow')
+    expect(output).not.toMatch(GREEN_DURATION)
+  })
+
+  test('slowThreshold alone also raises the slow badge limit', () => {
+    const request = createMockRequest('http://localhost/hello')
+    const beforeTime = process.hrtime.bigint() - 1_500_000_000n
+    const output = capture(
+      { disableFileLogging: true, slowThreshold: 2000 },
+      'info',
+      logger => {
+        logger.log('INFO', request, { status: 200 }, { beforeTime })
+      }
+    )
+
+    expect(output).toMatch(GREEN_DURATION)
     expect(output).not.toContain('⚡ slow')
   })
 
