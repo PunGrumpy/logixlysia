@@ -3,7 +3,7 @@ title: Sentry
 description: Ship structured logs to Sentry next to your errors and traces
 ---
 
-Send logs to [Sentry](https://sentry.io)'s structured logs (**Explore → Logs**). Every meta field becomes a typed, searchable attribute, and logs link to traces through `trace_id` — no Sentry SDK required.
+Send logs to [Sentry](https://sentry.io)'s structured logs (**Explore → Logs**). Every meta field becomes a typed, searchable attribute, and logs link to traces through `trace_id` — no Sentry SDK required. With `issues: true`, server errors also open [Issues](#issues).
 
 ## Setup
 
@@ -65,6 +65,7 @@ const sentry = createSentryTransport({ minLevel: 'ERROR' })
 | `environment` | `string` | `SENTRY_ENVIRONMENT` | `sentry.environment` attribute |
 | `release` | `string` | `SENTRY_RELEASE` | `sentry.release` attribute |
 | `tags` | `Record<string, string>` | — | Extra attributes added to every log. The `environment` and `release` options win over a `sentry.environment` or `sentry.release` tag |
+| `issues` | `boolean` | `false` | Also send each server error as a Sentry error event, so it opens an Issue. See [Issues](#issues) |
 
 Plus the shared options in the [overview table](/docs/adapters/overview#shared-behavior).
 
@@ -81,8 +82,36 @@ Logs post to the project's envelope endpoint as Sentry log items:
 
 Filter in Sentry by any attribute, e.g. `status:500` or `context.requestId:0d5e…`.
 
+## Issues
+
+Logs alone do not open an Issue or fire an issue alert. Set `issues: true` to also send each server error as a Sentry error event:
+
+```ts
+const sentry = createSentryTransport({ issues: true })
+```
+
+An event is sent for an `ERROR` record that has an `error` field and a `status` of 500 or more, or no `status`:
+
+- A request that fails with a 5xx: a route that throws, or an error with a 5xx status.
+- A failed `plugin.runJob()` or `log.fork()` job, logged with status 500.
+- `log.error(error)` inside a request, which carries no status.
+
+A 4xx never sends one, nor does a `WARNING` or an `ERROR` record without an `error`. The record still goes to **Explore → Logs** as before; the event is sent in addition.
+
+The event carries:
+
+- **Exception** — the error's `name` and `message`, and its stack trace parsed into frames. Frames under `node_modules`, `node:` and Bun's `native` code are marked as not in your app, so Sentry groups by your own code. When no line of the stack parses, the raw stack is still in **Additional Data** as `error.stack`.
+- **Request** — `request.method` and `request.url`.
+- **User** — `context.userId`, as on the log.
+- **Trace** — `context.trace_id` and `context.span_id`, so the Issue links to its trace. Without a span id, a random one is sent with the trace id.
+- **Environment, release and tags** — the `environment`, `release` and `tags` options.
+- **Additional Data** — the record's fields, flattened as on the log. `autoRedact` and `redactKeys` have already run on them, so the event sends nothing the log does not.
+
+Sentry takes one event per envelope and never mixes events with logs, so each event is its own request, sent one at a time from a queue of its own. A rate limit (`429` with `Retry-After`) on errors does not hold back logs, nor the other way round. Under a burst of 5xx the queue holds up to `maxPendingBatches × maxBatchSize` events; past that they are dropped and reported to `onDropped` as `queue-full`. `onDropped` and `onError` see both queues, so a dropped event counts there as an entry too. `flush()` and `close()` wait for both.
+
 ## Troubleshooting
 
 - **`401` / `403`** — the DSN was revoked or belongs to another project; copy a fresh one from Client Keys.
+- **No Issue for a failed request** — `issues: true` is off by default, and a 4xx never opens one. Check the record is at `ERROR` with an `error` field.
 - **`invalid DSN` at startup** — the expected shape is `https://<public-key>@<host>/<project-id>`.
 - **Logs don't link to traces** — make sure a valid `trace_id` reaches the request context via [`logixlysia/otel`](/docs/integrations/otel) or the `traceparent` enricher. An all-zero id is replaced with a generated one. Linking to a span needs an active span from `logixlysia/otel`.
