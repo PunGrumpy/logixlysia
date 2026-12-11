@@ -152,7 +152,7 @@ When the app stops, the plugin starts flushing every transport and the file sink
 What that does not cover:
 
 - `SIGKILL`, or a crash — nothing runs.
-- A process that exits without calling `app.stop()`, including a bare `SIGINT` with no handler.
+- A process that exits through `process.exit()` or a signal without calling `app.stop()`, including a bare `SIGINT` with no handler. A process that ends on its own because nothing is left to do is covered: each adapter sends what it still buffers first, waiting at most five seconds, and reports what it gave up through `onDropped` as `closed`.
 - A serverless function frozen between invocations, unless you pass the platform's `waitUntil` as [`waitUntil`](/docs/configuration#waituntil).
 
 Signals are yours to handle, because a library that installs its own handlers fights the rest of your process. This handler stops the app, flushes and closes within 8 seconds, then exits:
