@@ -100,6 +100,6 @@ Query with LogQL, e.g. `{service_name="my-api", level="ERROR"} | json | duration
 ## Troubleshooting
 
 - **`401`** — Grafana Cloud needs both `LOKI_USERNAME` (instance ID) and `LOKI_PASSWORD` (token with `logs:write`).
-- **`400` "entry too far behind"** — Loki rejects out-of-order or too-old timestamps; check the server clock.
+- **`400` with "timestamp too old", "timestamp too new" or "max entry size"** — Loki stored the rest of the push and dropped those lines. The transport counts them from the response (Loki 2.9 or later lists each one), reports that count to `onDropped` as `rejected` and to `onError`, and does not fail the batch or `flush()`. The `onError` message quotes Loki's answer only when `LOGIXLYSIA_DEBUG_TRANSPORT_ERRORS=1` is set. Check the server clock for timestamp errors. Any other `400`, such as a label error, fails the whole batch as `send-failed`.
 - **`429`** — per-tenant ingestion limits hit; raise `flushIntervalMs`/`maxBatchSize` to send fewer, larger batches, or raise the tenant limits.
 - **`260`** — an operator has blocked ingestion for the tenant, so Loki stored none of the push. The transport reports the batch to `onDropped` as `send-failed` and does not retry it. If your Loki is set to answer blocked pushes with `200`, the transport cannot tell them from a stored push.
