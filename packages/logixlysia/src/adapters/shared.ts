@@ -746,12 +746,6 @@ const EXIT_SEND_TIMEOUT_MS = 5000
  * firing would otherwise keep the process alive one round trip at a time.
  */
 const MAX_EXIT_SENDS = 3
-/**
- * A `beforeExit` this long after the last send before exit ended means
- * something else kept the process running, so the budget starts over. A
- * process that is really exiting fires again within milliseconds.
- */
-const EXIT_RESUMED_AFTER_MS = 100
 
 interface HeldQueue {
   /** Sends what the queue holds, and gives up its requests when `signal` aborts. */
@@ -775,16 +769,27 @@ let exitListenersAdded = false
  */
 const exitBudget = {
   deadlineAt: 0,
-  endedAt: 0,
-  sending: false,
   sends: 0,
   spent: false
 }
 
-const resetExitBudget = (): void => {
-  exitBudget.deadlineAt = 0
-  exitBudget.sends = 0
-  exitBudget.spent = false
+const entriesText = (count: number): string =>
+  count === 1 ? '1 entry' : `${count} entries`
+
+let stillRunning: ReturnType<typeof setTimeout> | undefined
+
+/**
+ * Starts the budget over if the process keeps running: an unref'd timer
+ * fires only while something else holds the event loop open.
+ */
+const resetIfStillRunning = (): void => {
+  clearTimeout(stillRunning)
+  stillRunning = setTimeout(() => {
+    exitBudget.deadlineAt = 0
+    exitBudget.sends = 0
+    exitBudget.spent = false
+  }, 1)
+  stillRunning.unref?.()
 }
 
 const sendHeldEntries = async (): Promise<void> => {
@@ -792,23 +797,19 @@ const sendHeldEntries = async (): Promise<void> => {
     return
   }
   const now = Date.now()
-  if (
-    exitBudget.endedAt > 0 &&
-    now - exitBudget.endedAt >= EXIT_RESUMED_AFTER_MS
-  ) {
-    resetExitBudget()
-  }
   exitBudget.deadlineAt ||= now + EXIT_SEND_TIMEOUT_MS
   const left = exitBudget.deadlineAt - now
   if (left <= 0 || exitBudget.sends >= MAX_EXIT_SENDS) {
     // Holds nothing open: if the process ends now, the `exit` listener
     // reports what is left; if it keeps running, the interval timers send it.
     exitBudget.spent = true
-    exitBudget.endedAt = now
+    resetIfStillRunning()
     return
   }
+  // The next round's own requests hold the loop open, so the timer the last
+  // round left must not read them as the process running on.
+  clearTimeout(stillRunning)
   exitBudget.sends += 1
-  exitBudget.sending = true
   const deadline = new AbortController()
   // A referenced timer, not `AbortSignal.timeout`: Bun 1.3 exits after
   // `beforeExit` unless a handle is open when the listener returns, and a
@@ -825,8 +826,7 @@ const sendHeldEntries = async (): Promise<void> => {
     )
   } finally {
     clearTimeout(timer)
-    exitBudget.sending = false
-    exitBudget.endedAt = Date.now()
+    resetIfStillRunning()
   }
 }
 
@@ -1165,10 +1165,6 @@ export const createBatchQueue = (input: {
   }
 
   const flushFromTimer = async (): Promise<void> => {
-    // An unref'd timer fired, so something else kept the process running.
-    if (!exitBudget.sending) {
-      resetExitBudget()
-    }
     try {
       await drain(false)
     } catch (error) {
@@ -1291,7 +1287,7 @@ export const createBatchQueue = (input: {
         report(
           transportError(
             input.name,
-            `gave up on ${lost} entries in flight when the process was about to exit`
+            `gave up on ${entriesText(lost)} in flight when the process was about to exit`
           )
         )
       }
@@ -1318,7 +1314,7 @@ export const createBatchQueue = (input: {
         report(
           transportError(
             input.name,
-            `${lost} entries were not sent before the process exited`
+            `could not send ${entriesText(lost)} before the process exited`
           )
         )
       }
