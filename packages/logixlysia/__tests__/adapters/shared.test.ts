@@ -22,6 +22,7 @@ import type {
 import { createDatadogTransport } from '../../src/datadog'
 import type { LogDetails } from '../../src/interfaces'
 import { createLokiTransport } from '../../src/loki'
+import { CHILD_PROCESS_TIMEOUT_MS } from '../_helpers/child-process'
 import { spyConsole } from '../_helpers/console'
 import { sleep } from '../_helpers/sleep'
 import { waitFor } from '../_helpers/wait-for'
@@ -1126,6 +1127,83 @@ describe('postWithRetry', () => {
     expect(proc.stderr.toString()).toBe('')
     // The count is a lower bound: under load a keep-alive retry can reach the server twice.
     expect(proc.stdout.toString()).toMatch(/^sent:[2-9]\n/u)
+    expect(proc.exitCode).toBe(0)
+    expect(elapsedMs).toBeLessThan(MAX_EXIT_MS)
+  }, 10_000)
+})
+
+/** A script that logs one entry to a local sink and then has nothing left to do. */
+const exitScript = (input: {
+  end?: string
+  fetch?: string
+  options?: string
+}): string => `
+    import { createHttpTransport } from './src/adapters/shared'
+    let count = 0
+    const server = Bun.serve({
+      port: 0,
+      fetch: ${input.fetch ?? "() => { count += 1; return new Response('') }"}
+    })
+    server.unref()
+    const transport = createHttpTransport({
+      body: entries => JSON.stringify(entries),
+      headers: {},
+      name: 'test',
+      options: { flushIntervalMs: 60_000, ${input.options ?? ''} },
+      url: 'http://127.0.0.1:' + server.port + '/ingest'
+    })
+    transport.log('INFO', 'hello', {})
+    ${input.end ?? ''}
+  `
+
+describe('a process that ends on its own', () => {
+  test('a script that ends with entries buffered sends them before it exits', () => {
+    const script = exitScript({
+      end: "process.on('exit', () => console.log('sent:' + count))"
+    })
+    const startedAt = performance.now()
+    const proc = spawnSync(['bun', '-e', script], { cwd: packageRoot })
+    const elapsedMs = performance.now() - startedAt
+
+    expect(proc.stderr.toString()).toBe('')
+    expect(proc.stdout.toString()).toBe('sent:1\n')
+    expect(proc.exitCode).toBe(0)
+    expect(elapsedMs).toBeLessThan(MAX_EXIT_MS)
+  }, 10_000)
+
+  test(
+    'the exit flush gives up within five seconds when the backend does not answer',
+    () => {
+      const script = exitScript({
+        fetch: '() => new Promise(() => {})',
+        options: `timeout: 60_000,
+        onDropped: dropped => console.log('dropped:' + dropped.count + ':' + dropped.reason),
+        onError: () => {}`
+      })
+      const startedAt = performance.now()
+      const proc = spawnSync(['bun', '-e', script], { cwd: packageRoot })
+      const elapsedMs = performance.now() - startedAt
+
+      expect(proc.stdout.toString()).toContain('dropped:1:closed')
+      expect(proc.exitCode).toBe(0)
+      expect(elapsedMs).toBeGreaterThanOrEqual(4500)
+      expect(elapsedMs).toBeLessThan(15_000)
+    },
+    CHILD_PROCESS_TIMEOUT_MS
+  )
+
+  test('a script that flushed exits without waiting', () => {
+    const script = exitScript({
+      end: `process.on('exit', () => console.log('exit'))
+      await transport.flush()
+      console.log('sent:' + count)`
+    })
+    const startedAt = performance.now()
+    const proc = spawnSync(['bun', '-e', script], { cwd: packageRoot })
+    const elapsedMs = performance.now() - startedAt
+
+    expect(proc.stderr.toString()).toBe('')
+    expect(proc.stdout.toString()).toBe('sent:1\nexit\n')
     expect(proc.exitCode).toBe(0)
     expect(elapsedMs).toBeLessThan(MAX_EXIT_MS)
   }, 10_000)

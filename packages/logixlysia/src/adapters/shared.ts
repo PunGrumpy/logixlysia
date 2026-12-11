@@ -697,6 +697,48 @@ const notifyDropped = (
   }
 }
 
+const EXIT_CLOSE_TIMEOUT_MS = 5000
+
+/**
+ * Queues whose entries wait on their unref'd interval timer. A process whose
+ * event loop empties would otherwise exit before that timer fires.
+ */
+const waitingOnTimer = new Set<(signal: AbortSignal) => Promise<void>>()
+let exitListenerAdded = false
+
+const closeWaitingQueues = async (): Promise<void> => {
+  const deadline = new AbortController()
+  // A referenced timer, not `AbortSignal.timeout`: Bun 1.3 exits after
+  // `beforeExit` unless a handle is open when the listener returns, and a
+  // queue's first request starts a microtask later.
+  const timer = setTimeout(() => deadline.abort(), EXIT_CLOSE_TIMEOUT_MS)
+  try {
+    await Promise.allSettled(
+      Array.from(waitingOnTimer, close => close(deadline.signal))
+    )
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+const closeBeforeExit = (
+  close: (signal: AbortSignal) => Promise<void>
+): void => {
+  waitingOnTimer.add(close)
+  if (
+    exitListenerAdded ||
+    typeof process === 'undefined' ||
+    typeof process.once !== 'function'
+  ) {
+    return
+  }
+  exitListenerAdded = true
+  // `beforeExit`, not a signal: signals belong to the application. Added once,
+  // so a backend that keeps failing cannot hold the process one deadline at a
+  // time.
+  process.once('beforeExit', closeWaitingQueues)
+}
+
 export const createBatchQueue = (input: {
   flushIntervalMs: number
   maxBatchSize: number
@@ -945,6 +987,7 @@ export const createBatchQueue = (input: {
       clearTimeout(timer)
       timer = undefined
     }
+    waitingOnTimer.delete(closeOnExit)
     const caller: { failure?: unknown; waiting: boolean } = { waiting: true }
     try {
       await drainUntil(taken + buffer.length, signal, caller)
@@ -967,6 +1010,7 @@ export const createBatchQueue = (input: {
   const armTimer = (): void => {
     timer = setTimeout(flushFromTimer, input.flushIntervalMs)
     timer.unref?.()
+    closeBeforeExit(closeOnExit)
   }
 
   const flush = (options?: { signal?: AbortSignal }): Promise<void> =>
@@ -1035,6 +1079,14 @@ export const createBatchQueue = (input: {
         input.name,
         `close gave up on ${lost} entries at its deadline`
       )
+    }
+  }
+
+  const closeOnExit = async (signal: AbortSignal): Promise<void> => {
+    try {
+      await close({ signal })
+    } catch (error) {
+      report(error)
     }
   }
 
