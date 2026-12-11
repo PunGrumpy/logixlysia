@@ -21,6 +21,8 @@ const DEFAULT_TIMEOUT_MS = 5000
 const RETRY_BASE_DELAY_MS = 250
 const RETRY_JITTER_MIN = 0.5
 const MAX_RETRY_AFTER_MS = 30_000
+/** The longest a `Retry-After` holds a queue's own sends. */
+const MAX_RETRY_HOLD_MS = 3_600_000
 /** `setTimeout` runs a timer above 2^31 - 1 ms after 1 ms. */
 const MAX_TIMER_DELAY_MS = 2_147_483_647
 const MILLIS_PER_SECOND = 1000
@@ -311,14 +313,20 @@ const parseRetryAfterMs = (value: string): number | undefined => {
   return delta > 0 ? delta : undefined
 }
 
+/** The delay a `Retry-After` header asks for, uncapped; `undefined` without one. */
+const retryAfterOf = (response: Response | undefined): number | undefined => {
+  const header = response?.headers.get('retry-after')
+  const ms = header ? parseRetryAfterMs(header) : undefined
+  return ms === undefined ? undefined : Math.max(ms, 0)
+}
+
 export const resolveRetryDelay = (
   response: Response | undefined,
   attempt: number
 ): number => {
-  const header = response?.headers.get('retry-after')
-  const retryAfterMs = header ? parseRetryAfterMs(header) : undefined
+  const retryAfterMs = retryAfterOf(response)
   if (retryAfterMs !== undefined) {
-    return Math.min(Math.max(retryAfterMs, 0), MAX_RETRY_AFTER_MS)
+    return Math.min(retryAfterMs, MAX_RETRY_AFTER_MS)
   }
   return (
     RETRY_BASE_DELAY_MS * (attempt + 1) * (RETRY_JITTER_MIN + Math.random())
@@ -522,6 +530,14 @@ const attemptPost = async (
   if (!retryable) {
     throw httpError
   }
+  const retryAfterMs = retryAfterOf(response)
+  if (retryAfterMs !== undefined) {
+    // The queue reads it to hold its own sends; not enumerable, like `status`.
+    Object.defineProperty(httpError, 'retryAfterMs', { value: retryAfterMs })
+    if (retryAfterMs > MAX_RETRY_AFTER_MS) {
+      throw httpError
+    }
+  }
   return retryOrRethrow(httpError, resolveRetryDelay(response, attempt))
 }
 
@@ -681,6 +697,9 @@ export const createBatchQueue = (input: {
   let settled = 0
   let callers = 0
   let closed = false
+  /** Until then the queue starts no send on its own, as a `Retry-After` asked. */
+  let heldUntil = 0
+  const onHold = (): boolean => Date.now() < heldUntil
   const sleeping = new Set<ReturnType<typeof setTimeout>>()
   /** Aborted when a close gives up at its deadline. */
   const closing = new AbortController()
@@ -738,6 +757,9 @@ export const createBatchQueue = (input: {
     }
     batch.ended = true
     settled += batch.entries.length
+    if (end.outcome === 'delivered') {
+      heldUntil = 0
+    }
     if (end.outcome === 'failed') {
       notifyDropped(input.onDropped, batch.entries.length, 'send-failed')
     } else if (end.outcome === 'delivered' && end.rejected) {
@@ -805,6 +827,13 @@ export const createBatchQueue = (input: {
       })
       endBatch(batch, { outcome: 'delivered', rejected: rejected || undefined })
     } catch (error) {
+      const retryAfterMs =
+        typeof error === 'object' && error !== null
+          ? (error as { retryAfterMs?: unknown }).retryAfterMs
+          : undefined
+      if (typeof retryAfterMs === 'number' && retryAfterMs > 0) {
+        heldUntil = Date.now() + Math.min(retryAfterMs, MAX_RETRY_HOLD_MS)
+      }
       if (endBatch(batch, { outcome: 'failed' })) {
         if (!background) {
           throw error
@@ -814,7 +843,7 @@ export const createBatchQueue = (input: {
     } finally {
       sending = undefined
       inFlight = undefined
-      if (buffer.length >= input.maxBatchSize) {
+      if (buffer.length >= input.maxBatchSize && !onHold()) {
         inFlight = runSend(takeBatch(), true)
       }
       reportDropped()
@@ -882,6 +911,10 @@ export const createBatchQueue = (input: {
   }
 
   const flushFromTimer = async (): Promise<void> => {
+    if (onHold()) {
+      armTimer(Math.min(heldUntil - Date.now(), MAX_TIMER_DELAY_MS))
+      return
+    }
     try {
       await drain()
     } catch (error) {
@@ -889,8 +922,8 @@ export const createBatchQueue = (input: {
     }
   }
 
-  const armTimer = (): void => {
-    timer = setTimeout(flushFromTimer, input.flushIntervalMs)
+  const armTimer = (delayMs = input.flushIntervalMs): void => {
+    timer = setTimeout(flushFromTimer, delayMs)
     timer.unref?.()
   }
 
@@ -984,7 +1017,7 @@ export const createBatchQueue = (input: {
       notifyDropped(input.onDropped, 1, 'closed')
       return
     }
-    if (inFlight && buffer.length >= maxWaiting) {
+    if ((inFlight || onHold()) && buffer.length >= maxWaiting) {
       dropped += 1
       notifyDropped(input.onDropped, 1, 'queue-full')
       if (!evictQuieter(entry.level)) {
@@ -999,7 +1032,7 @@ export const createBatchQueue = (input: {
       armTimer()
     }
     if (buffer.length >= input.maxBatchSize) {
-      return inFlight ? undefined : drain()
+      return inFlight || onHold() ? undefined : drain()
     }
   }
 
