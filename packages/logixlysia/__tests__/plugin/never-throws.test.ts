@@ -185,11 +185,56 @@ describe('logging never fails a request', () => {
     }
   })
 
+  test('a nested object that cannot be inspected is printed as [Unserializable] and the line is kept', async () => {
+    const { restore, spies } = spyConsole()
+    try {
+      const onError = mock<(context: SinkErrorContext) => void>(() => {})
+      const unlistable = new Proxy(
+        {},
+        {
+          ownKeys: () => {
+            throw new Error('keys')
+          }
+        }
+      )
+      const revoked = Proxy.revocable({}, {})
+      revoked.revoke()
+
+      const app = new Elysia()
+        .use(
+          logixlysia({
+            config: { contextDepth: 2, onError, useColors: false }
+          })
+        )
+        .get('/x', ({ log }) => {
+          log.mergeContext({
+            orderId: 'o-1',
+            revoked: revoked.proxy,
+            unlistable
+          })
+          return 'ok'
+        })
+
+      const res = await app.handle(new Request('http://localhost/x'))
+
+      expect(res.status).toBe(200)
+      expect(onError).not.toHaveBeenCalled()
+      const access = capturedText(spies).find(line =>
+        line.includes('GET     /x 200')
+      )
+      expect(access).toContain('orderId  o-1')
+      expect(access).toContain('revoked  [Unserializable]')
+      expect(access).toContain('unlistable  [Unserializable]')
+    } finally {
+      restore()
+    }
+  })
+
   test('a failure while formatting is reported to onError as sink format', async () => {
     const { restore } = spyConsole()
     try {
       const onError = mock<(context: SinkErrorContext) => void>(() => {})
-      const nested = new Proxy(
+      const unlistable = new Proxy(
         {},
         {
           ownKeys: () => {
@@ -201,7 +246,7 @@ describe('logging never fails a request', () => {
       const app = new Elysia()
         .use(logixlysia({ config: { contextDepth: 2, onError } }))
         .get('/x', ({ log }) => {
-          log.mergeContext({ nested })
+          log.info('x', unlistable)
           return 'ok'
         })
 
