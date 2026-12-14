@@ -98,6 +98,14 @@ const line =
               <span class="ml-2 text-panel-muted/70 text-xs">← dev / prod</span>
             </button>
             <div class="px-2 pl-6 text-panel-muted">config: {'{'}</div>
+            {
+              service && (
+                <div class="px-2 pl-10 text-panel-muted">
+                  {'service: '}
+                  <span class="text-[#99ffe4]">{`'${service}'`}</span>,
+                </div>
+              )
+            }
             <button
               aria-pressed="false"
               class={toggle}
@@ -211,7 +219,7 @@ const line =
         const r = requests[index]
         const body = li.querySelector('[data-line]')
         if (r && body) {
-          body.innerHTML = prod ? jsonLine(r, date) : prettyLine(r, service)
+          body.innerHTML = prod ? jsonLine(r, date, service) : prettyLine(r, service)
         }
       }
     }

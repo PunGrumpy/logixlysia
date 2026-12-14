@@ -118,11 +118,16 @@ export const prettyLine = (r: HeroRequest, service: string): string => {
   ].join('')
 }
 
-export const jsonLine = (r: HeroRequest, date: string): string =>
+export const jsonLine = (
+  r: HeroRequest,
+  date: string,
+  service: string
+): string =>
   `<span class="${tone.muted}">${escapeHtml(
     JSON.stringify({
       timestamp: `${date}T${r.time}Z`,
       level: levelForStatus(r.status),
+      ...(service ? { service } : {}),
       message: '',
       request: {
         method: r.method.toUpperCase(),
