@@ -1,69 +1,281 @@
 ---
 import { NEW_TAB_HINT_ID } from 'blume/core/new-tab.ts'
-import Demo from './demo.astro'
+import { countLabel, EMPTY_LINE, prettyLine } from './hero-format'
+import type { HeroRequest } from './hero-requests'
+import { heroDate, heroRequests, heroService } from './hero-requests'
 import InstallCommand from './install-command.astro'
 
 interface Props {
+  date?: string
   releaseUrl: string
+  requests?: HeroRequest[]
+  service?: string
   version: string
 }
 
-const { version, releaseUrl } = Astro.props
+const {
+  date = heroDate,
+  releaseUrl,
+  requests = heroRequests,
+  service = heroService,
+  version
+} = Astro.props
+
+const toggle =
+  'group/t block w-full min-w-max cursor-pointer whitespace-pre rounded-sm px-2 text-left text-panel-muted transition-colors duration-150 ease-out hover:bg-panel-hover aria-pressed:text-panel-foreground'
+const line =
+  'flex w-max items-center gap-3 whitespace-pre transition-opacity duration-200 ease-out motion-reduce:transition-none'
 ---
 
 <section class="border-border border-y">
   <div class="hp-frame mx-auto max-w-7xl border-border border-x">
-    <div class="px-4 pt-14 pb-12 sm:px-6 sm:pt-20 lg:px-10 lg:pt-24 lg:pb-14">
-      <a
-        aria-describedby={NEW_TAB_HINT_ID}
-        class="group -my-2 inline-flex items-center gap-3 py-2 text-muted-foreground text-sm/6 hover:text-foreground"
-        href={releaseUrl}
-        rel="noopener noreferrer"
-        target="_blank"
-      >
-        <span
-          class="rounded-sm bg-foreground px-1.5 py-0.5 font-mono text-background text-xs/5 tabular-nums"
-        >
-          v{version}
-        </span>
-        <span>Read the latest release notes</span>
-        <span
-          aria-hidden="true"
-          class="inline-block transition-transform duration-150 ease-out group-hover:translate-x-0.5 motion-reduce:transition-none"
-        >
-          →
-        </span>
-      </a>
-      <h1
-        class="mt-8 max-w-[17ch] font-medium text-5xl tracking-[-0.045em] text-balance sm:text-6xl lg:text-7xl xl:text-8xl"
-      >
-        Understand every request your app serves
-      </h1>
+    <div class="grid lg:grid-cols-12">
       <div
-        class="mt-10 grid gap-8 lg:mt-12 lg:grid-cols-12 lg:items-end lg:gap-10"
+        class="px-4 pt-14 pb-12 sm:px-6 sm:pt-20 lg:col-span-5 lg:px-10 lg:pt-24 lg:pb-16"
       >
-        <p
-          class="max-w-[46ch] text-lg/8 text-muted-foreground text-pretty lg:col-span-6"
+        <a
+          aria-describedby={NEW_TAB_HINT_ID}
+          class="group -my-2 inline-flex items-center gap-3 py-2 text-muted-foreground text-sm/6 hover:text-foreground"
+          href={releaseUrl}
+          rel="noopener noreferrer"
+          target="_blank"
         >
-          Logixlysia turns Elysia traffic into structured, colorful log lines —
-          then filters the noise, samples the volume, and ships the rest to the
-          platform you already use.
+          <span
+            class="shrink-0 whitespace-nowrap rounded-sm bg-foreground px-1.5 py-0.5 font-mono text-background text-xs/5 tabular-nums"
+          >
+            v{version}
+          </span>
+          <span>Read the latest release notes</span>
+          <span
+            aria-hidden="true"
+            class="inline-block transition-transform duration-150 ease-out group-hover:translate-x-0.5 motion-reduce:transition-none"
+          >
+            →
+          </span>
+        </a>
+        <h1
+          class="mt-8 max-w-[12ch] font-medium text-5xl tracking-[-0.045em] text-balance sm:text-6xl"
+        >
+          Decide what gets written
+        </h1>
+        <p class="mt-6 max-w-[38ch] text-lg/8 text-muted-foreground text-pretty">
+          Press a line of config and watch which requests reach your logs, and
+          in what shape.
         </p>
-        <div
-          class="flex flex-col gap-3 sm:flex-row lg:col-span-6 lg:justify-end"
-        >
+        <div class="mt-10 flex flex-col gap-3">
           <InstallCommand command="bun add logixlysia" />
           <a
-            class="inline-flex h-14 shrink-0 items-center justify-center rounded-lg bg-foreground px-6 font-medium text-background text-sm transition-transform duration-150 ease-out [-webkit-tap-highlight-color:transparent] hover:bg-foreground/90 active:scale-[0.97] motion-reduce:transition-none"
+            class="inline-flex h-14 w-full items-center justify-center rounded-lg bg-foreground px-6 font-medium text-background text-sm transition-transform duration-150 ease-out [-webkit-tap-highlight-color:transparent] hover:bg-foreground/90 active:scale-[0.97] motion-reduce:transition-none sm:w-90"
             href="/docs/introduction"
           >
             Read the docs
           </a>
         </div>
       </div>
-    </div>
-    <div class="border-border border-t bg-signal p-2 sm:p-6 lg:p-10">
-      <Demo />
+      <div
+        class="border-border border-t bg-signal p-2 sm:p-6 lg:col-span-7 lg:border-t-0 lg:border-l lg:p-10"
+      >
+        <div
+          class="flex h-full flex-col overflow-hidden rounded-lg bg-panel font-mono text-[0.8125rem]/6 text-panel-foreground"
+          data-date={date}
+          data-live
+          data-requests={JSON.stringify(requests)}
+          data-service={service}
+        >
+          <div class="overflow-x-auto border-panel-border border-b p-4">
+            <div class="px-2 text-panel-muted">logixlysia({'{'}</div>
+            <button
+              aria-pressed="false"
+              class={toggle}
+              data-live-preset
+              type="button"
+            >
+              <span class="pl-4"
+                >preset: <span class="text-[#ffc799]" data-live-preset-label
+                  >'dev'</span
+                >,</span
+              >
+              <span class="ml-2 text-panel-muted/70 text-xs">← dev / prod</span>
+            </button>
+            <div class="px-2 pl-6 text-panel-muted">config: {'{'}</div>
+            {
+              service && (
+                <div class="px-2 pl-10 text-panel-muted">
+                  {'service: '}
+                  <span class="text-[#99ffe4]">{`'${service}'`}</span>,
+                </div>
+              )
+            }
+            <button
+              aria-pressed="false"
+              class={toggle}
+              data-live-toggle="exclude"
+              type="button"
+            >
+              <span class="pl-8"
+                ><span class="group-aria-pressed/t:hidden">// </span>{
+                  'logFilter: { exclude: ['
+                }<span class="text-[#99ffe4]">'/health'</span>{'] },'}</span
+              >
+            </button>
+            <button
+              aria-pressed="false"
+              class={toggle}
+              data-live-toggle="sampling"
+              type="button"
+            >
+              <span class="pl-8"
+                ><span class="group-aria-pressed/t:hidden">// </span>{
+                  'sampling: { head: { INFO: '
+                }<span class="text-[#a5d6ff]">10</span>{' } }'}</span
+              >
+            </button>
+            <div class="px-2 pl-6 text-panel-muted">{'}'}</div>
+            <div class="px-2 text-panel-muted">{'}'})</div>
+          </div>
+          <div
+            class="group/out relative min-h-0 flex-1 after:pointer-events-none after:absolute after:inset-y-0 after:right-0 after:w-12 after:bg-linear-to-l after:from-panel after:opacity-0 after:transition-opacity after:duration-150 after:ease-out data-more:after:opacity-100"
+            data-live-scroll
+          >
+            <ol
+              class="max-h-[19.5rem] overflow-auto overscroll-contain p-4"
+              data-live-out
+            >
+              {requests.length === 0 ? (
+                <li class={line} set:html={EMPTY_LINE} />
+              ) : (
+                requests.map(r => (
+                  <li class={line}>
+                    <span data-line set:html={prettyLine(r, service)} />
+                    <span class="text-panel-muted text-xs" data-reason />
+                  </li>
+                ))
+              )}
+            </ol>
+          </div>
+          <p
+            aria-live="polite"
+            class="border-panel-border border-t px-6 py-3 text-panel-muted text-xs tabular-nums"
+            data-live-count
+          >
+            {countLabel(requests.length, requests.length)}
+          </p>
+        </div>
+      </div>
     </div>
   </div>
 </section>
+
+<script>
+  import {
+    countLabel,
+    dropReason,
+    EMPTY_LINE,
+    jsonLine,
+    prettyLine,
+    requestIdFor
+  } from './hero-format'
+  import type { HeroRequest } from './hero-requests'
+
+  // The ClientRouter swaps the page in place, so the panel is wired on every
+  // page load, not once when the module runs.
+  const init = () => {
+  for (const root of document.querySelectorAll<HTMLElement>('[data-live]')) {
+    if (root.dataset.liveReady !== undefined) {
+      continue
+    }
+    root.dataset.liveReady = ''
+    const requests = JSON.parse(root.dataset.requests ?? '[]') as HeroRequest[]
+    const service = root.dataset.service ?? ''
+    const date = root.dataset.date ?? ''
+    const scroller = root.querySelector<HTMLElement>('[data-live-scroll]')
+    const out = root.querySelector<HTMLElement>('[data-live-out]')
+    const count = root.querySelector<HTMLElement>('[data-live-count]')
+    const preset = root.querySelector<HTMLButtonElement>('[data-live-preset]')
+    const presetLabel = root.querySelector<HTMLElement>(
+      '[data-live-preset-label]'
+    )
+    const toggles = [
+      ...root.querySelectorAll<HTMLButtonElement>('[data-live-toggle]')
+    ]
+    if (!(scroller && out && count && preset && presetLabel)) {
+      continue
+    }
+
+    const on = (name: string) =>
+      toggles.some(
+        t => t.dataset.liveToggle === name && t.ariaPressed === 'true'
+      )
+
+    // The fade on the right edge says a line runs on; it goes once the
+    // reader has scrolled to the end.
+    const updateFade = () => {
+      const more = out.scrollLeft + out.clientWidth < out.scrollWidth - 1
+      scroller.toggleAttribute('data-more', more)
+    }
+
+    // The format swap rewrites each line in place; a drop only flips
+    // classes, so the fade can run.
+    const build = () => {
+      const prod = preset.ariaPressed === 'true'
+      presetLabel.textContent = prod ? "'prod'" : "'dev'"
+      if (requests.length === 0) {
+        out.innerHTML = `<li>${EMPTY_LINE}</li>`
+        return
+      }
+      for (const [index, li] of [...out.children].entries()) {
+        const r = requests[index]
+        const body = li.querySelector('[data-line]')
+        if (r && body) {
+          body.innerHTML = prod ? jsonLine(r, date, service, requestIdFor(index)) : prettyLine(r, service)
+        }
+      }
+    }
+
+    const apply = () => {
+      let written = 0
+      for (const [index, li] of [...out.children].entries()) {
+        const r = requests[index]
+        if (!r) {
+          continue
+        }
+        const reason = dropReason(r, on('exclude'), on('sampling'))
+        if (!reason) {
+          written += 1
+        }
+        li.classList.toggle('opacity-30', Boolean(reason))
+        li.querySelector('[data-line]')?.classList.toggle(
+          'line-through',
+          Boolean(reason)
+        )
+        const tag = li.querySelector('[data-reason]')
+        if (tag) {
+          tag.textContent = reason
+        }
+      }
+      count.textContent = countLabel(written, requests.length)
+      updateFade()
+    }
+
+    preset.addEventListener('click', () => {
+      preset.ariaPressed = preset.ariaPressed === 'true' ? 'false' : 'true'
+      build()
+      apply()
+    })
+    for (const button of toggles) {
+      button.addEventListener('click', () => {
+        button.ariaPressed = button.ariaPressed === 'true' ? 'false' : 'true'
+        apply()
+      })
+    }
+    out.addEventListener('scroll', updateFade, { passive: true })
+    const observer = new ResizeObserver(updateFade)
+    observer.observe(out)
+    document.addEventListener('astro:before-swap', () => observer.disconnect(), {
+      once: true
+    })
+    updateFade()
+  }
+  }
+  document.addEventListener('astro:page-load', init)
+</script>
