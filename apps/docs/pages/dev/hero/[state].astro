@@ -1,0 +1,100 @@
+---
+// Dev-only: renders the home hero with each fixture, one page per state
+// (/dev/hero/demo, /worst, /empty, /one, /long). A production build emits
+// none of them.
+import data from 'blume:data'
+import PageLayout from 'blume/components/layout/PageLayout.astro'
+import '../../../styles/home.css'
+
+import Hero from '../../../components/home/hero.astro'
+import { heroRequests, heroService } from '../../../components/home/hero-requests'
+import {
+  longRequests,
+  oneRequest,
+  worstRequests,
+  worstService,
+  worstVersion
+} from '../../../components/home/hero-requests.worst'
+import { getLatestVersion, getReleaseUrl } from '../../../lib/version'
+
+const states = {
+  demo: { label: 'Demo data', requests: heroRequests, service: heroService, version: getLatestVersion() },
+  worst: { label: 'Worst case', requests: worstRequests, service: worstService, version: worstVersion },
+  empty: { label: 'Empty', requests: [], service: heroService, version: getLatestVersion() },
+  one: { label: 'One', requests: oneRequest, service: heroService, version: getLatestVersion() },
+  long: { label: '40 rows', requests: longRequests, service: heroService, version: getLatestVersion() }
+}
+type State = keyof typeof states
+
+export const getStaticPaths = () =>
+  import.meta.env.PROD
+    ? []
+    : ['demo', 'worst', 'empty', 'one', 'long'].map(state => ({
+        params: { state }
+      }))
+
+const key = Astro.params.state as State
+const state = states[key]
+const { config } = data
+---
+
+<PageLayout
+  analytics={[]}
+  appleIcon={config.appleIcon}
+  banner={config.banner}
+  favicon={config.favicon}
+  fontCssVars={data.fontCssVars}
+  logo={config.logo}
+  navigation={data.navigation}
+  ogEnabled={false}
+  page={{ description: 'Hero data states', title: 'Hero data states | Logixlysia' }}
+  searchEnabled={config.search.enabled}
+  site={{ description: 'Hero data states', title: config.title }}
+  siteUrl={config.site}
+  themeMode={config.theme.mode}
+>
+  <Hero
+    releaseUrl={getReleaseUrl(state.version)}
+    requests={state.requests}
+    service={state.service}
+    version={state.version}
+  />
+
+  <nav aria-label="Data states" class="data-toggle">
+    {Object.entries(states).map(([name, s]) => (
+      <a aria-current={name === key ? 'true' : undefined} href={`/dev/hero/${name}`}>{s.label}</a>
+    ))}
+  </nav>
+</PageLayout>
+
+<style is:global>
+  .data-toggle {
+    position: fixed;
+    bottom: 16px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 2147483647;
+    display: flex;
+    gap: 2px;
+    padding: 3px;
+    border-radius: 8px;
+    background: #e5e5e5;
+    font: 12px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    white-space: nowrap;
+    max-width: calc(100vw - 16px);
+    overflow-x: auto;
+  }
+
+  .data-toggle a {
+    padding: 6px 10px;
+    border-radius: 6px;
+    color: #525252;
+    text-decoration: none;
+  }
+
+  .data-toggle a[aria-current] {
+    background: #fff;
+    color: #171717;
+    box-shadow: 0 1px 2px rgb(0 0 0 / 0.12);
+  }
+</style>
