@@ -118,10 +118,16 @@ export const prettyLine = (r: HeroRequest, service: string): string => {
   ].join('')
 }
 
+// The prod preset turns requestId on, which puts a UUID into each line's
+// context; fixed ones keep the preview the same on every visit.
+export const requestIdFor = (index: number): string =>
+  `0193b2c4-5e6f-4a7b-8c9d-${String(index + 1).padStart(12, '0')}`
+
 export const jsonLine = (
   r: HeroRequest,
   date: string,
-  service: string
+  service: string,
+  requestId: string
 ): string =>
   `<span class="${tone.muted}">${escapeHtml(
     JSON.stringify({
@@ -134,7 +140,8 @@ export const jsonLine = (
         url: `http://localhost${r.path}`
       },
       status: r.status,
-      durationMs: r.durationMs
+      durationMs: r.durationMs,
+      context: { requestId }
     })
   )}</span>`
 
