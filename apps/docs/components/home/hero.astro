@@ -172,11 +172,19 @@ const line =
     dropReason,
     EMPTY_LINE,
     jsonLine,
-    prettyLine
+    prettyLine,
+    requestIdFor
   } from './hero-format'
   import type { HeroRequest } from './hero-requests'
 
+  // The ClientRouter swaps the page in place, so the panel is wired on every
+  // page load, not once when the module runs.
+  const init = () => {
   for (const root of document.querySelectorAll<HTMLElement>('[data-live]')) {
+    if (root.dataset.liveReady !== undefined) {
+      continue
+    }
+    root.dataset.liveReady = ''
     const requests = JSON.parse(root.dataset.requests ?? '[]') as HeroRequest[]
     const service = root.dataset.service ?? ''
     const date = root.dataset.date ?? ''
@@ -219,7 +227,7 @@ const line =
         const r = requests[index]
         const body = li.querySelector('[data-line]')
         if (r && body) {
-          body.innerHTML = prod ? jsonLine(r, date, service) : prettyLine(r, service)
+          body.innerHTML = prod ? jsonLine(r, date, service, requestIdFor(index)) : prettyLine(r, service)
         }
       }
     }
@@ -261,7 +269,13 @@ const line =
       })
     }
     out.addEventListener('scroll', updateFade, { passive: true })
-    new ResizeObserver(updateFade).observe(out)
+    const observer = new ResizeObserver(updateFade)
+    observer.observe(out)
+    document.addEventListener('astro:before-swap', () => observer.disconnect(), {
+      once: true
+    })
     updateFade()
   }
+  }
+  document.addEventListener('astro:page-load', init)
 </script>
