@@ -35,61 +35,82 @@ const inverse = tone === 'inverse'
     ]}
   >
     <span class="relative size-4">
-      <svg
-        aria-hidden="true"
-        class="size-4 transition-[opacity,scale,filter] duration-200 ease-out-strong group-data-copied:scale-50 group-data-copied:opacity-0 group-data-copied:blur-[4px]"
-        fill="none"
-        stroke="currentColor"
-        stroke-linecap="round"
-        stroke-linejoin="round"
-        stroke-width="2"
-        viewBox="0 0 24 24"
+      <span
+        class="absolute inset-0 grid place-items-center transition-[opacity,scale] duration-200 ease-out-strong group-data-copied:scale-50 group-data-copied:opacity-0 motion-reduce:transition-none"
       >
-        <rect height="13" rx="2" width="13" x="8" y="8"></rect>
-        <path d="M5 16V5a1 1 0 0 1 1-1h11"></path>
-      </svg>
-      <svg
-        aria-hidden="true"
-        class="absolute inset-0 size-4 scale-50 opacity-0 blur-[4px] transition-[opacity,scale,filter] duration-200 ease-out-strong group-data-copied:scale-100 group-data-copied:opacity-100 group-data-copied:blur-0"
-        fill="none"
-        stroke="currentColor"
-        stroke-linecap="round"
-        stroke-linejoin="round"
-        stroke-width="2"
-        viewBox="0 0 24 24"
+        <svg
+          aria-hidden="true"
+          class="size-4"
+          fill="none"
+          stroke="currentColor"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          stroke-width="2"
+          viewBox="0 0 24 24"
+        >
+          <rect height="13" rx="2" width="13" x="8" y="8"></rect>
+          <path d="M5 16V5a1 1 0 0 1 1-1h11"></path>
+        </svg>
+      </span>
+      <span
+        class="absolute inset-0 grid place-items-center scale-50 opacity-0 transition-[opacity,scale] duration-200 ease-out-strong group-data-copied:scale-100 group-data-copied:opacity-100 motion-reduce:transition-none"
       >
-        <path d="M5 12l5 5L20 7"></path>
-      </svg>
+        <svg
+          aria-hidden="true"
+          class="size-4"
+          fill="none"
+          stroke="currentColor"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          stroke-width="2"
+          viewBox="0 0 24 24"
+        >
+          <path d="M5 12l5 5L20 7"></path>
+        </svg>
+      </span>
     </span>
   </button>
   <span class="sr-only" data-copy-status role="status"></span>
 </div>
 
 <script>
-  for (const block of document.querySelectorAll<HTMLElement>('[data-copy]')) {
-    const button = block.querySelector('button')
-    const status = block.querySelector('[data-copy-status]')
-    if (!button) {
-      continue
-    }
-    let timeout: ReturnType<typeof setTimeout> | undefined
-    button.addEventListener('click', async () => {
-      const value = block.dataset.copy
-      if (!value) {
-        return
+  // The ClientRouter swaps pages in place, so the buttons are wired on every
+  // page load rather than once.
+  const init = () => {
+    for (const block of document.querySelectorAll<HTMLElement>('[data-copy]')) {
+      const button = block.querySelector('button')
+      const status = block.querySelector('[data-copy-status]')
+      if (!button || block.dataset.copyReady !== undefined) {
+        continue
       }
-      await navigator.clipboard.writeText(value)
-      button.dataset.copied = ''
-      if (status) {
-        status.textContent = 'Copied'
-      }
-      clearTimeout(timeout)
-      timeout = setTimeout(() => {
-        delete button.dataset.copied
-        if (status) {
-          status.textContent = ''
+      block.dataset.copyReady = ''
+      let timeout: ReturnType<typeof setTimeout> | undefined
+      button.addEventListener('click', async () => {
+        const value = block.dataset.copy
+        if (!value) {
+          return
         }
-      }, 1200)
-    })
+        try {
+          await navigator.clipboard.writeText(value)
+        } catch {
+          if (status) {
+            status.textContent = 'Copy failed'
+          }
+          return
+        }
+        button.dataset.copied = ''
+        if (status) {
+          status.textContent = 'Copied'
+        }
+        clearTimeout(timeout)
+        timeout = setTimeout(() => {
+          delete button.dataset.copied
+          if (status) {
+            status.textContent = ''
+          }
+        }, 1200)
+      })
+    }
   }
+  document.addEventListener('astro:page-load', init)
 </script>
