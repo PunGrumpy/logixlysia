@@ -1,5 +1,59 @@
 # Implementation Plans
 
+## December 2026 twentieth pass, set A (290–297): card numbers, a body that fails to parse, `redactKeys` mistakes, `mergeContext(null)`, a body-less `HttpError`, boxed values, one process per log file, job names
+
+Written on 2026-12-15 from a read-only audit of the plugin core at commit `612274d`. The maintainer sent the same request to three sessions on this machine, and they split the work by area. Set A (this section, plans 290–297, branches `improve/p20a-*`) took the plugin core: the plugin entry, config, context, logger, output, sampling, utils, errors and enrichers. Set B (plans 310–329) took the adapters, `ai.ts`, `desertant.ts`, `testing.ts`, OpenTelemetry and the direction lane. Set C (plans 330–349) took CI, scripts, test infrastructure, dependencies and the docs site. A finding outside a set's area went to the owning session with its evidence. Each set records itself in its own section from its own docs pull request. Nobody pushed to another set's branch, and nothing was force-pushed. The sibling logging library the maintainer named as the reference is named only on the comparison and migration pages, by request.
+
+### Execution order & status
+
+| Plan | Title | Priority | Effort | Depends on | Status |
+| --- | --- | --- | --- | --- | --- |
+| [290](290-cards-not-ids-timestamps-or-uuids.md) | `autoRedact` masks card numbers, not numeric ids, millisecond timestamps or UUIDs | P1 | S | — | DONE — [PR #857](https://github.com/PunGrumpy/logixlysia/pull/857) — squash-merged as `7c69e8f` |
+| [291](291-a-parse-error-does-not-log-the-body.md) | A request body that fails to parse is not copied into the error line | P1 | S | — | DONE — [PR #855](https://github.com/PunGrumpy/logixlysia/pull/855) — squash-merged as `0a05bfb`; narrowed in review, see below |
+| [292](292-redact-keys-fail-loudly.md) | A `redactKeys` entry that cannot work says so, instead of crashing or doing nothing | P1 | S | 290 (same file) | DONE — [PR #865](https://github.com/PunGrumpy/logixlysia/pull/865) — squash-merged as `484232a` |
+| [293](293-merge-context-ignores-a-non-object.md) | `log.mergeContext(null)` is ignored instead of failing the request | P2 | S | — | DONE — [PR #858](https://github.com/PunGrumpy/logixlysia/pull/858) — squash-merged as `7e59732` |
+| [294](294-http-error-body-names-the-status-sent.md) | An `HttpError` with a body-less status says 500 in the body it sends as 500 | P3 | S | — | DONE — [PR #859](https://github.com/PunGrumpy/logixlysia/pull/859) — squash-merged as `230a07c` |
+| [295](295-a-boxed-value-prints-as-json-prints-it.md) | A boxed string or number prints the same way next to an `Error` as alone | P3 | S | — | DONE — [PR #862](https://github.com/PunGrumpy/logixlysia/pull/862) — squash-merged as `2103748` |
+| [296](296-one-process-per-log-file.md) | The docs say each process needs its own log file | P2 | S | — | DONE — [PR #863](https://github.com/PunGrumpy/logixlysia/pull/863) — squash-merged as `2dfade6` |
+| [297](297-job-and-fork-names-are-written-as-given.md) | A job or fork name is written as given, not rewritten as a URL path | P2 | S | — | DONE — [PR #872](https://github.com/PunGrumpy/logixlysia/pull/872) — squash-merged as `e679864` |
+
+Status values: TODO | IN PROGRESS | DONE | BLOCKED (with one-line reason) | REJECTED (with one-line rationale)
+
+The plan files are kept as they were handed out.
+
+**Review record.** One executor per plan, each on its own branch and worktree, at most two at a time on a shared machine. Each executor that changed `src/` proved its new tests fail on `main`'s source and pass on the branch. The advisor read every diff before pushing it. No independent reviewer ran. CodeRabbit reviewed #855 (no actionable comments) and hit its review limit on every other pull request.
+
+- **290.** The audit found UUIDs; set B's core lane found the larger case, numeric ids and millisecond timestamps (about one in ten passed Luhn). The plan took both. A window now needs a listed network's prefix and length, and UUIDs are skipped. Three table rows used Luhn-valid numbers with no network prefix and now use a listed network's number. A card from an unlisted network (UATP, prefix `1`) is no longer masked.
+- **291.** The first version shortened the cause of every 4xx error. The advisor sent it back: a `defineErrors` 402 that wraps a payment error attaches its cause on purpose. The merged rule covers parse errors only. Then "Test on Elysia rc" and "next" failed. Elysia 2's `ParseError` sets `code: 'parse'`, lower case, and 1.x sets `'PARSE'`, so the check ignores case.
+- **292.** pino's path parser has no escapes, so the plan's `JSON.stringify` quoting either threw or silently matched nothing. A key is bracketed with the quote it does not hold. A key pino cannot express gets no pino path, and the plugin's own key masking covers it. `redactKeys` without `autoRedact` warns instead of throwing, because one shared list under `preset: isProd ? 'prod' : 'dev'` is common.
+- **293.** All crashing paths, enrichers included, went through the store's `mergeContext`, so one guard covers them.
+- **295.** The plan's fallback for a throwing override wrote the box's characters one by one. The throw goes to the replacer's existing catch, so the value becomes `[Unserializable]`.
+- **296.** The executor confirmed the claim in `file-sink.ts` and `rotation-manager.ts` and narrowed it. Without `compress`, the other processes' lines land in the renamed file rather than being lost.
+- **297.** The adapters' default message body and the memory transport re-parsed `request.url`, so they needed the fix too (two lines in set B's `adapters/shared.ts`, announced to set B). `logFilter` path rules still skip jobs, as documented, and the changeset says so.
+
+**Merge notes.** Every pull request merged by squash with the admin bypass the maintainer authorised for this run, once lint, typecheck, the suite, the Elysia `rc` and `next` suites, the Node 22 job and CodeQL were green on its final head. No human reviewed any of them before they merged.
+
+- `code/snyk` failed on every head with "Code test limit reached", a quota error, not a finding.
+- Capy was out of credits on every pull request.
+
+### Deferred findings (vetted, not planned this round)
+
+- **A `Request` object reused across dispatches is timed and closed by its first dispatch.** `requestStarts` (`src/index.ts:106`) is shared by every instance and keyed by the `Request`, and `finishRequest` returns at once for a closed record (`:794`). An outer app that waits 300 ms and forwards the same `Request` to another app's `handle()` logs the inner line as 307 ms. With one plugin instance on both apps, the outer line is lost. `app.handle(req)` twice with one `Request` logs nothing the second time. M, MED risk: this multi-instance code took four review rounds in plan 152, and set B's streamed-response plan edits the same function.
+- **A dotted `redactKeys` entry** (`'context.userId'`) masks `store.pino`, where it is a pino path, but not the plugin's own lines, which compare one key at a time. Carried from the nineteenth pass. S–M.
+- **The file sink can overshoot `maxSize` once on first open.** Set B's lane judged it low impact. S.
+- **Several processes rotating one file** lose lines with `compress: true`. 296 documents the limit. A fix needs a cross-process lock or a single writer.
+
+### Findings considered and rejected
+
+- **Throwing when `redactKeys` is set without `autoRedact`**, as `redactPatterns` does: it would break a config that shares one list between a `dev` and a `prod` preset. 292 warns instead.
+- **Cutting every 4xx cause to its name** (291's first version): it hides causes apps attach on purpose.
+- **`redactKeys: ['*']` masks every top-level value on `store.pino`**, because pino reads `*` as a wildcard. It does what the entry asks.
+- The core lanes also re-checked the nineteenth pass's `snapshotMeta` and `useLogger()` in `onAfterResponse` items. Neither is reachable through the plugin on the versions installed here; see set B's section.
+
+### Not audited this run
+
+The adapters, CI and docs site (sets B and C); Elysia 2 except through CI; real vendor backends. Every timing in this section comes from a shared machine running three sessions.
+
 ## December 2026 nineteenth pass, first set (260–277): `null` options, adapter error text, validation error summaries, rescued lines, `redactKeys`, forks outside a request, the Datadog site, anonymous PostHog events, concurrent adapter requests, timing tests, the coverage gate, the docs checker, memory records, AI tool calls, Sentry Issues, `defineErrors` links and meta, the comparison pages, Elysia rc.9
 
 Written on 2026-12-11 from a read-only audit of this repository at commit `1f3f0d3`, with each plan stamped at the `main` it was branched from. The maintainer's request again ran in two sessions on the same machine. This session took plans 260–277 on branches `improve/p19-*`. The other session took plans 278–289 on branches `improve/p19b-*` and records them in its own section from its own docs pull request. Whichever of the two docs pull requests merges second merges `main` into its branch. Neither session pushed to a branch of the other. The sibling logging library the maintainer named as the reference is named only on the comparison and migration pages, by request.
