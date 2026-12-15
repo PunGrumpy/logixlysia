@@ -486,6 +486,87 @@ describe('redactString', () => {
   })
 })
 
+const HEX_DIGITS = '0123456789abcdef'
+
+/** Version 4 UUIDs from a fixed Park-Miller seed, so every run checks the same ones. */
+const seededUuids = (count: number): string[] => {
+  let state = 20_261_215
+  // The top 4 of the generator's 31 bits.
+  const nextNibble = (): number => {
+    state = (state * 48_271) % 2_147_483_647
+    return Math.floor(state / 134_217_728)
+  }
+  const uuids: string[] = []
+  for (let i = 0; i < count; i += 1) {
+    let hex = ''
+    for (let nibble = 0; nibble < 32; nibble += 1) {
+      let value = nextNibble()
+      if (nibble === 12) {
+        value = 4
+      } else if (nibble === 16) {
+        value = 8 + (value % 4)
+      }
+      hex += HEX_DIGITS.charAt(value)
+    }
+    uuids.push(
+      [
+        hex.slice(0, 8),
+        hex.slice(8, 12),
+        hex.slice(12, 16),
+        hex.slice(16, 20),
+        hex.slice(20)
+      ].join('-')
+    )
+  }
+  return uuids
+}
+
+describe('redactString: card numbers', () => {
+  // Its last two groups join into 16 digits that pass the Luhn check.
+  const uuid = 'c2b432a3-1d2c-415a-9013-486465219787'
+  // Its first three groups join into a Luhn-valid Visa number.
+  const visaShapedUuid = '41234567-8901-4238-9abc-def012345678'
+
+  test('keeps a UUID whose digit groups pass the Luhn check', () => {
+    for (const id of [uuid, visaShapedUuid]) {
+      expect(redactString(id)).toBe(id)
+      expect(redactString(id.toUpperCase())).toBe(id.toUpperCase())
+      expect(redactString(`request ${id} failed`)).toBe(`request ${id} failed`)
+      expect(redactString(`/orders/${id}`)).toBe(`/orders/${id}`)
+    }
+  })
+
+  test('keeps every UUID in a seeded sample', () => {
+    const changed: string[] = []
+    for (const id of seededUuids(200_000)) {
+      if (redactString(id) !== id) {
+        changed.push(id)
+      }
+    }
+    expect(changed).toEqual([])
+  })
+
+  test('keeps numeric ids and millisecond timestamps that pass the Luhn check', () => {
+    for (const id of [
+      '1191168947441893407',
+      '1734220800000',
+      '123456789012345671'
+    ]) {
+      expect(redactString(id)).toBe(id)
+      expect(redactString(`job finished at ${id}`)).toBe(
+        `job finished at ${id}`
+      )
+    }
+  })
+
+  test('redacts a card written next to a UUID and keeps the UUID', () => {
+    expect(redactString(`id ${uuid} card 4111 1111 1111 1111`)).toBe(
+      `id ${uuid} card [REDACTED]`
+    )
+    expect(redactString(`4111111111111111-${uuid}`)).toBe(`[REDACTED]-${uuid}`)
+  })
+})
+
 describe('redactString: query values by name', () => {
   test('masks a signature and a token in a URL quoted in an error message', () => {
     const signature = 'ab'.repeat(32)
