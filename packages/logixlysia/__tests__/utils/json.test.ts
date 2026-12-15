@@ -140,6 +140,33 @@ describe('stringifyForLog', () => {
     )
   })
 
+  test('writes a box with its own toString or valueOf as JSON does, next to an Error or not', () => {
+    const masked = Object.assign(new Object('hunter2'), {
+      toString: () => '***'
+    })
+    const shifted = Object.assign(new Object(5), { valueOf: () => 7 })
+    const alone = stringifyForLog({ n: shifted, s: masked })
+    expect(alone).toBe(JSON.stringify({ n: shifted, s: masked }))
+    expect(alone).toBe('{"n":7,"s":"***"}')
+    expect(stringifyForLog({ n: shifted, s: masked, e: new Error('e') })).toBe(
+      '{"n":7,"s":"***","e":{"message":"e","name":"Error"}}'
+    )
+  })
+
+  test('replaces a box whose toString throws with "[Unserializable]"', () => {
+    const broken = Object.assign(new Object('hunter2'), {
+      toString: () => {
+        throw new Error('no')
+      }
+    })
+    expect(stringifyForLog({ ok: 1, s: broken })).toBe(
+      '{"ok":1,"s":"[Unserializable]"}'
+    )
+    expect(stringifyForLog({ ok: 1, s: broken, e: new Error('e') })).toBe(
+      '{"ok":1,"s":"[Unserializable]","e":{"message":"e","name":"Error"}}'
+    )
+  })
+
   test('writes an object whose tag cannot be read next to an Error', () => {
     const tagThrows = {
       get [Symbol.toStringTag](): string {

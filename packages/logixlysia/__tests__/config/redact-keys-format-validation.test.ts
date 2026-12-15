@@ -1,5 +1,28 @@
 import { describe, expect, test } from 'bun:test'
+import { Elysia } from 'elysia'
+import { logixlysia } from '../../src'
 import { resolveOptions } from '../../src/config/resolve-options'
+import type { Options } from '../../src/interfaces'
+import { spyConsole } from '../_helpers/console'
+
+const NO_EFFECT_WARNING =
+  'logixlysia: redactKeys has no effect without autoRedact: true'
+
+const warningsFrom = async (
+  config: Options['config']
+): Promise<unknown[][]> => {
+  const { spies, restore } = spyConsole(['warn'])
+  try {
+    const app = new Elysia()
+      .use(logixlysia({ config: { disableFileLogging: true, ...config } }))
+      .get('/', () => 'ok')
+    await app.handle(new Request('http://localhost/'))
+    await app.handle(new Request('http://localhost/'))
+    return spies.warn.mock.calls
+  } finally {
+    restore()
+  }
+}
 
 describe('redactKeys and customLogFormat validation at startup', () => {
   test('rejects a string in place of a redactKeys array', () => {
@@ -62,5 +85,38 @@ describe('redactKeys and customLogFormat validation at startup', () => {
     ).toThrow(
       'logixlysia: invalid redactKeys config — must be an array of strings, got string'
     )
+  })
+
+  for (const preset of [undefined, 'prod'] as const) {
+    for (const empty of ['', '  ']) {
+      test(`rejects an empty redactKeys entry ${JSON.stringify(empty)} with preset ${preset}`, () => {
+        expect(() =>
+          resolveOptions({ config: { redactKeys: ['ssn', empty] }, preset })
+        ).toThrow(
+          'logixlysia: invalid redactKeys config — redactKeys[1] is empty'
+        )
+        expect(() =>
+          logixlysia({ config: { redactKeys: ['ssn', empty] }, preset })
+        ).toThrow(
+          'logixlysia: invalid redactKeys config — redactKeys[1] is empty'
+        )
+      })
+    }
+  }
+
+  test('warns once per plugin when redactKeys is set without autoRedact', async () => {
+    expect(await warningsFrom({ redactKeys: ['customerSsn'] })).toEqual([
+      [NO_EFFECT_WARNING]
+    ])
+  })
+
+  test('does not warn when autoRedact is on', async () => {
+    expect(
+      await warningsFrom({ autoRedact: true, redactKeys: ['customerSsn'] })
+    ).toEqual([])
+  })
+
+  test('does not warn for an empty redactKeys list', async () => {
+    expect(await warningsFrom({ redactKeys: [] })).toEqual([])
   })
 })

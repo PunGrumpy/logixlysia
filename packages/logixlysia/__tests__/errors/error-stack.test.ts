@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
-import { Elysia } from 'elysia'
+import { Elysia, ParseError } from 'elysia'
 import { flushLogixlysia, HttpError, logixlysia } from '../../src'
 import type { Options } from '../../src/interfaces'
 import { normalizeLoggedError } from '../../src/utils/error'
@@ -75,6 +75,52 @@ describe('error stack on transports', () => {
 
     expect(typeof cause.stack).toBe('string')
     expect(cause.stack).not.toBe(error.stack)
+  })
+
+  test('a body parse error logs its cause by name only', () => {
+    const parseFailure = new ParseError(
+      new SyntaxError('Unexpected identifier "hunter2secret"')
+    )
+
+    const { error } = normalizeLoggedError(parseFailure, false)
+
+    expect(error.cause).toEqual({ name: 'SyntaxError' })
+    expect(JSON.stringify(error)).not.toContain('hunter2secret')
+  })
+
+  test('a body parse error keeps its full cause with logErrorPayload on', () => {
+    const parseFailure = new ParseError(
+      new SyntaxError('Unexpected identifier "hunter2secret"')
+    )
+
+    const { error } = normalizeLoggedError(parseFailure, true)
+    const cause = error.cause as Record<string, unknown>
+
+    expect(cause.name).toBe('SyntaxError')
+    expect(cause.message).toBe('Unexpected identifier "hunter2secret"')
+  })
+
+  test('a 4xx HttpError keeps the message of its cause', () => {
+    const { error } = normalizeLoggedError(
+      new HttpError(402, 'Card declined', {
+        cause: new Error('issuer said do_not_honor')
+      }),
+      false
+    )
+    const cause = error.cause as Record<string, unknown>
+
+    expect(cause.message).toBe('issuer said do_not_honor')
+  })
+
+  test('a 5xx error keeps the message and stack of its cause', () => {
+    const { error } = normalizeLoggedError(
+      new HttpError(500, 'x', { cause: new Error('db timeout') }),
+      false
+    )
+    const cause = error.cause as Record<string, unknown>
+
+    expect(cause.message).toBe('db timeout')
+    expect(typeof cause.stack).toBe('string')
   })
 
   test('a throwing route sends the stack to a transport', async () => {

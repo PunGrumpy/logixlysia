@@ -27,7 +27,7 @@ Logixlysia is a monorepo managed with bun workspaces and Turbo:
 4. Create a new branch for your feature or bug fix: `git checkout -b feature/your-feature-name`
 5. Make your changes
 6. Run the checks in [Verify your work](#verify-your-work)
-7. Add a changeset if you changed `packages/logixlysia/src/` (see [Changesets](#changesets))
+7. Add a changeset if you changed what the package ships (see [Changesets](#changesets))
 8. Commit your changes with a Conventional Commit message, for example `fix(output): handle empty log paths`
 9. Push to your fork
 10. Submit a Pull Request
@@ -66,7 +66,7 @@ Also check that your change works with different log levels and configurations, 
 
 ## Changesets
 
-We use [Changesets](https://github.com/changesets/changesets) to manage versions and changelogs. A change under `packages/logixlysia/src/` needs a changeset: a file named `.changeset/<slug>.md` with `'logixlysia': patch` or `'logixlysia': minor` in its front matter. `bun run lint` fails without one.
+We use [Changesets](https://github.com/changesets/changesets) to manage versions and changelogs. A change to what the package ships needs a changeset. That covers `src/` and `bunup.config.ts` in `packages/logixlysia`, and every field of its `package.json` except `version`, `devDependencies` and `scripts`. A changeset is a file named `.changeset/<slug>.md` with `'logixlysia': patch` or `'logixlysia': minor` in its front matter. `bun run lint` fails without one.
 
 1. Run `bun changeset` in the root directory, or write the file by hand
 2. Select `logixlysia` and choose the version bump
@@ -84,7 +84,7 @@ Commit messages follow [Conventional Commits](https://www.conventionalcommits.or
 - Keep changes focused and atomic
 - Follow existing code style and conventions
 - Include tests if applicable
-- **Add a changeset if you changed anything under `packages/logixlysia/src/`**
+- **Add a changeset if you changed what the package ships** (see [Changesets](#changesets))
 - Update documentation as needed
 - Ensure the checks in [Verify your work](#verify-your-work) pass
 - Use Conventional Commit messages

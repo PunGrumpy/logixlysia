@@ -26,6 +26,11 @@ const SERVER_ERROR_MIN = 500
 // V8 and Bun print `at fn (file:line:col)`, or `at file:line:col` without a name.
 const STACK_FRAME =
   /^\s*at (?:(?:async )?(?<name>.+?) \()?(?<file>.+?):(?<line>\d+):(?<column>\d+)\)?$/u
+// Sentry's own JavaScript SDK reads at most 1024 characters of a line and
+// 50 frames. A longer line is never a frame, and the expression above takes
+// time quadratic in the length of a line it does not match.
+const MAX_STACK_LINE_LENGTH = 1024
+const MAX_STACK_FRAMES = 50
 
 export interface SentryTransportOptions extends BatchTransportOptions {
   /**
@@ -101,10 +106,13 @@ interface SentryFrame {
   lineno: number
 }
 
-/** Frames oldest first, as Sentry wants them. Lines that are not frames are skipped. */
+/** The innermost 50 frames, oldest first, as Sentry wants them. Lines that are not frames, or are too long to be, are skipped. */
 const parseStack = (stack: string): SentryFrame[] => {
   const frames: SentryFrame[] = []
   for (const line of stack.split('\n')) {
+    if (line.length > MAX_STACK_LINE_LENGTH) {
+      continue
+    }
     const match = STACK_FRAME.exec(line)
     if (!match) {
       continue
@@ -126,6 +134,9 @@ const parseStack = (stack: string): SentryFrame[] => {
       ),
       lineno: Number(lineno)
     })
+    if (frames.length === MAX_STACK_FRAMES) {
+      break
+    }
   }
   return frames.toReversed()
 }

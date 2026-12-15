@@ -654,6 +654,8 @@ interface Batch {
   controller: AbortController
   ended: boolean
   entries: LogEntry[]
+  /** `holdsBegun` when this batch's current attempt started. */
+  holdsAtAttempt: number
   /** How many entries had left the buffer before this batch. */
   start: number
 }
@@ -918,6 +920,8 @@ export const createBatchQueue = (input: {
   let loggedAfterExit = 0
   /** Until then the queue starts no send on its own, as a `Retry-After` asked. */
   let heldUntil = 0
+  /** How many `Retry-After` answers have set the hold so far. */
+  let holdsBegun = 0
   const onHold = (): boolean => Date.now() < heldUntil
   /** Whether the queue starts no send on its own except on its timer. */
   const holdsOwnSends = (): boolean => onHold() || exitBudget.spent
@@ -938,6 +942,7 @@ export const createBatchQueue = (input: {
       controller: new AbortController(),
       ended: false,
       entries,
+      holdsAtAttempt: holdsBegun,
       start: taken
     }
     taken += entries.length
@@ -1000,7 +1005,13 @@ export const createBatchQueue = (input: {
       return false
     }
     batch.ended = true
-    if (end.outcome === 'delivered' && onHold()) {
+    // A request already on the wire when the hold began says nothing
+    // about the backend's answer to a request sent after it.
+    if (
+      end.outcome === 'delivered' &&
+      onHold() &&
+      batch.holdsAtAttempt === holdsBegun
+    ) {
       heldUntil = 0
       if (timer) {
         // It was armed for the end of the hold.
@@ -1074,7 +1085,10 @@ export const createBatchQueue = (input: {
       const { signal } = batch.controller
       const rejected = await input.send(batch.entries, {
         signal,
-        sleep: ms => sleep(ms, signal)
+        sleep: async ms => {
+          await sleep(ms, signal)
+          batch.holdsAtAttempt = holdsBegun
+        }
       })
       endBatch(batch, { outcome: 'delivered', rejected: rejected || undefined })
     } catch (error) {
@@ -1083,6 +1097,7 @@ export const createBatchQueue = (input: {
           ? (error as { retryAfterMs?: unknown }).retryAfterMs
           : undefined
       if (typeof retryAfterMs === 'number' && retryAfterMs > 0) {
+        holdsBegun += 1
         // A shorter answer from a request that was already in flight does not
         // cut short a longer hold.
         heldUntil = Math.max(
