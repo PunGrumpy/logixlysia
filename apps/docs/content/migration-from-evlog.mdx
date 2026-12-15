@@ -33,7 +33,7 @@ new Elysia().use(
 
 ## Route filters, redaction and serverless delivery
 
-evlog's `include` and `exclude` map to `config.logFilter.include` and `config.logFilter.exclude`. In Logixlysia `exclude` beats `include`, and the verdict covers every line the request writes, not only the access line. See [Choosing which routes are logged](/docs/features/filtering#choosing-which-routes-are-logged).
+evlog's `include` and `exclude` map to `config.logFilter.include` and `config.logFilter.exclude`. In both, `exclude` beats `include`. In Logixlysia the verdict covers every line the request writes, not only the access line. See [Choosing which routes are logged](/docs/features/filtering#choosing-which-routes-are-logged).
 
 evlog's `redact: true` maps to `config.autoRedact: true`, which the `prod` preset turns on for you. Put your own key names in `redactKeys` and your own value shapes in `redactPatterns`. See [`autoRedact`](/docs/configuration#autoredact).
 
