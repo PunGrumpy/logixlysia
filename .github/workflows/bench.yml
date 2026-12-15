@@ -80,16 +80,22 @@ jobs:
           bun install --frozen-lockfile
           bun run build --filter logixlysia
           cd packages/bench
+          cp -R .baseline "$RUNNER_TEMP/bench-base"
+          # Without this the step takes tee's status and a crash passes.
+          set -o pipefail
           BENCH_BASELINE=compare bun x vitest bench --run ${FILTER:+-t "$FILTER"} \
             --reporter=default --reporter=json \
             --outputFile.json="$RUNNER_TEMP/bench-head.json" \
             2>&1 | tee "$RUNNER_TEMP/bench-compare.txt"
-          cp -R .baseline "$RUNNER_TEMP/bench-base"
       - name: 📝 Write job summary
+        if: always()
         env:
           BASE_SHA: ${{ steps.refs.outputs.base }}
           HEAD_SHA: ${{ steps.refs.outputs.head }}
         run: |
+          if [ ! -f "$RUNNER_TEMP/bench-compare.txt" ]; then
+            exit 0
+          fi
           {
             echo "## Bench: base \`${BASE_SHA}\` vs head \`${HEAD_SHA}\`"
             echo
