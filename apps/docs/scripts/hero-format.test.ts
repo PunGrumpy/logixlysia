@@ -58,7 +58,9 @@ const requestOf = (path: string, status: number): unknown => {
     'api',
     'id-1'
   )
-  const text = html.replaceAll(/<[^>]*>/gu, '').replaceAll('&#34;', '"')
+  const text = html
+    .slice(html.indexOf('>') + 1, html.lastIndexOf('<'))
+    .replaceAll('&#34;', '"')
   return JSON.parse(text).request
 }
 
