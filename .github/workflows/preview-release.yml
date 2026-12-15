@@ -54,7 +54,7 @@ jobs:
         run: |
           max_attempts=4
           for attempt in $(seq 1 "$max_attempts"); do
-            if bun x pkg-pr-new publish ./packages/logixlysia; then
+            if bun x --no-install pkg-pr-new publish ./packages/logixlysia; then
               exit 0
             fi
 
