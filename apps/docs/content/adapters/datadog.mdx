@@ -78,6 +78,7 @@ Logs post to `https://http-intake.logs.{site}/api/v2/logs`:
 - **Attributes** — meta fields ride along nested (`request.method`, `context.requestId`, `durationMs`, …), searchable with `@request.method:GET` style queries.
 - **`usr.id`** — `context.userId` is also sent as `usr.id`, Datadog's standard user attribute, so user facets work. A `usr` object in the record is kept as it is.
 - **Reserved attributes** — the event reserves `ddsource`, `message`, `service`, `status`, and `timestamp`. Meta fields with these names are overwritten. A numeric `meta.status` moves to `http.status_code` and replaces any `meta.http` object. `tags` (and the `DD_TAGS`, `DD_ENV` and `DD_VERSION` tags) overwrite `meta.ddtags`, and `hostname` (or `DD_HOSTNAME`) overwrites `meta.hostname`.
+- **Size limit** — Datadog accepts a log over 1 MB with a 2xx response and then truncates or drops it. A log whose JSON is over 1,000,000 bytes is trimmed before it is sent: the largest fields go first, one level down so `context.requestId` stays when only another context field is large, and their names are listed in `logixlysiaTrimmedFields`. The message is cut, ending in `…[truncated]`, only when that is not enough. Each trimmed log is reported once through `onError`.
 
 ## Trace correlation
 
@@ -88,4 +89,5 @@ When the record carries `context.trace_id`, from an active OpenTelemetry span or
 - **`403`** — the API key is invalid, or it belongs to a different site than `DD_SITE`; keys are region-scoped.
 - **Wrong region** — EU organizations must set `DD_SITE=datadoghq.eu`; a wrong site surfaces as a non-2xx response through the `onError` hook or stderr.
 - **`site (DD_SITE) must be a Datadog site hostname`** — thrown by `createDatadogTransport()` when the site is a URL (`https://datadoghq.eu`), has a path, a port or a trailing slash, or is the web app host (`app.datadoghq.eu`). Set only the site's hostname, such as `datadoghq.eu`; the error names it when it can tell which one you meant.
+- **`log was over Datadog's 1 MB limit`** — a record was trimmed to fit; search `@logixlysiaTrimmedFields:*` in Datadog to find them, and log the large value elsewhere (a file, or an id that points to it).
 - **Levels look wrong** — if you customized the status remapper in a log pipeline, map it to the `status` attribute.

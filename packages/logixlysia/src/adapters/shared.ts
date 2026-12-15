@@ -703,7 +703,7 @@ const settlesBefore = async (
   }
 }
 
-const createQueueReporter = (
+export const createQueueReporter = (
   name: string,
   onError?: (error: unknown) => void
 ): ((error: unknown) => boolean) => {
