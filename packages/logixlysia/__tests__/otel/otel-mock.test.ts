@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, mock, test } from 'bun:test'
+import { createRequire } from 'node:module'
 import { Elysia } from 'elysia'
 import { logixlysia } from '../../src'
 import { resetOtelApi } from '../../src/helpers/otel-api'
@@ -23,10 +24,15 @@ const getSpanMock = mock((): FakeSpan | undefined => ({
   spanContext: () => fakeSpanContext
 }))
 
-mock.module('@opentelemetry/api', () => ({
-  context: { active: () => ({}) },
-  trace: { getSpan: getSpanMock }
-}))
+// getOtelApi loads the package through createRequire, which resolves its
+// CommonJS entry; a mock of the bare specifier would not replace that file.
+mock.module(
+  createRequire(import.meta.url).resolve('@opentelemetry/api'),
+  () => ({
+    context: { active: () => ({}) },
+    trace: { getSpan: getSpanMock }
+  })
+)
 
 describe('logixlysia/otel (mocked)', () => {
   afterEach(() => {
