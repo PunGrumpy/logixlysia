@@ -54,6 +54,75 @@ The plan files are kept as they were handed out.
 
 The adapters, CI and docs site (sets B and C); Elysia 2 except through CI; real vendor backends. Every timing in this section comes from a shared machine running three sessions.
 
+## December 2026 twentieth pass, set C (330–343): advisories, the suite's runtime, the changeset check, rotation errors, the comparison pages, docs samples, the skill, the home page, the contributing guide
+
+Written on 2026-12-15 from a read-only audit of CI, scripts, test infrastructure, dependencies, the docs site, the skill and the example app at commit `612274d`. It is one of the three sets described under set A. This section covers plans 330–343 on branches `improve/p20c-*`. The sibling logging library the maintainer named as the reference is named only on the comparison and migration pages, by request, and 336 removed its name from the home page's footer label.
+
+### Execution order & status
+
+| Plan | Title | Priority | Effort | Depends on | Status |
+| --- | --- | --- | --- | --- | --- |
+| [330](330-in-range-advisory-fixes.md) | The lockfile takes every advisory fix its declared ranges allow | P1 | S | — | DONE — [PR #854](https://github.com/PunGrumpy/logixlysia/pull/854) — squash-merged as `6f07dc0` |
+| [331](331-exit-tests-run-side-by-side.md) | The tests that wait for a process to exit run side by side | P1 | S | — | DONE — [PR #871](https://github.com/PunGrumpy/logixlysia/pull/871) — squash-merged as `00d4e1d` |
+| [332](332-changeset-gate-covers-what-ships.md) | The changeset check covers every input of the published package, and has tests | P2 | S | — | DONE — [PR #860](https://github.com/PunGrumpy/logixlysia/pull/860) — squash-merged as `c1700c7` |
+| [333](333-rotation-errors-are-tested.md) | The rotation error reports have tests, and the functions gate follows | P2 | S | — | DONE — [PR #882](https://github.com/PunGrumpy/logixlysia/pull/882) — squash-merged as `4ba86a2` |
+| [334](334-nightly-audit-of-what-users-install.md) | A nightly job fails when an advisory reaches what users install | P2 | S | 330 | BLOCKED — done and reviewed locally; GitHub refuses the push until the token has the `workflow` scope |
+| [335](335-comparison-pages-name-the-missing-pieces.md) | The comparison and migration pages name what a migrating app loses or must do | P1 | S | — | DONE — [PR #856](https://github.com/PunGrumpy/logixlysia/pull/856) — squash-merged as `bf022ce`; three CodeRabbit findings fixed |
+| [336](336-home-page-sampling-demo-shows-one-request.md) | The home page's sampling demo replays lines of the request that failed | P2 | S | — | DONE — [PR #878](https://github.com/PunGrumpy/logixlysia/pull/878) — squash-merged as `0471834` |
+| [337](337-docs-samples-and-claims-match-the-code.md) | Docs samples and statements match what the code does | P2 | S | — | DONE — [PR #867](https://github.com/PunGrumpy/logixlysia/pull/867) — squash-merged as `14bc145`; one CodeQL finding fixed |
+| [338](338-skill-and-introduction-cover-6-18.md) | The agent skill, the introduction and the READMEs cover what 6.15 to 6.18 added | P3 | S | — | DONE — [PR #868](https://github.com/PunGrumpy/logixlysia/pull/868) — squash-merged as `17b6ed9` |
+| [339](339-docs-test-sees-package-source.md) | Turbo reruns the docs tests when the package source they import changes | P1 | S | — | DONE — [PR #873](https://github.com/PunGrumpy/logixlysia/pull/873) — squash-merged as `5234d82` |
+| [340](340-workflows-small-cache-honest-bench-pinned-preview.md) | The turbo cache stays small, a failed bench fails, and the preview publisher is pinned | P2 | S | — | BLOCKED — done and reviewed locally; GitHub refuses the push until the token has the `workflow` scope |
+| [341](341-contributing-says-what-ci-adds.md) | The contributing guide says what CI runs beyond bun run check, and how to run it | P3 | S | 332 | DONE — [PR #879](https://github.com/PunGrumpy/logixlysia/pull/879) — squash-merged as `3024134` |
+| [342](342-home-page-fits-a-phone.md) | The home page fits a phone without scrolling sideways | P2 | S | — | DONE — [PR #877](https://github.com/PunGrumpy/logixlysia/pull/877) — squash-merged as `56de998`; added during the run |
+| [343](343-comparison-pages-after-the-stream-hold.md) | The comparison pages match the held event streams and OTLP gzip | P2 | S | 335, PR #875, PR #876 | DONE — [PR #884](https://github.com/PunGrumpy/logixlysia/pull/884) — squash-merged as `dbc7232`; added during the run |
+
+Status values: TODO | IN PROGRESS | DONE | BLOCKED (with one-line reason) | REJECTED (with one-line rationale)
+
+The plan files are kept as they were handed out, except 335, whose AWS Lambda claim was corrected after its executor stopped. 342 and 343 were not part of the audit and the advisor carried them out.
+
+**Review record.** One executor per branch, at most two at a time on a shared machine. The advisor read every diff before pushing it. No independent reviewer ran. CodeRabbit reviewed #854 (no comments) and #856, and hit its review limit on the rest.
+
+- **330.** `bun audit` went from 147 advisories to 34, none critical. `bun audit --production` in the package went from 1 to 0.
+- **331.** `adapters/shared.test.ts` went from 61 s to about 15 s. One of its tests was already flaky on `main` (6 of 40 runs of the original file) because of a bug in `src/adapters/shared.ts`. The evidence went to set B, whose plan 311 owns it.
+- **332.** The check had no tests. It now has 17, and each of 18 guards broken by hand fails at least one.
+- **333.** The functions gate went from 80% to 89%. The weakest file is `src/adapters/shared.ts`, at 90.1% on Bun 1.4.5.
+- **335.** The executor stopped because the reference's Elysia plugin does not deliver before a Lambda handler returns either, as the plan had claimed. CodeRabbit then found three errors: a phone pattern that missed parenthesised prefixes, a Lambda instruction that consumed the response body, and a pino claim that ignored buffered destinations.
+- **336.** The message column does not fit at 375 px, so it is hidden below 640 px.
+- **337.** CodeQL flagged a test that stripped tags with a pattern. The test now slices the one element it reads.
+- **341.** After the temporary Elysia 2 install, `bun install` leaves Elysia 2 in the package's `node_modules`, so the undo steps delete that folder.
+- **342.** The advisor first blamed the hero's grid. Measuring the built page showed two config chips that could not wrap.
+- **343.** Follows set B's #875 and #876, which made two sentences from 335's pages wrong.
+
+**Merge notes.** Every pull request merged by squash with the admin bypass the maintainer authorised for this run, once lint, typecheck, the suite, the Elysia `rc` and `next` suites, the Node 22 job and CodeQL were green on its final head. No human reviewed any of them before they merged. `code/snyk` failed on every head with "Code test limit reached", a quota error, not a finding. No branch was force-pushed.
+
+### For the maintainer
+
+- **Push 334 and 340.** Run `gh auth refresh -h github.com -s workflow`, then push the two branches. Neither workflow change has run on GitHub.
+- **Protect `main`.** It requires no status checks, and the release pull request gets no CI run, so a release can merge untested. This is a repository setting.
+- **The release pull request** ([#861](https://github.com/PunGrumpy/logixlysia/pull/861)) is left open, because merging it publishes to npm.
+
+### Deferred findings (vetted, not planned this round)
+
+- **The remaining 34 advisories** sit in the docs site, the video package and dev tooling, and need major upgrades.
+- **Any edit to `CHANGELOG.md` satisfies the changeset check's release marker.** S.
+- **`cd apps/elysia && bun run dev` fails in a fresh clone** until the package is built. The READMEs now start it from the root, where turbo builds first.
+- **Root `bun run dev` moves the docs site to port 3002**, because the video app takes 3000.
+- **`bunfig.toml` still names `otel-api.ts` as the weakest file for lines** (84.6%). 333's executor measured it at 100%, and the lowest figure it saw was `src/helpers/status.ts` at 86.1%. S.
+- **`bun add` on the pinned Bun 1.3.14 strips every `libc` field from `bun.lock`.** 340 added its entries by hand.
+
+### Direction (options for the maintainer, not built)
+
+- The reference's unreleased changes (a Polylane adapter, a non-throwing `getLogger()`, an AI logger resolver) wait for its next release.
+
+### Findings considered and rejected
+
+- **Removing the conflict labeler** to save about 28 s per push: plan 278 turned it back on deliberately.
+
+### Not audited this run
+
+The plugin core and the adapters (sets A and B); the video package beyond its build; the docs site on a real phone; the live site.
+
 ## December 2026 nineteenth pass, first set (260–277): `null` options, adapter error text, validation error summaries, rescued lines, `redactKeys`, forks outside a request, the Datadog site, anonymous PostHog events, concurrent adapter requests, timing tests, the coverage gate, the docs checker, memory records, AI tool calls, Sentry Issues, `defineErrors` links and meta, the comparison pages, Elysia rc.9
 
 Written on 2026-12-11 from a read-only audit of this repository at commit `1f3f0d3`, with each plan stamped at the `main` it was branched from. The maintainer's request again ran in two sessions on the same machine. This session took plans 260–277 on branches `improve/p19-*`. The other session took plans 278–289 on branches `improve/p19b-*` and records them in its own section from its own docs pull request. Whichever of the two docs pull requests merges second merges `main` into its branch. Neither session pushed to a branch of the other. The sibling logging library the maintainer named as the reference is named only on the comparison and migration pages, by request.
