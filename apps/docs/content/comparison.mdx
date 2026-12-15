@@ -25,6 +25,7 @@ description: How Logixlysia compares to evlog and other Elysia loggers
 | Concurrent delivery | Each adapter sends one batch at a time by default; `maxConcurrentRequests` allows up to 16 in flight | Its drain pipeline sends one batch at a time | N/A |
 | Sentry Issues for server errors | `createSentryTransport({ issues: true })` | `issues: true` on the Sentry drain | Manual |
 | Serverless delivery | Pass the platform's function as `config.waitUntil` | Pass `waitUntil`; on Vercel it finds the request's `waitUntil` by itself | Manual |
+| Delivery when the process stops | Adapters send what they hold when the process ends on its own; on `SIGTERM` or `SIGINT` only from [a handler you add](/docs/adapters/overview#graceful-shutdown) | A drain built with `createDrainPipeline` sends what it holds when the process ends on its own, and on `SIGTERM` and `SIGINT` for up to 400 ms, with no handler of yours | Manual |
 | Head + tail sampling | Yes | Yes | No |
 | Enrichers | Built-in (`logixlysia/enrichers`) + custom | Yes | Manual |
 | Structured errors (`why` / `fix`) | `HttpError`; `defineErrors` catalogs with a catalog-wide `link` and per-entry `meta`, listed by `listErrors` | `createError`; `defineErrorCatalog` catalogs with a catalog-wide `link`, per-entry `meta`, `tags` and client `data`, and a registry across catalogs | No |
