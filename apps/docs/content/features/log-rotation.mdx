@@ -5,6 +5,8 @@ description: Manage log file sizes and retention
 
 Automatically manage log file sizes, compression, and retention policies.
 
+Rotation assumes one process writes the file. With several processes on one path, the processes that did not rotate keep writing to the renamed file, and with `compress: true` their lines are lost once that file is deleted. See [Several Processes](/docs/features/file-logging#several-processes).
+
 ## Basic Configuration
 
 ```ts
