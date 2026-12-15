@@ -210,6 +210,16 @@ describe('defaultBody', () => {
     expect(defaultBody(accessLog)).toBe('GET /users')
   })
 
+  test("gives a job's name as written, not as a URL parser rewrites it", () => {
+    const jobLine = entry({
+      message: '',
+      meta: {
+        request: { method: 'JOB', url: 'http://logixlysia.local/a b/../c?d' }
+      }
+    })
+    expect(defaultBody(jobLine)).toBe('JOB /a b/../c?d')
+  })
+
   test('falls back to the level when nothing else is available', () => {
     expect(defaultBody(entry({ message: '' }))).toBe('INFO')
   })

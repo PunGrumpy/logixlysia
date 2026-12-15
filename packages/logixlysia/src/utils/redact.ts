@@ -1,3 +1,5 @@
+import { jobPath, jobUrl, markJobCopy } from './synthetic-request'
+
 export const REDACTED_TEXT = '[REDACTED]'
 const REGEX_SYNTAX_REGEX = /[\\^$.*+?()[\]{}|]/gu
 /**
@@ -1450,12 +1452,18 @@ export const redactRequest = (
   rules?: RedactRules
 ): LoggedRequest => {
   let headers: Headers | undefined
-  return {
+  const path = jobPath(request)
+  const redactedPath = path === undefined ? undefined : redactText(path, rules)
+  const copy = {
     get headers() {
       headers ??= redactHeaders(request.headers, rules)
       return headers
     },
     method: redactText(request.method, rules),
-    url: redactSerializedUrl(request.url, rules)
+    url:
+      redactedPath === undefined
+        ? redactSerializedUrl(request.url, rules)
+        : jobUrl(redactedPath)
   }
+  return redactedPath === undefined ? copy : markJobCopy(copy, redactedPath)
 }

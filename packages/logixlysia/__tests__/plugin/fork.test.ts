@@ -80,6 +80,23 @@ describe('log.fork()', () => {
     expect(line?.context.to).toBe('a')
   })
 
+  test('a fork label is written as given', async () => {
+    const memory = createMemoryTransport()
+    const app = new Elysia()
+      .use(logixlysia(config(memory)))
+      .get('/signup', ({ log }) => {
+        void log.fork('send email/../now', () => {})
+        return 'ok'
+      })
+
+    await send(app, '/signup')
+    await waitFor(() => forkLine(memory, 'send email/../now') !== undefined)
+
+    expect(forkLine(memory, 'send email/../now')?.meta.request).toMatchObject({
+      url: 'http://logixlysia.local/send email/../now'
+    })
+  })
+
   test("the request's line does not wait for the fork", async () => {
     const memory = createMemoryTransport()
     const gate: PromiseWithResolvers<void> = Promise.withResolvers()
