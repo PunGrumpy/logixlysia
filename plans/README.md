@@ -54,6 +54,77 @@ The plan files are kept as they were handed out.
 
 The adapters, CI and docs site (sets B and C); Elysia 2 except through CI; real vendor backends. Every timing in this section comes from a shared machine running three sessions.
 
+## December 2026 twentieth pass, set B (310–320): `Retry-After` holds, exit rounds, drops during a hold, Sentry stack lines, PostHog uuids and session ids, Datadog's 1 MB limit, OTLP gzip, a per-call AI logger, returned event streams, the real OpenTelemetry API, masked user ids
+
+Written on 2026-12-15 from a read-only audit at commit `612274d`, run in four lanes: the plugin core, the adapters, tests, CI and docs, and direction against the sibling logging library the maintainer named as the reference. This is set B of the three sessions described in set A's section above, on branches `improve/p20b-*`. Set B took the adapters and transports, `ai.ts`, OpenTelemetry and the direction lane, with plans 310–329; it used 310–320. Its core lane's findings went to set A, except the masked user id the nineteenth pass deferred, which 320 fixes in the adapters. Its tests, CI and docs findings and three errors on the comparison pages went to set C. Set A's direction auditor sent set B four leads, DIR-01 to DIR-04. The advisor re-ran each audit repro on `HEAD` before writing its plan. At most two executors ran at once, on a machine with 4 cores and 7 GB shared by the three sessions. The sibling logging library is named only on the comparison and migration pages, by request.
+
+### Execution order & status
+
+| Plan | Title | Priority | Effort | Depends on | Status |
+| --- | --- | --- | --- | --- | --- |
+| [310](310-only-a-request-sent-after-a-retry-after-lifts-its-hold.md) | Only a request sent after a `Retry-After` lifts the hold it set | P1 | S | — | DONE — [PR #866](https://github.com/PunGrumpy/logixlysia/pull/866) — squash-merged as `f5046b1` |
+| [311](311-no-send-starts-after-an-exit-round-runs-out.md) | No send starts after an exit round has run out of time | P1 | S | 310 (same file) | DONE — [PR #880](https://github.com/PunGrumpy/logixlysia/pull/880) — squash-merged as `0c8437e`; one step added from set C, see below |
+| [312](312-drops-during-a-hold-reach-onerror-at-once.md) | Entries dropped while nothing is in flight reach `onError` when they are dropped | P2 | S | 311 (same file) | DONE — [PR #888](https://github.com/PunGrumpy/logixlysia/pull/888) — squash-merged as `271c3e4`; missed in scheduling, run last |
+| [313](313-sentry-reads-at-most-fifty-short-stack-lines.md) | The Sentry Issues stack parser skips long lines and keeps at most 50 frames | P2 | S | — | DONE — [PR #864](https://github.com/PunGrumpy/logixlysia/pull/864) — squash-merged as `1a802b5` |
+| [314](314-posthog-events-carry-a-uuid-and-the-session-id.md) | PostHog events carry a `uuid` that survives a retry, and the request's session id | P2 | S | — | DONE — [PR #869](https://github.com/PunGrumpy/logixlysia/pull/869) — squash-merged as `2cb8029` |
+| [315](315-datadog-records-stay-under-the-one-megabyte-limit.md) | A Datadog record over 1 MB is trimmed to fit, and the trim is reported | P3 | S | — | DONE — [PR #870](https://github.com/PunGrumpy/logixlysia/pull/870) — squash-merged as `708c703` |
+| [316](316-otlp-adapter-can-gzip-its-requests.md) | The OTLP adapter can gzip its requests, from an option or the standard environment variables | P3 | S | — | DONE — [PR #875](https://github.com/PunGrumpy/logixlysia/pull/875) — squash-merged as `2b631c0` |
+| [317](317-ai-middleware-resolves-its-logger-per-call.md) | `aiMiddleware` takes a function that returns the logger, so a model built once logs into each request | P3 | S–M | — | DONE — [PR #885](https://github.com/PunGrumpy/logixlysia/pull/885) — squash-merged as `648969c` |
+| [318](318-a-returned-event-stream-is-logged-when-it-ends.md) | A returned event stream (SSE, NDJSON, AI UI message stream) is logged when its body ends | P3 | M | — | DONE — [PR #876](https://github.com/PunGrumpy/logixlysia/pull/876) — squash-merged as `45504a8` |
+| [319](319-otel-is-tested-against-the-real-api.md) | The OpenTelemetry integration is tested against the real `@opentelemetry/api` | P3 | S | — | DONE — [PR #886](https://github.com/PunGrumpy/logixlysia/pull/886) — squash-merged as `6dfc1bd`; the stand-in tracing app failed on Elysia 2 in CI and was fixed in a second round |
+| [320](320-a-masked-user-id-is-not-sent-as-a-user.md) | A masked user id is not sent to any backend as a user | P2 | S | — | DONE — [PR #881](https://github.com/PunGrumpy/logixlysia/pull/881) — squash-merged as `58540a1` |
+
+Status values: TODO | IN PROGRESS | DONE | BLOCKED (with one-line reason) | REJECTED (with one-line rationale)
+
+The plan files are kept as they were handed out. Where the merged change differs from its plan, the review record says how.
+
+**Review record.** One executor per plan, each on its own branch and worktree under the same parent folder. Each executor proved its new tests fail on `main`'s source and pass on the branch. The advisor read every diff before pushing it. No independent reviewer ran. CodeRabbit had reached its free review limit and Capy was out of credits, so neither reviewed any of set B's pull requests.
+
+- **310.** Each batch now carries a `holdsAtAttempt` counter, checked against the adapter's `holdsBegun`, so a request already in flight when the `429` arrived no longer lifts the hold. An existing test asserted the old rule and was rewritten.
+- **311.** A send could start after the exit budget ran out on three paths: a timer drain, a `log()` that filled a batch, and a refill after a request the exit had given up on. The third is set C's BUG-01 and was added to the plan as Step 2b after it was written. The executor did not take the plan's smaller option for 2b, because a probe showed it left the timer path open. One re-check of the exit budget in `runSend`'s `finally` covers both. The flaky test "a log from an onDropped while the exit gives up…" hung in 11 of 100 runs on `main` and 0 of 100 on the branch, run 4 at a time with a 25 s kill. The branch merged `main` after set C's #871 rewrote `runScript`, and the new tests were converted in the merge commit.
+- **312.** It was missed in scheduling and ran last.
+- **313.** A line over 1024 characters is skipped, and the 50 innermost frames are kept. The Sentry JS SDK cuts such a line at 1024 characters instead; skipping it keeps `line:col` intact. One 64 KB line took 394 ms to parse on `main`. The new test takes 7.8 s on `main` and 34 ms on the branch.
+- **314.** Two commits, one per part. Each entry gets its `uuid` through a `WeakMap`, so a retry and a body split after a `413` reuse it. The events transport takes `sessionIdField` and sends the value as `$session_id`, released as a minor change.
+- **315.** Datadog's documentation says a record over 1 MB is accepted with a 2xx and then truncated or dropped; this was not checked against a live account. The largest fields are cut first, one level into plain objects, and named in `logixlysiaTrimmedFields`. The message is cut last. The trim is reported once through `onError`, even across a `413` split. The executor read nested values with an `isRecord` check that accepts only a plain prototype, so an `Error` is never spread and never loses its `name` and `message`. The first merge attempt failed with "Base branch was modified" while `main` moved, and the retry merged.
+- **316.** Compression uses the global `CompressionStream`, which answers the objection to `node:zlib` in the CommonJS build behind the README's earlier deferrals (old lines 448 and 531). After review, an invalid `OTEL_EXPORTER_OTLP_*COMPRESSION` value warns and is ignored, as the OpenTelemetry configuration spec asks, while an invalid option still throws. Protobuf is still deferred.
+- **317.** `aiMiddleware(useLogger)` works on a module-level model. A resolver that throws or returns nothing records nothing.
+- **318.** Only SSE, NDJSON and `x-vercel-ai-ui-message-stream` responses without a `content-encoding` are held, and the headers are read before the body is touched. That answers the ninth pass's zero-copy objection (old README line ~1023). Both an abort and the end of the body call `finishRequest`, which returns early once the request is closed, and a test asserts one line. Proved on Elysia 1.4.32, on 2.0.0-rc.9 in a scratch copy, and on Node 22 and 26. Set A agreed that set B owned this change to `src/index.ts`. Stale sentences on the comparison and migration pages went to set C.
+- **319.** `@opentelemetry/api` 1.10.0, `sdk-trace` 3.1.2 and `context-async-hooks` 3.1.2 are exact-pinned dev dependencies; the SDK's peer range is `api >=1.10 <1.11`. Running against them found two test bugs. The mock missed the module loaded through `createRequire`, so 6 of 7 mock tests failed with the real package installed, and the "not installed" test passed without testing anything. A mutation of `src/otel.ts` proved the new tests. `bun audit` output is byte-identical to `main`'s. `@elysiajs/opentelemetry` was left out, because it pulls a high advisory through `sdk-node`.
+- **320.** `idValue` rejects a value that contains `REDACTED_TEXT`, whole or in part. A masked PostHog session id is dropped too. The finding came from set B's core lane, as SEC-04, deferred in the nineteenth pass.
+
+**Merge notes.** Every pull request merged by squash with the admin bypass the maintainer authorised for this run, once lint, typecheck, the suite, the Elysia `rc` and `next` suites, the Node 22 job and CodeQL were green on its final head. No human reviewed any of them before they merged. No branch was force-pushed. Branches that needed `main` merged it in.
+
+- `code/snyk` failed on every head with "Code test limit reached", a quota error, not a finding.
+- The exit-test flake failed the local gate of 316, 319 and 320 once each, and set A's runs too. Each passed on rerun. #880 fixed its cause.
+- Local Bun was 1.4.4, not CI's 1.3.14.
+
+### Deferred findings (vetted, not planned this round)
+
+- **Several processes rotating one file** (CORR-01) went to set A, whose 296 documents one process per file.
+- **The file sink can overshoot `maxSize` once on first open.** Handed to set A. S.
+- **Left by 287.** After a `413` split, parts already delivered are counted as lost when the exit deadline abandons the batch. A `close()` called from a later `beforeExit` resolves as a success when the deadline abandoned its batch. Both still hold and are the documented contract.
+- **OTLP `http/protobuf`** still needs its own encoder. M.
+- **The OTLP adapters retry 500, 501 and 408**, where the spec lists 429, 502, 503 and 504. Still deferred from earlier passes.
+- **Exporting more helpers from `logixlysia/http`** (DIR-04) grows the API with no demand behind it.
+
+- **An exit test that can see the budget start over.** "entries beyond the waiting bound are dropped once the exit budget is spent" failed once on CI (Bun 1.3.14) with `sent:6`: the fourth `beforeExit` got a fresh budget. It passed 40 of 40 alone and 15 of 15 with the exit tests running side by side on this machine. The likely cause is the one the nineteenth pass recorded for 287: the unref'd 1 ms timer that starts the budget over fires while the in-process stub server's socket still holds the event loop. Since set C's #871 the process-exit tests run concurrently with no cap, about 25 child processes at once, which may make that race likelier (inferred, not measured). If it recurs, capping that describe's concurrency is a cheap first test of the cause. The fix would keep the stub's sockets from counting as the process running on. S–M.
+
+### Direction (options for the maintainer, not built)
+
+315, 316, 317 and 318 came from the direction lane and set A's leads, and are built. OTLP protobuf and auto-detecting a Vercel `waitUntil` stay open.
+
+### Findings considered and rejected
+
+- **`snapshotMeta` reading `Object.entries(meta)` outside a guard** (deferred in the nineteenth pass). The plugin cannot reach it: the top level of `meta` is always the plain object `toRecordMeta` builds (`output/index.ts`). Only a caller of `transport.log` passing a hostile Proxy reaches it.
+- **`useLogger()` inside `onAfterResponse` on Elysia 2** (deferred in the nineteenth pass). On Elysia 1.4.32 it returns the request logger. On 2.0.0-rc.9, `handler/fetch.mjs` queues `afterResponse` as a microtask from inside the wrapped fetch, which keeps the request context. Not run on rc here, so it stays unverified rather than fixed.
+- **Parsing Sentry's `X-Sentry-Rate-Limits`.** Relay sends `Retry-After` with every `429`, and logixlysia sends logs and events in separate envelopes, so the existing hold covers it.
+- **A per-request `log.setLevel()`** (DIR-03): no demand, and it needs wiring in the core.
+- The earlier deferral wording "Datadog rejects a record over 1 MB" was wrong. Datadog accepts the record and truncates it, and 315 handles that.
+
+### Not audited this run
+
+Real vendor backends (PostHog, Datadog, Sentry and OTLP collectors were checked against their documentation and local stubs only); Bun 1.3.14 except in CI; `packages/bench`, `packages/video` and `apps/elysia`, which are set C's. Every timing in this section comes from a machine shared by three sessions.
+
 ## December 2026 twentieth pass, set C (330–343): advisories, the suite's runtime, the changeset check, rotation errors, the comparison pages, docs samples, the skill, the home page, the contributing guide
 
 Written on 2026-12-15 from a read-only audit of CI, scripts, test infrastructure, dependencies, the docs site, the skill and the example app at commit `612274d`. It is one of the three sets described under set A. This section covers plans 330–343 on branches `improve/p20c-*`. The sibling logging library the maintainer named as the reference is named only on the comparison and migration pages, by request, and 336 removed its name from the home page's footer label.
