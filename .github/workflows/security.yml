@@ -27,3 +27,27 @@ jobs:
         uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           category: '/languages/javascript-typescript'
+
+  runtime-advisories:
+    # Nightly only: an advisory published by someone else must not fail an
+    # unrelated pull request. In a `workflow_call` this is the caller's event.
+    if: github.event_name == 'schedule'
+    permissions:
+      contents: read
+    name: 📦 Runtime Advisories
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 🛫 Checkout Code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: 🍞 Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          # `--production` is undocumented in the Bun package.json pins. This one
+          # documents it and prints how many packages it checked.
+          bun-version: 1.4.5
+      - name: 🚨 Audit what users install
+        working-directory: packages/logixlysia
+        run: bun audit --production
