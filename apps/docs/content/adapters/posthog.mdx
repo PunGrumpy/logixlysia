@@ -104,14 +104,16 @@ Logs post to `{host}/i/v1/logs` as OTLP JSON, with meta fields flattened into do
 
 `createPostHogTransport` posts events to `{host}/batch/`. Each event carries flat, chart-friendly properties:
 
-| Property            | Example      |
-| ------------------- | ------------ |
-| `level`             | `INFO`       |
-| `message`           | `GET /users` |
-| `request.method`    | `GET`        |
-| `status`            | `200`        |
-| `durationMs`        | `12.4`       |
-| `context.requestId` | `0d5e…`      |
+| Property            | Example                       |
+| ------------------- | ----------------------------- |
+| `level`             | `INFO`                        |
+| `message`           | `GET /users`                  |
+| `request.method`    | `GET`                         |
+| `request.url`       | `http://localhost:3000/users` |
+| `request.route`     | `/users`                      |
+| `status`            | `200`                         |
+| `durationMs`        | `12.4`                        |
+| `context.requestId` | `0d5e…`                       |
 
 Each event also carries a `uuid`, made once per record. A batch that is retried, or split after a `413`, sends the same ids again, so PostHog [stores each event once](https://posthog.com/docs/data/events).
 
