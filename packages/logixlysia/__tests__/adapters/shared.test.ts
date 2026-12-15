@@ -1595,6 +1595,55 @@ describe('a process that ends on its own', () => {
   )
 
   test(
+    'a full batch waiting when an exit round gives up a slow-closing request is not sent after it',
+    () => {
+      const script = exitScript({
+        end: `globalThis.fetch = (_url, init) => {
+        count += 1
+        return new Promise((_resolve, reject) => {
+          // Holds the process open as a socket would, and closes 20 ms
+          // after the abort, past the moment the exit budget starts over.
+          const open = setTimeout(() => {}, 60_000)
+          init.signal.addEventListener('abort', () => {
+            setTimeout(() => {
+              clearTimeout(open)
+              reject(init.signal.reason)
+            }, 20)
+          }, { once: true })
+        })
+      }
+      let ran = false
+      process.on('beforeExit', () => {
+        if (ran) return
+        ran = true
+        for (const message of ['a', 'b']) {
+          transport.log('INFO', message, {})?.catch(() => {})
+        }
+      })
+      process.on('exit', () => console.log('requests:' + count))`,
+        options: `maxBatchSize: 2,
+        retries: 0,
+        timeout: 12_000,
+        onDropped: dropped => console.log('dropped:' + dropped.count + ':' + dropped.reason),
+        onError: () => {}`
+      })
+      const startedAt = performance.now()
+      const proc = spawnSync(['bun', '-e', script], {
+        cwd: packageRoot,
+        timeout: CHILD_PROCESS_TIMEOUT_MS
+      })
+      const elapsedMs = performance.now() - startedAt
+
+      expect(proc.stdout.toString()).toBe(
+        'dropped:1:send-failed\ndropped:2:send-failed\nrequests:1\n'
+      )
+      expect(proc.exitCode).toBe(0)
+      expect(elapsedMs).toBeLessThan(12_000)
+    },
+    CHILD_PROCESS_TIMEOUT_MS
+  )
+
+  test(
     'entries beyond the waiting bound are dropped once the exit budget is spent',
     () => {
       const script = exitScript({

@@ -1115,6 +1115,13 @@ export const createBatchQueue = (input: {
       }
     } finally {
       inFlight.delete(batch)
+      if (exitBudget.over && batch.controller.signal.aborted) {
+        // A request the exit deadline gave up holds the event loop until it
+        // closes, so the budget may have started over on its account. Ask
+        // again now that it is gone, before anything here starts a send.
+        exitBudget.spent = true
+        resetIfStillRunning()
+      }
       while (
         buffer.length >= input.maxBatchSize &&
         inFlight.size < maxConcurrent &&
