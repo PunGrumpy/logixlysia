@@ -114,14 +114,16 @@ autoRedact: true
 
 ### `redactKeys`
 
-Additional key/header names to redact when `autoRedact` is enabled, extending the built-in denylist. Matching is case-insensitive and normalizes `-`, `_`, and camelCase variants. The same key-name matching also applies to query-string parameter names. Transports receive the request URL without its query string unless [`logQueryParams`](#logqueryparams) is `true`. When it is, sensitive query parameters in `request.url` are masked by name.
+Needs `autoRedact: true`. Without it the list masks nothing, and the plugin prints `logixlysia: redactKeys has no effect without autoRedact: true` once when you construct it.
+
+Additional key/header names to redact, extending the built-in denylist. Matching is case-insensitive and normalizes `-`, `_`, and camelCase variants. The same key-name matching also applies to query-string parameter names. Transports receive the request URL without its query string unless [`logQueryParams`](#logqueryparams) is `true`. When it is, sensitive query parameters in `request.url` are masked by name.
 
 Keys containing the whole word `password`, `passwd`, or `secret`, or ending in `token` or `signature`, are always sensitive, whether written in camelCase, `snake_case`, or `kebab-case`. For example, `newPassword`, `X-CSRF-Token` and `X-Amz-Signature` match. `tokenizer` and `maxTokens` don't.
 
 - **Type:** `string[]`
 - **Default:** `undefined`
 
-A value that is not an array, or an entry that is not a string, makes the plugin throw `logixlysia: invalid redactKeys config` when you construct it. The message names the offending entry by index, such as `redactKeys[1] must be a string, got number`.
+A value that is not an array, or an entry that is not a string or is empty, makes the plugin throw `logixlysia: invalid redactKeys config` when you construct it. An entry of only spaces counts as empty, as does the last one of a list read from an environment variable with a trailing comma. The message names the offending entry by index, such as `redactKeys[1] must be a string, got number` or `redactKeys[1] is empty`.
 
 ```ts
 autoRedact: true,
