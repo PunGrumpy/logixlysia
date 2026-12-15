@@ -6,9 +6,26 @@ import { CHILD_PROCESS_TIMEOUT_MS } from '../_helpers/child-process'
 // mock.module registrations from otel-mock.test.ts persist for the whole test
 // process and are evaluated eagerly, so they can neither be unregistered nor
 // made to throw. Run the assertion in a fresh subprocess with no mocks.
+// The package is a devDependency, so the script hides it from `require`
+// before it loads `src`.
 const script = `
-import { createLogger } from './src/logger'
-import { injectTraceContext } from './src/otel'
+import Module from 'node:module'
+
+const resolve = Module._resolveFilename
+Module._resolveFilename = function (request, ...rest) {
+  if (request === '@opentelemetry/api') {
+    throw Object.assign(new Error('Cannot find module ' + request), { code: 'MODULE_NOT_FOUND' })
+  }
+  return resolve.call(this, request, ...rest)
+}
+
+const { getOtelApi } = await import('./src/helpers/otel-api')
+const { createLogger } = await import('./src/logger')
+const { injectTraceContext } = await import('./src/otel')
+
+if (getOtelApi() !== null) {
+  throw new Error('expected @opentelemetry/api to be unresolvable')
+}
 
 const logger = createLogger({
   config: { disableInternalLogger: true, disableFileLogging: true }
