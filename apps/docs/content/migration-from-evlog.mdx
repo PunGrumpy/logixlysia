@@ -182,7 +182,14 @@ mergeAIMetrics(store.logger, request, {
 
 evlog's middleware option `cost` maps to `prices` on `aiMiddleware(log, { prices })`, and its `ai.estimatedCost` maps to Logixlysia's `ai.costUsd`. evlog uses its own `ai.costUsd` for a cost the runtime reports, which the Logixlysia middleware does not read. evlog prices the request's total tokens at the last model's rate, while Logixlysia prices each call at its own model's rate and uses the cache rates; see [Cost](/docs/integrations/ai#cost).
 
-`ai.toolCalls` lists the names of the tools the model asked for in both; see [Tools](/docs/integrations/ai#tools). evlog's `toolInputs` option, which records each call's input as well, has no counterpart.
+`ai.toolCalls` lists the names of the tools the model asked for in both; see [Tools](/docs/integrations/ai#tools). These parts of `evlog/ai` have no counterpart:
+
+- The `toolInputs` option, which records each call's input as well.
+- The `prompt` and `output` options, which record the text sent to the model and the text it returned.
+- `createEvlogIntegration`, which records each tool's duration, whether it succeeded and its error in `ai.tools`.
+- `captureEmbed`, which records the tokens of an embedding call.
+
+evlog's Elysia plugin holds the event of an SSE, NDJSON or AI SDK UI message stream until the stream ends, so the usage is on the request's event. In Logixlysia a returned `Response` writes its access line first and the usage follows on the `ai call finished` line. Point a query that reads both from one record at that line, which carries the same request context.
 
 ## Tracing
 
