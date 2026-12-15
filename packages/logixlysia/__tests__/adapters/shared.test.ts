@@ -1504,6 +1504,114 @@ describe('a process that ends on its own', () => {
   )
 
   test.concurrent(
+    'a timer drain waiting when an exit round runs out starts no request after it',
+    async () => {
+      const script = exitScript({
+        end: `let ran = false
+      process.on('beforeExit', () => {
+        if (ran) return
+        ran = true
+        transport.log('INFO', 'done', {})
+      })
+      process.on('exit', () => console.log('requests:' + count))`,
+        fetch: '() => { count += 1; return new Promise(() => {}) }',
+        flushIntervalMs: 100,
+        options: `retries: 0,
+        timeout: 8000,
+        onDropped: dropped => console.log('dropped:' + dropped.count + ':' + dropped.reason),
+        onError: () => {}`
+      })
+      const proc = await runScript(script, { cwd: packageRoot })
+
+      expect(proc.stdout).toContain('requests:1\n')
+      expect(proc.stdout).not.toContain('requests:2')
+      expect(proc.exitCode).toBe(0)
+      expect(proc.elapsedMs).toBeGreaterThanOrEqual(4500)
+      expect(proc.elapsedMs).toBeLessThan(12_000)
+    },
+    CHILD_PROCESS_TIMEOUT_MS
+  )
+
+  test.concurrent(
+    'a log that filled a batch during an exit round starts no request after it',
+    async () => {
+      const script = exitScript({
+        end: `let ran = false
+      process.on('beforeExit', () => {
+        if (ran) return
+        ran = true
+        for (const message of ['a', 'b', 'c']) {
+          transport.log('INFO', message, {})?.catch(() => {})
+        }
+      })
+      process.on('exit', () => console.log('requests:' + count))`,
+        fetch: '() => { count += 1; return new Promise(() => {}) }',
+        options: `maxBatchSize: 3,
+        maxEntriesPerRequest: 1,
+        maxConcurrentRequests: 2,
+        retries: 0,
+        timeout: 8000,
+        onDropped: dropped => console.log('dropped:' + dropped.count + ':' + dropped.reason),
+        onError: () => {}`
+      })
+      const proc = await runScript(script, { cwd: packageRoot })
+
+      // The round's request and the one the full batch started before the
+      // deadline, both given up at it.
+      expect(proc.stdout).toContain('requests:2\n')
+      expect(proc.stdout).not.toMatch(/requests:[34]/u)
+      expect(proc.exitCode).toBe(0)
+      expect(proc.elapsedMs).toBeGreaterThanOrEqual(4500)
+      expect(proc.elapsedMs).toBeLessThan(12_000)
+    },
+    CHILD_PROCESS_TIMEOUT_MS
+  )
+
+  test.concurrent(
+    'a full batch waiting when an exit round gives up a slow-closing request is not sent after it',
+    async () => {
+      const script = exitScript({
+        end: `globalThis.fetch = (_url, init) => {
+        count += 1
+        return new Promise((_resolve, reject) => {
+          // Holds the process open as a socket would, and closes 20 ms
+          // after the abort, past the moment the exit budget starts over.
+          const open = setTimeout(() => {}, 60_000)
+          init.signal.addEventListener('abort', () => {
+            setTimeout(() => {
+              clearTimeout(open)
+              reject(init.signal.reason)
+            }, 20)
+          }, { once: true })
+        })
+      }
+      let ran = false
+      process.on('beforeExit', () => {
+        if (ran) return
+        ran = true
+        for (const message of ['a', 'b']) {
+          transport.log('INFO', message, {})?.catch(() => {})
+        }
+      })
+      process.on('exit', () => console.log('requests:' + count))`,
+        options: `maxBatchSize: 2,
+        retries: 0,
+        timeout: 12_000,
+        onDropped: dropped => console.log('dropped:' + dropped.count + ':' + dropped.reason),
+        onError: () => {}`
+      })
+      const proc = await runScript(script, { cwd: packageRoot })
+
+      expect(proc.stdout).toBe(
+        'dropped:1:send-failed\ndropped:2:send-failed\nrequests:1\n'
+      )
+      expect(proc.exitCode).toBe(0)
+      expect(proc.elapsedMs).toBeLessThan(12_000)
+    },
+    CHILD_PROCESS_TIMEOUT_MS
+  )
+
+  test.concurrent(
     'entries beyond the waiting bound are dropped once the exit budget is spent',
     async () => {
       const script = exitScript({
