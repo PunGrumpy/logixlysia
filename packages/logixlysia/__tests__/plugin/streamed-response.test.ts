@@ -1,0 +1,301 @@
+import { describe, expect, mock, test } from 'bun:test'
+import { Elysia } from 'elysia'
+import { logixlysia } from '../../src'
+import type { Options } from '../../src/interfaces'
+import { neverSettles } from '../_helpers/never-settles'
+import { sleep } from '../_helpers/sleep'
+import { waitFor } from '../_helpers/wait-for'
+
+interface CapturedMeta {
+  context?: Record<string, unknown>
+  durationMs: number
+  error?: { message?: string }
+  status?: number
+}
+
+const createCaptureTransport = (config: Options['config'] = {}) => {
+  const transport = mock<(lvl: unknown, msg: unknown, meta?: unknown) => void>(
+    () => {}
+  )
+  const options: Options = {
+    config: {
+      disableFileLogging: true,
+      disableInternalLogger: true,
+      transports: [{ log: transport }],
+      ...config
+    }
+  }
+  return { options, transport }
+}
+
+const recordAt = (
+  transport: ReturnType<typeof createCaptureTransport>['transport'],
+  index: number
+): { level: unknown; meta: CapturedMeta } => {
+  const call = transport.mock.calls[index]
+  if (!call) {
+    throw new Error(`no transport call recorded at index ${index}`)
+  }
+  return { level: call[0], meta: call[2] as CapturedMeta }
+}
+
+const encoder = new TextEncoder()
+
+/** A body that sends `chunks` with `gapMs` between them, then ends or fails. */
+const chunked = (
+  chunks: string[],
+  gapMs: number,
+  failWith?: Error
+): ReadableStream<Uint8Array> => {
+  let sent = 0
+  return new ReadableStream<Uint8Array>({
+    pull: async controller => {
+      await sleep(gapMs)
+      if (sent < chunks.length) {
+        controller.enqueue(encoder.encode(chunks[sent] ?? ''))
+        sent += 1
+      } else if (failWith) {
+        controller.error(failWith)
+      } else {
+        controller.close()
+      }
+    }
+  })
+}
+
+const eventStream = (body: ReadableStream<Uint8Array>): Response =>
+  new Response(body, { headers: { 'content-type': 'text/event-stream' } })
+
+const get = (path: string, signal?: AbortSignal): Request =>
+  new Request(`http://localhost${path}`, { signal })
+
+describe('a returned streamed response', () => {
+  test('an event-stream response is logged when its body ends', async () => {
+    const { options, transport } = createCaptureTransport()
+    const app = new Elysia()
+      .use(logixlysia(options))
+      .get('/s', () => eventStream(chunked(['data: a\n\n', 'data: b\n\n'], 20)))
+
+    const response = await app.handle(get('/s'))
+    expect(transport).not.toHaveBeenCalled()
+    const body = await response.text()
+    await waitFor(() => transport.mock.calls.length >= 1)
+
+    expect(body).toBe('data: a\n\ndata: b\n\n')
+    expect(transport).toHaveBeenCalledTimes(1)
+    const { level, meta } = recordAt(transport, 0)
+    expect(level).toBe('INFO')
+    expect(meta.status).toBe(200)
+    expect(meta.durationMs).toBeGreaterThanOrEqual(50)
+  })
+
+  test('an NDJSON response is logged when its body ends', async () => {
+    const { options, transport } = createCaptureTransport()
+    const app = new Elysia().use(logixlysia(options)).get(
+      '/s',
+      () =>
+        new Response(chunked(['{"n":1}\n', '{"n":2}\n'], 20), {
+          headers: { 'content-type': 'application/x-ndjson' }
+        })
+    )
+
+    const response = await app.handle(get('/s'))
+    expect(transport).not.toHaveBeenCalled()
+    const body = await response.text()
+    await waitFor(() => transport.mock.calls.length >= 1)
+
+    expect(body).toBe('{"n":1}\n{"n":2}\n')
+    expect(transport).toHaveBeenCalledTimes(1)
+    const { level, meta } = recordAt(transport, 0)
+    expect(level).toBe('INFO')
+    expect(meta.status).toBe(200)
+    expect(meta.durationMs).toBeGreaterThanOrEqual(50)
+  })
+
+  test('a response with the UI message stream header is held whatever its content type', async () => {
+    const { options, transport } = createCaptureTransport()
+    const app = new Elysia().use(logixlysia(options)).get(
+      '/s',
+      () =>
+        new Response(chunked(['a', 'b'], 10), {
+          headers: {
+            'content-type': 'text/plain',
+            'x-vercel-ai-ui-message-stream': 'v1'
+          }
+        })
+    )
+
+    const response = await app.handle(get('/s'))
+    expect(transport).not.toHaveBeenCalled()
+    expect(await response.text()).toBe('ab')
+    await waitFor(() => transport.mock.calls.length >= 1)
+
+    expect(transport).toHaveBeenCalledTimes(1)
+  })
+
+  test('a body that fails is logged as an error with the status the client got', async () => {
+    const { options, transport } = createCaptureTransport()
+    const app = new Elysia()
+      .use(logixlysia(options))
+      .get('/s', () =>
+        eventStream(chunked(['data: a\n\n'], 10, new Error('mid')))
+      )
+
+    const response = await app.handle(get('/s'))
+    await response.text().catch(() => '')
+    await waitFor(() => transport.mock.calls.length >= 1)
+
+    expect(transport).toHaveBeenCalledTimes(1)
+    const { level, meta } = recordAt(transport, 0)
+    expect(level).toBe('ERROR')
+    expect(transport.mock.calls[0]?.[1]).toBe('mid')
+    expect(meta.status).toBe(200)
+    expect(meta.error?.message).toBe('mid')
+  })
+
+  test('a body the client cancels is logged once, at the cancel', async () => {
+    const { options, transport } = createCaptureTransport()
+    const chunks = Array.from({ length: 1000 }, () => 'data: a\n\n')
+    const app = new Elysia()
+      .use(logixlysia(options))
+      .get('/s', () => eventStream(chunked(chunks, 10)))
+
+    const response = await app.handle(get('/s'))
+    const reader = response.body?.getReader()
+    await reader?.read()
+    expect(transport).not.toHaveBeenCalled()
+    await reader?.cancel()
+    await waitFor(() => transport.mock.calls.length >= 1)
+
+    expect(transport).toHaveBeenCalledTimes(1)
+    await sleep(30)
+    expect(transport).toHaveBeenCalledTimes(1)
+  })
+
+  test('a request aborted while the body waits is logged', async () => {
+    const { options, transport } = createCaptureTransport()
+    const app = new Elysia().use(logixlysia(options)).get('/s', () =>
+      eventStream(
+        new ReadableStream<Uint8Array>({
+          pull: async controller => {
+            controller.enqueue(encoder.encode('data: a\n\n'))
+            await neverSettles()
+          }
+        })
+      )
+    )
+    const controller = new AbortController()
+
+    const response = await app.handle(get('/s', controller.signal))
+    await response.body?.getReader().read()
+    await sleep(20)
+    expect(transport).not.toHaveBeenCalled()
+    controller.abort()
+    await waitFor(() => transport.mock.calls.length >= 1)
+
+    expect(transport).toHaveBeenCalledTimes(1)
+    const { level, meta } = recordAt(transport, 0)
+    expect(level).toBe('INFO')
+    expect(meta.status).toBe(200)
+    expect(meta.durationMs).toBeGreaterThanOrEqual(15)
+  })
+
+  test('an abort after the body ended adds no second line', async () => {
+    const { options, transport } = createCaptureTransport()
+    const app = new Elysia()
+      .use(logixlysia(options))
+      .get('/s', () => eventStream(chunked(['data: a\n\n', 'data: b\n\n'], 20)))
+    const controller = new AbortController()
+
+    const response = await app.handle(get('/s', controller.signal))
+    await response.text()
+    controller.abort()
+    await waitFor(() => transport.mock.calls.length >= 1)
+    // Leaves the abort time to write a second line, which is the bug.
+    await sleep(30)
+
+    expect(transport).toHaveBeenCalledTimes(1)
+  })
+
+  test('context merged while the body runs reaches the line', async () => {
+    const { options, transport } = createCaptureTransport()
+    const app = new Elysia().use(logixlysia(options)).get('/s', ({ log }) =>
+      eventStream(
+        new ReadableStream<Uint8Array>({
+          pull: async controller => {
+            await sleep(10)
+            log.mergeContext({ streamed: true })
+            controller.enqueue(encoder.encode('data: a\n\n'))
+            controller.close()
+          }
+        })
+      )
+    )
+
+    const response = await app.handle(get('/s'))
+    await response.text()
+    await waitFor(() => transport.mock.calls.length >= 1)
+
+    expect(transport).toHaveBeenCalledTimes(1)
+    expect(recordAt(transport, 0).meta.context?.streamed).toBe(true)
+  })
+
+  test('an encoded event stream is logged at once', async () => {
+    const { options, transport } = createCaptureTransport()
+    const app = new Elysia().use(logixlysia(options)).get(
+      '/s',
+      () =>
+        new Response(new ReadableStream({ pull: () => neverSettles() }), {
+          headers: {
+            'content-encoding': 'gzip',
+            'content-type': 'text/event-stream'
+          }
+        })
+    )
+
+    await app.handle(get('/s'))
+    await waitFor(() => transport.mock.calls.length >= 1)
+
+    expect(transport).toHaveBeenCalledTimes(1)
+  })
+
+  test('a file response is logged at once and sent unchanged', async () => {
+    const { options, transport } = createCaptureTransport()
+    const app = new Elysia()
+      .use(logixlysia(options))
+      .get('/f', () => Bun.file(import.meta.path))
+
+    const response = await app.handle(get('/f'))
+    await waitFor(() => transport.mock.calls.length >= 1)
+
+    expect(transport).toHaveBeenCalledTimes(1)
+    expect(await response.text()).toBe(await Bun.file(import.meta.path).text())
+  })
+
+  test('a JSON response is logged at once', async () => {
+    const { options, transport } = createCaptureTransport()
+    const app = new Elysia()
+      .use(logixlysia(options))
+      .get('/j', () => ({ ok: true }))
+
+    const response = await app.handle(get('/j'))
+    await waitFor(() => transport.mock.calls.length >= 1)
+
+    expect(transport).toHaveBeenCalledTimes(1)
+    expect(await response.json()).toEqual({ ok: true })
+  })
+
+  test('with aot: false the hooks still write one line', async () => {
+    const { options, transport } = createCaptureTransport()
+    const app = new Elysia({ aot: false })
+      .use(logixlysia(options))
+      .get('/s', () => eventStream(chunked(['data: a\n\n', 'data: b\n\n'], 20)))
+
+    const response = await app.handle(get('/s'))
+    await response.text()
+    await waitFor(() => transport.mock.calls.length >= 1)
+    await sleep(30)
+
+    expect(transport).toHaveBeenCalledTimes(1)
+  })
+})

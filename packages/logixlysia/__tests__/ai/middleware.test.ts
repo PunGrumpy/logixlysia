@@ -13,6 +13,7 @@ import { Elysia } from 'elysia'
 import { logixlysia, useLogger } from '../../src'
 import { aiMiddleware, mergeAIMetrics } from '../../src/ai'
 import type { RequestScopedLogger } from '../../src/interfaces'
+import { sleep } from '../_helpers/sleep'
 import { waitFor } from '../_helpers/wait-for'
 
 interface CapturedLine {
@@ -326,6 +327,30 @@ describe('aiMiddleware', () => {
     expect(lines[0]?.ai).toBeUndefined()
     expect(lines[1]?.message).toBe('ai call finished')
     expect(lines[1]?.ai).toMatchObject({
+      calls: 1,
+      inputTokens: 12,
+      outputTokens: 5
+    })
+  })
+
+  test('toUIMessageStreamResponse writes the usage on the access line', async () => {
+    const { lines, plugin } = capturingPlugin()
+    const app = new Elysia().use(plugin).post('/', ({ log }) =>
+      streamText({
+        model: wrapped(log),
+        prompt: 'x'
+      }).toUIMessageStreamResponse()
+    )
+
+    const response = await app.handle(post('/'))
+    await response.text()
+    await waitFor(() => lines.length > 0)
+    await sleep(30)
+
+    expect(lines).toHaveLength(1)
+    expect(lines[0]?.status).toBe(200)
+    expect(lines[0]?.message).toBe('')
+    expect(lines[0]?.ai).toMatchObject({
       calls: 1,
       inputTokens: 12,
       outputTokens: 5

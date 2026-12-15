@@ -214,6 +214,24 @@ describe('logixlysia/posthog', () => {
     }
   })
 
+  test('an event with a masked user id is sent as anonymous', async () => {
+    const restoreEnv = stubEnv(CLEAR_ENV)
+    const stub = stubFetch()
+    try {
+      const transport = createPostHogTransport({ apiKey: 'phc_test' })
+      transport.log('INFO', 'masked', { context: { userId: '[REDACTED]' } })
+      await transport.flush()
+
+      const [event] = (JSON.parse(stub.calls[0]?.body ?? '{}') as CaptureBatch)
+        .batch
+      expect(event?.distinct_id).toBe('logixlysia-server')
+      expect(event?.properties.$process_person_profile).toBe(false)
+    } finally {
+      stub.restore()
+      restoreEnv()
+    }
+  })
+
   test('an explicit distinctId keeps its events identified', async () => {
     const restoreEnv = stubEnv(CLEAR_ENV)
     const stub = stubFetch()
@@ -439,6 +457,22 @@ describe('createPostHogLogsTransport', () => {
       expect(attribute(numeric?.attributes, 'posthogDistinctId')).toEqual({
         stringValue: '42'
       })
+    } finally {
+      stub.restore()
+      restoreEnv()
+    }
+  })
+
+  test('a masked user id sends no person link', async () => {
+    const restoreEnv = stubEnv(CLEAR_ENV)
+    const stub = stubFetch()
+    try {
+      const transport = createPostHogLogsTransport({ apiKey: 'phc_test' })
+      transport.log('INFO', 'masked', { context: { userId: '[REDACTED]' } })
+      await transport.flush()
+
+      const [record] = logRecords(stub.calls[0]?.body)
+      expect(attribute(record?.attributes, 'posthogDistinctId')).toBeUndefined()
     } finally {
       stub.restore()
       restoreEnv()

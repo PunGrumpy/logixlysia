@@ -1,6 +1,7 @@
 import { LOG_LEVELS, levelRank } from '../helpers/level'
 import type { LogLevel, Transport } from '../interfaces'
 import { stringifyForLog } from '../utils/json'
+import { REDACTED_TEXT } from '../utils/redact'
 import { sanitizeLogText } from '../utils/sanitize'
 import { settle } from '../utils/settle'
 import { jobPathOfRecord } from '../utils/synthetic-request'
@@ -290,7 +291,7 @@ export interface RejectedEntries {
 }
 
 export interface PostWithRetryInput {
-  body: string
+  body: string | Uint8Array<ArrayBuffer>
   headers: Record<string, string>
   /** A 2xx status that means the backend stored none of the batch. */
   failureStatus?: number
@@ -671,8 +672,9 @@ interface DrainCaller {
   /** The first failure of a send the drain started. */
   failure?: unknown
   /**
-   * A `flush()` or `close()` sends through a `Retry-After` hold; a drain the
-   * interval timer or a `log()` started stops at it.
+   * A `flush()` or `close()` sends through a `Retry-After` hold and a spent
+   * exit budget; a drain the interval timer or a `log()` started stops at
+   * either.
    */
   explicit: boolean
   waiting: boolean
@@ -779,8 +781,9 @@ let exitListenersAdded = false
 
 /**
  * The send before exit, shared by every queue. Once `spent`, a queue starts
- * no send on its own except on its interval timer, so nothing it starts can
- * hold a process that is exiting. Once `over`, no round starts again.
+ * no send on its own, and a drain the timer or a `log()` started stops, so
+ * nothing it starts can hold a process that is exiting. The budget starts
+ * over if the process keeps running. Once `over`, no round starts again.
  */
 const exitBudget = {
   closesAt: 0,
@@ -924,7 +927,7 @@ export const createBatchQueue = (input: {
   /** How many `Retry-After` answers have set the hold so far. */
   let holdsBegun = 0
   const onHold = (): boolean => Date.now() < heldUntil
-  /** Whether the queue starts no send on its own except on its timer. */
+  /** Whether the queue starts no send on its own: a hold, or a spent exit budget. */
   const holdsOwnSends = (): boolean => onHold() || exitBudget.spent
   const sleeping = new Set<ReturnType<typeof setTimeout>>()
 
@@ -1114,6 +1117,13 @@ export const createBatchQueue = (input: {
       }
     } finally {
       inFlight.delete(batch)
+      if (exitBudget.over && batch.controller.signal.aborted) {
+        // A request the exit deadline gave up holds the event loop until it
+        // closes, so the budget may have started over on its account. Ask
+        // again now that it is gone, before anything here starts a send.
+        exitBudget.spent = true
+        resetIfStillRunning()
+      }
       while (
         buffer.length >= input.maxBatchSize &&
         inFlight.size < maxConcurrent &&
@@ -1172,11 +1182,17 @@ export const createBatchQueue = (input: {
     if (reached(target)) {
       return
     }
-    if (!caller.explicit && onHold()) {
+    if (!caller.explicit && holdsOwnSends()) {
       // The drain cleared the interval timer, and a push during the wait may
-      // have armed it again; either way it next fires when the hold ends.
+      // have armed it again. During a hold it next fires when the hold ends;
+      // once the exit budget is spent, after the usual interval, which fires
+      // only if the process keeps running.
       clearTimeout(timer)
-      armTimer(Math.min(heldUntil - Date.now(), MAX_TIMER_DELAY_MS))
+      armTimer(
+        onHold()
+          ? Math.min(heldUntil - Date.now(), MAX_TIMER_DELAY_MS)
+          : input.flushIntervalMs
+      )
       return
     }
     while (canSendBefore(target)) {
@@ -1455,6 +1471,15 @@ export interface HttpTransportInput {
   url: string
 }
 
+// The global CompressionStream, because the zlib module cannot be loaded in
+// a CommonJS bundle.
+const gzip = async (text: string): Promise<Uint8Array<ArrayBuffer>> =>
+  new Uint8Array(
+    await new Response(
+      new Blob([text]).stream().pipeThrough(new CompressionStream('gzip'))
+    ).arrayBuffer()
+  )
+
 const headersFrom = (name: string, value: string): Headers =>
   new Headers([[name, value]])
 
@@ -1497,6 +1522,8 @@ const assertSendableHeaders = (
 export const createAdapterTransport = (
   input: HttpTransportInput,
   backend: {
+    /** Gzips each request body and sends `Content-Encoding: gzip`. */
+    compression?: 'gzip' | 'none'
     /** A 2xx status that means the backend stored none of the batch. */
     failureStatus?: number
     partial?: PostWithRetryInput['partial']
@@ -1505,10 +1532,21 @@ export const createAdapterTransport = (
   const { authorization, url } = splitCredentials(
     resolveEndpoint(input.name, input.url)
   )
-  const headers =
+  const gzipped = backend.compression === 'gzip'
+  const withAuthorization =
     authorization === undefined || hasAuthorizationHeader(input.headers)
       ? input.headers
       : { ...input.headers, authorization }
+  const headers = gzipped
+    ? {
+        ...Object.fromEntries(
+          Object.entries(withAuthorization).filter(
+            ([name]) => name.toLowerCase() !== 'content-encoding'
+          )
+        ),
+        'Content-Encoding': 'gzip'
+      }
+    : withAuthorization
   assertSendableHeaders(input.name, headers)
 
   const positiveInteger = (name: string, value: number): number => {
@@ -1612,9 +1650,9 @@ export const createAdapterTransport = (
     send: (entries, { signal, sleep }) =>
       postSplittingOn413(
         entries,
-        part =>
+        async part =>
           postWithRetry({
-            body: input.body(part),
+            body: gzipped ? await gzip(input.body(part)) : input.body(part),
             failureStatus: backend.failureStatus,
             headers,
             name: input.name,
@@ -1751,9 +1789,17 @@ export const getPath = (
 /** Where the docs put the request's user: `log.mergeContext({ userId })`. */
 export const USER_ID_PATH = 'context.userId'
 
-/** An id as backends take it: a non-empty string, or a number as a string. */
+/**
+ * An id as backends take it: a non-empty string, or a number as a string.
+ * A value redaction masked, whole or in part, is no id: sent, it would make
+ * every masked user one person.
+ */
 export const idValue = (value: unknown): string | undefined => {
-  if (typeof value === 'string' && value.length > 0) {
+  if (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    !value.includes(REDACTED_TEXT)
+  ) {
     return value
   }
   if (typeof value === 'number') {
