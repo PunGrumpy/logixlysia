@@ -108,6 +108,18 @@ Both send what they hold when a process ends on its own because nothing is left 
 | `log.set({ cart: { total: 99 } })` | `({ log }) => log.mergeContext({ cart: { total: 99 } })` | `store.logger.mergeContext(request, { cart: { total: 99 } })` |
 | `useLogger()` | `useLogger()` from `logixlysia` | `useLogger()` from `logixlysia` |
 
+Arrays differ. `log.set({ tags: ['b'] })` appends to an earlier `tags` array, and `mergeContext` replaces it. To append, read the array first. `getContext` is on `store.logger`, not on `log`:
+
+```ts
+app.get('/cart', ({ request, store }) => {
+  const { tags } = store.logger.getContext(request)
+  store.logger.mergeContext(request, {
+    tags: [...(Array.isArray(tags) ? tags : []), 'b']
+  })
+  return { ok: true }
+})
+```
+
 evlog's Elysia plugin records the request's URL `path`. Logixlysia records `request.url`, and `request.route` when Elysia matched a route: the pattern, such as `/users/:id`. See [Transports](/docs/features/transports).
 
 ## Emitting the request log
