@@ -77,6 +77,46 @@ describe('error stack on transports', () => {
     expect(cause.stack).not.toBe(error.stack)
   })
 
+  test('a 4xx error logs its cause by name only', () => {
+    const parseFailure = Object.assign(
+      new Error('Bad Request', {
+        cause: new SyntaxError('Unexpected identifier "hunter2secret"')
+      }),
+      { status: 400 }
+    )
+
+    const { error } = normalizeLoggedError(parseFailure, false)
+
+    expect(error.cause).toEqual({ name: 'SyntaxError' })
+    expect(JSON.stringify(error)).not.toContain('hunter2secret')
+  })
+
+  test('a 4xx error keeps its full cause with logErrorPayload on', () => {
+    const parseFailure = Object.assign(
+      new Error('Bad Request', {
+        cause: new SyntaxError('Unexpected identifier "hunter2secret"')
+      }),
+      { status: 400 }
+    )
+
+    const { error } = normalizeLoggedError(parseFailure, true)
+    const cause = error.cause as Record<string, unknown>
+
+    expect(cause.name).toBe('SyntaxError')
+    expect(cause.message).toBe('Unexpected identifier "hunter2secret"')
+  })
+
+  test('a 5xx error keeps the message and stack of its cause', () => {
+    const { error } = normalizeLoggedError(
+      new HttpError(500, 'x', { cause: new Error('db timeout') }),
+      false
+    )
+    const cause = error.cause as Record<string, unknown>
+
+    expect(cause.message).toBe('db timeout')
+    expect(typeof cause.stack).toBe('string')
+  })
+
   test('a throwing route sends the stack to a transport', async () => {
     const { app, metas } = captureApp(() => {
       throw new Error('handler failed')

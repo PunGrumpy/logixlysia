@@ -260,10 +260,19 @@ export const normalizeLoggedError = (
 ): NormalizedLoggedError => {
   const withCause = (
     safe: Record<string, unknown>,
-    record: Record<string, unknown>
+    record: Record<string, unknown>,
+    isClientError = false
   ): Record<string, unknown> => {
     const { cause } = record
     if (cause === undefined || depth >= MAX_CAUSE_DEPTH) {
+      return safe
+    }
+    // A body that fails to parse becomes a 400 whose cause is the parser's
+    // error, and that message quotes the text it rejected.
+    if (isClientError && !logErrorPayload) {
+      if (cause instanceof Error) {
+        safe.cause = { name: cause.name }
+      }
       return safe
     }
     safe.cause =
@@ -338,7 +347,11 @@ export const normalizeLoggedError = (
       safe.stack = error.stack
     }
     return {
-      error: withCause(safe, error as unknown as Record<string, unknown>),
+      error: withCause(
+        safe,
+        error as unknown as Record<string, unknown>,
+        isClientError
+      ),
       message: parseError(error)
     }
   }
