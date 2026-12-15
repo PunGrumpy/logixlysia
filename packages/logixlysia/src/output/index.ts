@@ -9,6 +9,7 @@ import type {
 import type { PrecomputedLogParts } from '../logger/create-logger'
 import type { LoggedRequest } from '../utils/redact'
 import { createErrorReporter } from '../utils/report'
+import { jobPath, jobUrl } from '../utils/synthetic-request'
 
 const reportTransportError = createErrorReporter(
   'transport',
@@ -72,6 +73,17 @@ const withoutQuery = (url: string): string => {
   return url.slice(0, Math.min(query, fragment))
 }
 
+const recordUrl = (
+  request: LoggedRequest,
+  logQueryParams: boolean | undefined
+): string => {
+  const path = jobPath(request)
+  if (path !== undefined) {
+    return jobUrl(path)
+  }
+  return logQueryParams ? request.url : withoutQuery(request.url)
+}
+
 /** `config.service` when it names something, else `undefined`. */
 export const configuredService = (options: Options): string | undefined =>
   options.config?.service?.trim() || undefined
@@ -87,9 +99,7 @@ export const toRecordMeta = ({
   const { request: _dataRequest, ...ownData } = data
   const recordRequest: { method: string; route?: string; url: string } = {
     method: request.method,
-    url: options.config?.logQueryParams
-      ? request.url
-      : withoutQuery(request.url)
+    url: recordUrl(request, options.config?.logQueryParams)
   }
   if (precomputed.route !== undefined) {
     recordRequest.route = precomputed.route
