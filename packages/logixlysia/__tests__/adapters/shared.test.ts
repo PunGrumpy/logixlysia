@@ -1,18 +1,19 @@
 import { describe, expect, mock, setSystemTime, test } from 'bun:test'
 import path from 'node:path'
 import { inspect } from 'node:util'
-import { spawnSync } from 'bun'
 import {
   createBatchQueue,
   createHttpTransport,
   defaultBody,
   flattenMeta,
   getPath,
+  idValue,
   postWithRetry,
   resolveEndpoint,
   resolveRetryDelay,
   snapshotMeta,
-  stripTrailingSlashes
+  stripTrailingSlashes,
+  USER_ID_PATH
 } from '../../src/adapters/shared'
 import type {
   BatchTransportOptions,
@@ -21,9 +22,11 @@ import type {
 } from '../../src/adapters/shared'
 import { createDatadogTransport } from '../../src/datadog'
 import type { LogDetails } from '../../src/interfaces'
+import { createLogger } from '../../src/logger'
 import { createLokiTransport } from '../../src/loki'
 import { CHILD_PROCESS_TIMEOUT_MS } from '../_helpers/child-process'
 import { spyConsole } from '../_helpers/console'
+import { runScript } from '../_helpers/run-script'
 import { sleep } from '../_helpers/sleep'
 import { waitFor } from '../_helpers/wait-for'
 import { stubFetch } from './helpers'
@@ -197,6 +200,38 @@ describe('getPath', () => {
   })
 })
 
+describe('idValue', () => {
+  test('a user id that redaction masked is no id', () => {
+    let seen: Record<string, unknown> | undefined
+    const logger = createLogger({
+      config: {
+        autoRedact: true,
+        disableInternalLogger: true,
+        redactKeys: ['userId'],
+        transports: [
+          {
+            log: (_level, _message, meta) => {
+              seen = meta
+            }
+          }
+        ]
+      }
+    })
+
+    logger.info(new Request('http://localhost/a'), 'hi', { userId: 'u-42' })
+
+    expect(getPath(seen ?? {}, USER_ID_PATH)).toBe('[REDACTED]')
+    expect(idValue(getPath(seen ?? {}, USER_ID_PATH))).toBeUndefined()
+  })
+
+  test('a partly masked id is no id, and other ids still are', () => {
+    expect(idValue('cust-[REDACTED]')).toBeUndefined()
+    expect(idValue('user-42')).toBe('user-42')
+    expect(idValue(42)).toBe('42')
+    expect(idValue('')).toBeUndefined()
+  })
+})
+
 describe('defaultBody', () => {
   test('prefers the log message', () => {
     expect(defaultBody(entry({ message: 'custom' }))).toBe('custom')
@@ -208,6 +243,16 @@ describe('defaultBody', () => {
       meta: { request: { method: 'GET', url: 'http://localhost/users?q=1' } }
     })
     expect(defaultBody(accessLog)).toBe('GET /users')
+  })
+
+  test("gives a job's name as written, not as a URL parser rewrites it", () => {
+    const jobLine = entry({
+      message: '',
+      meta: {
+        request: { method: 'JOB', url: 'http://logixlysia.local/a b/../c?d' }
+      }
+    })
+    expect(defaultBody(jobLine)).toBe('JOB /a b/../c?d')
   })
 
   test('falls back to the level when nothing else is available', () => {
@@ -1075,8 +1120,10 @@ describe('postWithRetry', () => {
     }
   })
 
-  test('a process whose only pending work is a retry backoff exits promptly', () => {
-    const script = `
+  test.concurrent(
+    'a process whose only pending work is a retry backoff exits promptly',
+    async () => {
+      const script = `
       import { postWithRetry } from './src/adapters/shared'
       globalThis.fetch = () =>
         Promise.resolve(
@@ -1091,17 +1138,19 @@ describe('postWithRetry', () => {
         url: 'https://example.invalid/v1'
       }).catch(() => {})
     `
-    const startedAt = performance.now()
-    const proc = spawnSync(['bun', '-e', script], { cwd: packageRoot })
-    const elapsedMs = performance.now() - startedAt
+      const proc = await runScript(script, { cwd: packageRoot })
 
-    expect(proc.stderr.toString()).toBe('')
-    expect(proc.exitCode).toBe(0)
-    expect(elapsedMs).toBeLessThan(MAX_EXIT_MS)
-  }, 10_000)
+      expect(proc.stderr).toBe('')
+      expect(proc.exitCode).toBe(0)
+      expect(proc.elapsedMs).toBeLessThan(MAX_EXIT_MS)
+    },
+    CHILD_PROCESS_TIMEOUT_MS
+  )
 
-  test('an awaited flush survives a retry backoff when nothing else keeps the process alive', () => {
-    const script = `
+  test.concurrent(
+    'an awaited flush survives a retry backoff when nothing else keeps the process alive',
+    async () => {
+      const script = `
       import { createHttpTransport } from './src/adapters/shared'
       let count = 0
       const server = Bun.serve({
@@ -1125,16 +1174,16 @@ describe('postWithRetry', () => {
         server.stop(true)
       })
     `
-    const startedAt = performance.now()
-    const proc = spawnSync(['bun', '-e', script], { cwd: packageRoot })
-    const elapsedMs = performance.now() - startedAt
+      const proc = await runScript(script, { cwd: packageRoot })
 
-    expect(proc.stderr.toString()).toBe('')
-    // The count is a lower bound: under load a keep-alive retry can reach the server twice.
-    expect(proc.stdout.toString()).toMatch(/^sent:[2-9]\n/u)
-    expect(proc.exitCode).toBe(0)
-    expect(elapsedMs).toBeLessThan(MAX_EXIT_MS)
-  }, 10_000)
+      expect(proc.stderr).toBe('')
+      // The count is a lower bound: under load a keep-alive retry can reach the server twice.
+      expect(proc.stdout).toMatch(/^sent:[2-9]\n/u)
+      expect(proc.exitCode).toBe(0)
+      expect(proc.elapsedMs).toBeLessThan(MAX_EXIT_MS)
+    },
+    CHILD_PROCESS_TIMEOUT_MS
+  )
 })
 
 /** A script that logs one entry to a local sink and then has nothing left to do. */
@@ -1163,44 +1212,46 @@ const exitScript = (input: {
   `
 
 describe('a process that ends on its own', () => {
-  test('a script that ends with entries buffered sends them before it exits', () => {
-    const script = exitScript({
-      end: "process.on('exit', () => console.log('sent:' + count))"
-    })
-    const startedAt = performance.now()
-    const proc = spawnSync(['bun', '-e', script], { cwd: packageRoot })
-    const elapsedMs = performance.now() - startedAt
+  test.concurrent(
+    'a script that ends with entries buffered sends them before it exits',
+    async () => {
+      const script = exitScript({
+        end: "process.on('exit', () => console.log('sent:' + count))"
+      })
+      const proc = await runScript(script, { cwd: packageRoot })
 
-    expect(proc.stderr.toString()).toBe('')
-    expect(proc.stdout.toString()).toBe('sent:1\n')
-    expect(proc.exitCode).toBe(0)
-    expect(elapsedMs).toBeLessThan(MAX_EXIT_MS)
-  }, 10_000)
+      expect(proc.stderr).toBe('')
+      expect(proc.stdout).toBe('sent:1\n')
+      expect(proc.exitCode).toBe(0)
+      expect(proc.elapsedMs).toBeLessThan(MAX_EXIT_MS)
+    },
+    CHILD_PROCESS_TIMEOUT_MS
+  )
 
-  test(
+  test.concurrent(
     'the exit flush gives up within five seconds when the backend does not answer',
-    () => {
+    async () => {
       const script = exitScript({
         fetch: '() => new Promise(() => {})',
         options: `timeout: 60_000,
         onDropped: dropped => console.log('dropped:' + dropped.count + ':' + dropped.reason),
         onError: () => {}`
       })
-      const startedAt = performance.now()
-      const proc = spawnSync(['bun', '-e', script], { cwd: packageRoot })
-      const elapsedMs = performance.now() - startedAt
+      const proc = await runScript(script, { cwd: packageRoot })
 
-      expect(proc.stdout.toString()).toContain('dropped:1:send-failed')
+      expect(proc.stdout).toContain('dropped:1:send-failed')
       expect(proc.exitCode).toBe(0)
-      expect(elapsedMs).toBeGreaterThanOrEqual(4500)
-      expect(elapsedMs).toBeLessThan(15_000)
+      expect(proc.elapsedMs).toBeGreaterThanOrEqual(4500)
+      expect(proc.elapsedMs).toBeLessThan(15_000)
     },
     CHILD_PROCESS_TIMEOUT_MS
   )
 
-  test('a line that a later beforeExit listener logs is still sent', () => {
-    const script = exitScript({
-      end: `let ran = false
+  test.concurrent(
+    'a line that a later beforeExit listener logs is still sent',
+    async () => {
+      const script = exitScript({
+        end: `let ran = false
       process.on('beforeExit', async () => {
         if (ran) return
         ran = true
@@ -1208,43 +1259,51 @@ describe('a process that ends on its own', () => {
         await transport.flush()
       })
       process.on('exit', () => console.log('sent:' + count))`,
-      fetch: `async request => {
+        fetch: `async request => {
         count += (await request.json()).length
         return new Response('')
       }`,
-      options: `onDropped: dropped => console.log('dropped:' + dropped.reason)`
-    })
-    const proc = spawnSync(['bun', '-e', script], { cwd: packageRoot })
+        options: `onDropped: dropped => console.log('dropped:' + dropped.reason)`
+      })
+      const proc = await runScript(script, { cwd: packageRoot })
 
-    expect(proc.stderr.toString()).toBe('')
-    expect(proc.stdout.toString()).toBe('sent:2\n')
-    expect(proc.exitCode).toBe(0)
-  }, 10_000)
+      expect(proc.stderr).toBe('')
+      expect(proc.stdout).toBe('sent:2\n')
+      expect(proc.exitCode).toBe(0)
+      expect(proc.elapsedMs).toBeLessThan(MAX_EXIT_MS)
+    },
+    CHILD_PROCESS_TIMEOUT_MS
+  )
 
-  test('a line that a beforeExit listener logs without flushing is still sent', () => {
-    const script = exitScript({
-      end: `let ran = false
+  test.concurrent(
+    'a line that a beforeExit listener logs without flushing is still sent',
+    async () => {
+      const script = exitScript({
+        end: `let ran = false
       process.on('beforeExit', () => {
         if (ran) return
         ran = true
         transport.log('INFO', 'done', {})
       })
       process.on('exit', () => console.log('sent:' + count))`,
-      fetch: `async request => {
+        fetch: `async request => {
         count += (await request.json()).length
         return new Response('')
       }`
-    })
-    const proc = spawnSync(['bun', '-e', script], { cwd: packageRoot })
+      })
+      const proc = await runScript(script, { cwd: packageRoot })
 
-    expect(proc.stderr.toString()).toBe('')
-    expect(proc.stdout.toString()).toBe('sent:2\n')
-    expect(proc.exitCode).toBe(0)
-  }, 10_000)
+      expect(proc.stderr).toBe('')
+      expect(proc.stdout).toBe('sent:2\n')
+      expect(proc.exitCode).toBe(0)
+      expect(proc.elapsedMs).toBeLessThan(MAX_EXIT_MS)
+    },
+    CHILD_PROCESS_TIMEOUT_MS
+  )
 
-  test(
+  test.concurrent(
     'a beforeExit listener that logs every time still lets the process exit',
-    () => {
+    async () => {
       const script = exitScript({
         end: `process.on('beforeExit', () => transport.log('INFO', 'exiting', {}))
       process.on('exit', () => console.log('sent:' + count))`,
@@ -1255,25 +1314,18 @@ describe('a process that ends on its own', () => {
         options: `onDropped: dropped => console.log('dropped:' + dropped.count + ':' + dropped.reason),
         onError: () => {}`
       })
-      const startedAt = performance.now()
-      const proc = spawnSync(['bun', '-e', script], {
-        cwd: packageRoot,
-        timeout: CHILD_PROCESS_TIMEOUT_MS
-      })
-      const elapsedMs = performance.now() - startedAt
+      const proc = await runScript(script, { cwd: packageRoot })
 
-      expect(proc.stdout.toString()).toMatch(
-        /^dropped:[1-9]:send-failed\nsent:[1-9]\n$/u
-      )
+      expect(proc.stdout).toMatch(/^dropped:[1-9]:send-failed\nsent:[1-9]\n$/u)
       expect(proc.exitCode).toBe(0)
-      expect(elapsedMs).toBeLessThan(MAX_EXIT_MS)
+      expect(proc.elapsedMs).toBeLessThan(MAX_EXIT_MS)
     },
     CHILD_PROCESS_TIMEOUT_MS
   )
 
-  test(
+  test.concurrent(
     'an onDropped that logs to the same adapter still lets the process exit',
-    () => {
+    async () => {
       const script = exitScript({
         end: "process.on('exit', () => console.log('sent:' + count))",
         fetch: `() => {
@@ -1284,23 +1336,18 @@ describe('a process that ends on its own', () => {
         onDropped: () => transport.log('WARNING', 'lost', {}),
         onError: () => {}`
       })
-      const startedAt = performance.now()
-      const proc = spawnSync(['bun', '-e', script], {
-        cwd: packageRoot,
-        timeout: CHILD_PROCESS_TIMEOUT_MS
-      })
-      const elapsedMs = performance.now() - startedAt
+      const proc = await runScript(script, { cwd: packageRoot })
 
-      expect(proc.stdout.toString()).toBe('sent:3\n')
+      expect(proc.stdout).toBe('sent:3\n')
       expect(proc.exitCode).toBe(0)
-      expect(elapsedMs).toBeLessThan(MAX_EXIT_MS)
+      expect(proc.elapsedMs).toBeLessThan(MAX_EXIT_MS)
     },
     CHILD_PROCESS_TIMEOUT_MS
   )
 
-  test(
+  test.concurrent(
     'with a backend that does not answer, a listener that logs every time waits five seconds in all',
-    () => {
+    async () => {
       const script = exitScript({
         end: "process.on('beforeExit', () => transport.log('INFO', 'exiting', {}))",
         fetch: '() => new Promise(() => {})',
@@ -1308,26 +1355,19 @@ describe('a process that ends on its own', () => {
         onDropped: dropped => console.log('dropped:' + dropped.count + ':' + dropped.reason),
         onError: () => {}`
       })
-      const startedAt = performance.now()
-      const proc = spawnSync(['bun', '-e', script], {
-        cwd: packageRoot,
-        timeout: CHILD_PROCESS_TIMEOUT_MS
-      })
-      const elapsedMs = performance.now() - startedAt
+      const proc = await runScript(script, { cwd: packageRoot })
 
-      expect(proc.stdout.toString()).toBe(
-        'dropped:1:send-failed\ndropped:2:send-failed\n'
-      )
+      expect(proc.stdout).toBe('dropped:1:send-failed\ndropped:2:send-failed\n')
       expect(proc.exitCode).toBe(0)
-      expect(elapsedMs).toBeGreaterThanOrEqual(4500)
-      expect(elapsedMs).toBeLessThan(15_000)
+      expect(proc.elapsedMs).toBeGreaterThanOrEqual(4500)
+      expect(proc.elapsedMs).toBeLessThan(15_000)
     },
     CHILD_PROCESS_TIMEOUT_MS
   )
 
-  test(
+  test.concurrent(
     'a job loop that a beforeExit listener runs gets every line sent',
-    () => {
+    async () => {
       const script = exitScript({
         end: `let jobs = 0
       process.on('beforeExit', () => {
@@ -1344,21 +1384,18 @@ describe('a process that ends on its own', () => {
         flushIntervalMs: 500,
         options: `onDropped: dropped => console.log('dropped:' + dropped.count + ':' + dropped.reason)`
       })
-      const proc = spawnSync(['bun', '-e', script], {
-        cwd: packageRoot,
-        timeout: CHILD_PROCESS_TIMEOUT_MS
-      })
+      const proc = await runScript(script, { cwd: packageRoot })
 
-      expect(proc.stderr.toString()).toBe('')
-      expect(proc.stdout.toString()).toBe('sent:9\n')
+      expect(proc.stderr).toBe('')
+      expect(proc.stdout).toBe('sent:9\n')
       expect(proc.exitCode).toBe(0)
     },
     CHILD_PROCESS_TIMEOUT_MS
   )
 
-  test(
+  test.concurrent(
     'a job loop of short jobs that a beforeExit listener runs gets every line sent',
-    () => {
+    async () => {
       const script = exitScript({
         end: `let jobs = 0
       process.on('beforeExit', () => {
@@ -1375,21 +1412,18 @@ describe('a process that ends on its own', () => {
         flushIntervalMs: 2000,
         options: `onDropped: dropped => console.log('dropped:' + dropped.count + ':' + dropped.reason)`
       })
-      const proc = spawnSync(['bun', '-e', script], {
-        cwd: packageRoot,
-        timeout: CHILD_PROCESS_TIMEOUT_MS
-      })
+      const proc = await runScript(script, { cwd: packageRoot })
 
-      expect(proc.stderr.toString()).toBe('')
-      expect(proc.stdout.toString()).toBe('sent:21\n')
+      expect(proc.stderr).toBe('')
+      expect(proc.stdout).toBe('sent:21\n')
       expect(proc.exitCode).toBe(0)
     },
     CHILD_PROCESS_TIMEOUT_MS
   )
 
-  test(
+  test.concurrent(
     'what a deadline round left buffered goes out on the timer while the process keeps running',
-    () => {
+    async () => {
       const script = exitScript({
         end: `transport.log('INFO', 'second', {})
       let fired = false
@@ -1413,20 +1447,17 @@ describe('a process that ends on its own', () => {
         onDropped: dropped => console.log('dropped:' + dropped.count + ':' + dropped.reason),
         onError: () => {}`
       })
-      const proc = spawnSync(['bun', '-e', script], {
-        cwd: packageRoot,
-        timeout: CHILD_PROCESS_TIMEOUT_MS
-      })
+      const proc = await runScript(script, { cwd: packageRoot })
 
-      expect(proc.stdout.toString()).toBe('dropped:1:send-failed\nsent:1\n')
+      expect(proc.stdout).toBe('dropped:1:send-failed\nsent:1\n')
       expect(proc.exitCode).toBe(0)
     },
     CHILD_PROCESS_TIMEOUT_MS
   )
 
-  test(
+  test.concurrent(
     'a process that keeps running after a beforeExit sends what it logs later',
-    () => {
+    async () => {
       const script = exitScript({
         end: `let fired = false
       process.on('beforeExit', () => {
@@ -1447,21 +1478,18 @@ describe('a process that ends on its own', () => {
         flushIntervalMs: 60_000,
         options: `onDropped: dropped => console.log('dropped:' + dropped.count + ':' + dropped.reason)`
       })
-      const proc = spawnSync(['bun', '-e', script], {
-        cwd: packageRoot,
-        timeout: CHILD_PROCESS_TIMEOUT_MS
-      })
+      const proc = await runScript(script, { cwd: packageRoot })
 
-      expect(proc.stderr.toString()).toBe('')
-      expect(proc.stdout.toString()).toBe('sent:7\n')
+      expect(proc.stderr).toBe('')
+      expect(proc.stdout).toBe('sent:7\n')
       expect(proc.exitCode).toBe(0)
     },
     CHILD_PROCESS_TIMEOUT_MS
   )
 
-  test(
+  test.concurrent(
     'a line logged after the queue emptied and no beforeExit follows is reported at exit',
-    () => {
+    async () => {
       const script = exitScript({
         end: `await transport.flush()
       let ran = false
@@ -1474,12 +1502,9 @@ describe('a process that ends on its own', () => {
         options: `onDropped: dropped => console.log('dropped:' + dropped.count + ':' + dropped.reason),
         onError: error => console.log('error:' + error.message)`
       })
-      const proc = spawnSync(['bun', '-e', script], {
-        cwd: packageRoot,
-        timeout: CHILD_PROCESS_TIMEOUT_MS
-      })
+      const proc = await runScript(script, { cwd: packageRoot })
 
-      expect(proc.stdout.toString()).toBe(
+      expect(proc.stdout).toBe(
         'dropped:1:send-failed\nerror:[logixlysia] test transport: could not send 1 entry before the process exited\nsent:1\n'
       )
       expect(proc.exitCode).toBe(0)
@@ -1487,9 +1512,9 @@ describe('a process that ends on its own', () => {
     CHILD_PROCESS_TIMEOUT_MS
   )
 
-  test(
+  test.concurrent(
     'a log from an onDropped while the exit gives up starts no request that outlives it',
-    () => {
+    async () => {
       const script = exitScript({
         fetch: '() => new Promise(() => {})',
         options: `maxBatchSize: 2,
@@ -1504,25 +1529,126 @@ describe('a process that ends on its own', () => {
         },
         onError: () => {}`
       })
-      const startedAt = performance.now()
-      const proc = spawnSync(['bun', '-e', script], {
-        cwd: packageRoot,
-        timeout: CHILD_PROCESS_TIMEOUT_MS
-      })
-      const elapsedMs = performance.now() - startedAt
+      const proc = await runScript(script, { cwd: packageRoot })
 
-      expect(proc.stdout.toString()).toBe(
-        'dropped:1:send-failed\ndropped:2:send-failed\n'
-      )
+      expect(proc.stdout).toBe('dropped:1:send-failed\ndropped:2:send-failed\n')
       expect(proc.exitCode).toBe(0)
-      expect(elapsedMs).toBeLessThan(15_000)
+      expect(proc.elapsedMs).toBeLessThan(15_000)
     },
     CHILD_PROCESS_TIMEOUT_MS
   )
 
-  test(
+  test.concurrent(
+    'a timer drain waiting when an exit round runs out starts no request after it',
+    async () => {
+      const script = exitScript({
+        end: `let ran = false
+      process.on('beforeExit', () => {
+        if (ran) return
+        ran = true
+        transport.log('INFO', 'done', {})
+      })
+      process.on('exit', () => console.log('requests:' + count))`,
+        fetch: '() => { count += 1; return new Promise(() => {}) }',
+        flushIntervalMs: 100,
+        options: `retries: 0,
+        timeout: 8000,
+        onDropped: dropped => console.log('dropped:' + dropped.count + ':' + dropped.reason),
+        onError: () => {}`
+      })
+      const proc = await runScript(script, { cwd: packageRoot })
+
+      expect(proc.stdout).toContain('requests:1\n')
+      expect(proc.stdout).not.toContain('requests:2')
+      expect(proc.exitCode).toBe(0)
+      expect(proc.elapsedMs).toBeGreaterThanOrEqual(4500)
+      expect(proc.elapsedMs).toBeLessThan(12_000)
+    },
+    CHILD_PROCESS_TIMEOUT_MS
+  )
+
+  test.concurrent(
+    'a log that filled a batch during an exit round starts no request after it',
+    async () => {
+      const script = exitScript({
+        end: `let ran = false
+      process.on('beforeExit', () => {
+        if (ran) return
+        ran = true
+        for (const message of ['a', 'b', 'c']) {
+          transport.log('INFO', message, {})?.catch(() => {})
+        }
+      })
+      process.on('exit', () => console.log('requests:' + count))`,
+        fetch: '() => { count += 1; return new Promise(() => {}) }',
+        options: `maxBatchSize: 3,
+        maxEntriesPerRequest: 1,
+        maxConcurrentRequests: 2,
+        retries: 0,
+        timeout: 8000,
+        onDropped: dropped => console.log('dropped:' + dropped.count + ':' + dropped.reason),
+        onError: () => {}`
+      })
+      const proc = await runScript(script, { cwd: packageRoot })
+
+      // The round's request and the one the full batch started before the
+      // deadline, both given up at it.
+      expect(proc.stdout).toContain('requests:2\n')
+      expect(proc.stdout).not.toMatch(/requests:[34]/u)
+      expect(proc.exitCode).toBe(0)
+      expect(proc.elapsedMs).toBeGreaterThanOrEqual(4500)
+      expect(proc.elapsedMs).toBeLessThan(12_000)
+    },
+    CHILD_PROCESS_TIMEOUT_MS
+  )
+
+  test.concurrent(
+    'a full batch waiting when an exit round gives up a slow-closing request is not sent after it',
+    async () => {
+      const script = exitScript({
+        end: `globalThis.fetch = (_url, init) => {
+        count += 1
+        return new Promise((_resolve, reject) => {
+          // Holds the process open as a socket would, and closes 20 ms
+          // after the abort, past the moment the exit budget starts over.
+          const open = setTimeout(() => {}, 60_000)
+          init.signal.addEventListener('abort', () => {
+            setTimeout(() => {
+              clearTimeout(open)
+              reject(init.signal.reason)
+            }, 20)
+          }, { once: true })
+        })
+      }
+      let ran = false
+      process.on('beforeExit', () => {
+        if (ran) return
+        ran = true
+        for (const message of ['a', 'b']) {
+          transport.log('INFO', message, {})?.catch(() => {})
+        }
+      })
+      process.on('exit', () => console.log('requests:' + count))`,
+        options: `maxBatchSize: 2,
+        retries: 0,
+        timeout: 12_000,
+        onDropped: dropped => console.log('dropped:' + dropped.count + ':' + dropped.reason),
+        onError: () => {}`
+      })
+      const proc = await runScript(script, { cwd: packageRoot })
+
+      expect(proc.stdout).toBe(
+        'dropped:1:send-failed\ndropped:2:send-failed\nrequests:1\n'
+      )
+      expect(proc.exitCode).toBe(0)
+      expect(proc.elapsedMs).toBeLessThan(12_000)
+    },
+    CHILD_PROCESS_TIMEOUT_MS
+  )
+
+  test.concurrent(
     'entries beyond the waiting bound are dropped once the exit budget is spent',
-    () => {
+    async () => {
       const script = exitScript({
         end: `let fires = 0
       process.on('beforeExit', () => {
@@ -1543,12 +1669,9 @@ describe('a process that ends on its own', () => {
         onDropped: dropped => console.log('dropped:' + dropped.count + ':' + dropped.reason),
         onError: () => {}`
       })
-      const proc = spawnSync(['bun', '-e', script], {
-        cwd: packageRoot,
-        timeout: CHILD_PROCESS_TIMEOUT_MS
-      })
+      const proc = await runScript(script, { cwd: packageRoot })
 
-      expect(proc.stdout.toString()).toBe(
+      expect(proc.stdout).toBe(
         'dropped:1:queue-full\ndropped:1:queue-full\ndropped:2:send-failed\nsent:3\n'
       )
       expect(proc.exitCode).toBe(0)
@@ -1556,9 +1679,9 @@ describe('a process that ends on its own', () => {
     CHILD_PROCESS_TIMEOUT_MS
   )
 
-  test(
+  test.concurrent(
     'a line an onDropped logs while the exit report runs is reported too',
-    () => {
+    async () => {
       const script = exitScript({
         end: 'process.exit(0)',
         options: `onDropped: dropped => {
@@ -1567,12 +1690,9 @@ describe('a process that ends on its own', () => {
         },
         onError: error => console.log('error:' + error.message)`
       })
-      const proc = spawnSync(['bun', '-e', script], {
-        cwd: packageRoot,
-        timeout: CHILD_PROCESS_TIMEOUT_MS
-      })
+      const proc = await runScript(script, { cwd: packageRoot })
 
-      expect(proc.stdout.toString()).toBe(
+      expect(proc.stdout).toBe(
         'dropped:1:send-failed\nerror:[logixlysia] test transport: could not send 1 entry before the process exited\ndropped:1:send-failed\nerror:[logixlysia] test transport: could not send 1 entry before the process exited\n'
       )
       expect(proc.exitCode).toBe(0)
@@ -1580,9 +1700,9 @@ describe('a process that ends on its own', () => {
     CHILD_PROCESS_TIMEOUT_MS
   )
 
-  test(
+  test.concurrent(
     'a line logged at exit to an adapter that already reported is reported too',
-    () => {
+    async () => {
       const script = exitScript({
         end: `const other = createHttpTransport({
         body: entries => JSON.stringify(entries),
@@ -1603,12 +1723,9 @@ describe('a process that ends on its own', () => {
         options: `onDropped: dropped => console.log('test:' + dropped.count + ':' + dropped.reason),
         onError: error => console.log('error:' + error.message)`
       })
-      const proc = spawnSync(['bun', '-e', script], {
-        cwd: packageRoot,
-        timeout: CHILD_PROCESS_TIMEOUT_MS
-      })
+      const proc = await runScript(script, { cwd: packageRoot })
 
-      expect(proc.stdout.toString()).toBe(
+      expect(proc.stdout).toBe(
         [
           'test:1:send-failed',
           'error:[logixlysia] test transport: could not send 1 entry before the process exited',
@@ -1625,9 +1742,11 @@ describe('a process that ends on its own', () => {
   )
 
   for (const order of ['ab', 'ba']) {
-    test(`what a hook logs while late lines are reported is not reported, queues ${order}`, () => {
-      const script = exitScript({
-        end: `const drops = { a: [], b: [] }
+    test.concurrent(
+      `what a hook logs while late lines are reported is not reported, queues ${order}`,
+      async () => {
+        const script = exitScript({
+          end: `const drops = { a: [], b: [] }
       const queues = {}
       for (const name of '${order}') {
         queues[name] = createHttpTransport({
@@ -1649,21 +1768,21 @@ describe('a process that ends on its own', () => {
       for (const name of '${order}') queues[name].log('INFO', 'hello', {})
       process.on('exit', () => console.log(JSON.stringify(drops)))
       process.exit(0)`,
-        options: 'onError: () => {}'
-      })
-      const proc = spawnSync(['bun', '-e', script], {
-        cwd: packageRoot,
-        timeout: CHILD_PROCESS_TIMEOUT_MS
-      })
+          options: 'onError: () => {}'
+        })
+        const proc = await runScript(script, { cwd: packageRoot })
 
-      expect(proc.stdout.toString()).toBe('{"a":[1,1],"b":[1,1]}\n')
-      expect(proc.exitCode).toBe(0)
-    })
+        expect(proc.stdout).toBe('{"a":[1,1],"b":[1,1]}\n')
+        expect(proc.exitCode).toBe(0)
+        expect(proc.elapsedMs).toBeLessThan(MAX_EXIT_MS)
+      },
+      CHILD_PROCESS_TIMEOUT_MS
+    )
   }
 
-  test(
+  test.concurrent(
     'after a round a backend did not answer in time, no round starts again',
-    () => {
+    async () => {
       const script = exitScript({
         end: `let fires = 0
       process.on('beforeExit', () => {
@@ -1678,23 +1797,18 @@ describe('a process that ends on its own', () => {
       }`,
         options: 'timeout: 60_000, onError: () => {}'
       })
-      const startedAt = performance.now()
-      const proc = spawnSync(['bun', '-e', script], {
-        cwd: packageRoot,
-        timeout: CHILD_PROCESS_TIMEOUT_MS
-      })
-      const elapsedMs = performance.now() - startedAt
+      const proc = await runScript(script, { cwd: packageRoot })
 
-      expect(proc.stdout.toString()).toBe('requests:1\n')
+      expect(proc.stdout).toBe('requests:1\n')
       expect(proc.exitCode).toBe(0)
-      expect(elapsedMs).toBeLessThan(EXIT_SEND_MS + MAX_EXIT_MS)
+      expect(proc.elapsedMs).toBeLessThan(EXIT_SEND_MS + MAX_EXIT_MS)
     },
     CHILD_PROCESS_TIMEOUT_MS
   )
 
-  test(
+  test.concurrent(
     'a script that flushed gets no send ten seconds after its event loop first emptied',
-    () => {
+    async () => {
       const script = exitScript({
         end: `await transport.flush()
       let fires = 0
@@ -1708,20 +1822,17 @@ describe('a process that ends on its own', () => {
         options: `onDropped: dropped => console.log('dropped:' + dropped.count + ':' + dropped.reason),
         onError: () => {}`
       })
-      const proc = spawnSync(['bun', '-e', script], {
-        cwd: packageRoot,
-        timeout: CHILD_PROCESS_TIMEOUT_MS
-      })
+      const proc = await runScript(script, { cwd: packageRoot })
 
-      expect(proc.stdout.toString()).toBe('dropped:1:send-failed\nrequests:1\n')
+      expect(proc.stdout).toBe('dropped:1:send-failed\nrequests:1\n')
       expect(proc.exitCode).toBe(0)
     },
     CHILD_PROCESS_TIMEOUT_MS
   )
 
-  test(
+  test.concurrent(
     'no round starts ten seconds after the event loop first emptied',
-    () => {
+    async () => {
       const script = exitScript({
         end: `let fires = 0
       process.on('beforeExit', () => {
@@ -1734,55 +1845,56 @@ describe('a process that ends on its own', () => {
         options: `onDropped: dropped => console.log('dropped:' + dropped.count + ':' + dropped.reason),
         onError: () => {}`
       })
-      const proc = spawnSync(['bun', '-e', script], {
-        cwd: packageRoot,
-        timeout: CHILD_PROCESS_TIMEOUT_MS
-      })
+      const proc = await runScript(script, { cwd: packageRoot })
 
       // The first round sends 'hello'; 'late' comes after the window closed.
-      expect(proc.stdout.toString()).toBe('dropped:1:send-failed\nrequests:1\n')
+      expect(proc.stdout).toBe('dropped:1:send-failed\nrequests:1\n')
       expect(proc.exitCode).toBe(0)
     },
     CHILD_PROCESS_TIMEOUT_MS
   )
 
-  test('a batch waiting to retry when the script ends is still sent', () => {
-    const script = exitScript({
-      end: `await new Promise(resolve => setTimeout(resolve, 200))
+  test.concurrent(
+    'a batch waiting to retry when the script ends is still sent',
+    async () => {
+      const script = exitScript({
+        end: `await new Promise(resolve => setTimeout(resolve, 200))
       process.on('exit', () => console.log('sent:' + count))`,
-      fetch: `() => {
+        fetch: `() => {
         count += 1
         return new Response('', { status: count === 1 ? 503 : 200 })
       }`,
-      flushIntervalMs: 50,
-      options: `retries: 2,
+        flushIntervalMs: 50,
+        options: `retries: 2,
         onDropped: dropped => console.log('dropped:' + dropped.reason)`
-    })
-    const startedAt = performance.now()
-    const proc = spawnSync(['bun', '-e', script], { cwd: packageRoot })
-    const elapsedMs = performance.now() - startedAt
+      })
+      const proc = await runScript(script, { cwd: packageRoot })
 
-    expect(proc.stderr.toString()).toBe('')
-    expect(proc.stdout.toString()).toBe('sent:2\n')
-    expect(proc.exitCode).toBe(0)
-    expect(elapsedMs).toBeLessThan(MAX_EXIT_MS)
-  }, 10_000)
+      expect(proc.stderr).toBe('')
+      expect(proc.stdout).toBe('sent:2\n')
+      expect(proc.exitCode).toBe(0)
+      expect(proc.elapsedMs).toBeLessThan(MAX_EXIT_MS)
+    },
+    CHILD_PROCESS_TIMEOUT_MS
+  )
 
-  test('a script that flushed exits without waiting', () => {
-    const script = exitScript({
-      end: `process.on('exit', () => console.log('exit'))
+  test.concurrent(
+    'a script that flushed exits without waiting',
+    async () => {
+      const script = exitScript({
+        end: `process.on('exit', () => console.log('exit'))
       await transport.flush()
       console.log('sent:' + count)`
-    })
-    const startedAt = performance.now()
-    const proc = spawnSync(['bun', '-e', script], { cwd: packageRoot })
-    const elapsedMs = performance.now() - startedAt
+      })
+      const proc = await runScript(script, { cwd: packageRoot })
 
-    expect(proc.stderr.toString()).toBe('')
-    expect(proc.stdout.toString()).toBe('sent:1\nexit\n')
-    expect(proc.exitCode).toBe(0)
-    expect(elapsedMs).toBeLessThan(MAX_EXIT_MS)
-  }, 10_000)
+      expect(proc.stderr).toBe('')
+      expect(proc.stdout).toBe('sent:1\nexit\n')
+      expect(proc.exitCode).toBe(0)
+      expect(proc.elapsedMs).toBeLessThan(MAX_EXIT_MS)
+    },
+    CHILD_PROCESS_TIMEOUT_MS
+  )
 })
 
 const retryAfterResponse = (retryAfter: string): Response =>
@@ -2900,6 +3012,79 @@ describe('a Retry-After answer', () => {
     }
   })
 
+  test('a drop during a hold reaches onError when it happens', async () => {
+    const stub = stubFetch([ONE_HOUR])
+    const onError = mock((_error: unknown) => {})
+    const onDropped = mock((_info: { count: number; reason: string }) => {})
+    try {
+      const transport = transportWith({
+        flushIntervalMs: 10,
+        maxBatchSize: 1,
+        maxPendingBatches: 1,
+        onDropped,
+        onError
+      })
+      logMany(transport, 1)
+      await waitFor(() => onDropped.mock.calls.length === 1)
+      onError.mockClear()
+
+      logMany(transport, 2)
+      await sleep(10)
+
+      expect(onDropped.mock.calls.slice(1)).toEqual([
+        [{ count: 1, reason: 'queue-full' }]
+      ])
+      expect(
+        onError.mock.calls.map(([error]) => (error as Error).message)
+      ).toEqual([
+        '[logixlysia] Test transport: 1 entries dropped while 1 were already waiting'
+      ])
+      await transport.close().catch(quiet)
+    } finally {
+      stub.restore()
+    }
+  })
+
+  test('drops during a hold reach onError at most once every five seconds', async () => {
+    const stub = stubFetch([ONE_HOUR])
+    const onError = mock((_error: unknown) => {})
+    const onDropped = mock((_info: { count: number; reason: string }) => {})
+    try {
+      const transport = transportWith({
+        flushIntervalMs: 10,
+        maxBatchSize: 1,
+        maxPendingBatches: 1,
+        onDropped,
+        onError
+      })
+      logMany(transport, 1)
+      await waitFor(() => onDropped.mock.calls.length === 1)
+      onError.mockClear()
+
+      logMany(transport, 3)
+      await sleep(10)
+      expect(
+        onError.mock.calls.map(([error]) => (error as Error).message)
+      ).toEqual([
+        '[logixlysia] Test transport: 1 entries dropped while 1 were already waiting'
+      ])
+
+      setSystemTime(new Date(Date.now() + 6000))
+      logMany(transport, 1)
+      await sleep(10)
+      expect(
+        onError.mock.calls.map(([error]) => (error as Error).message)
+      ).toEqual([
+        '[logixlysia] Test transport: 1 entries dropped while 1 were already waiting',
+        '[logixlysia] Test transport: 2 entries dropped while 1 were already waiting'
+      ])
+      await transport.close().catch(quiet)
+    } finally {
+      setSystemTime()
+      stub.restore()
+    }
+  })
+
   test('a timer flush waiting on a send starts no send once that send sets a hold', async () => {
     const first: PromiseWithResolvers<void> = Promise.withResolvers()
     const sends: number[] = []
@@ -2973,7 +3158,7 @@ describe('a Retry-After answer', () => {
     await closed
   })
 
-  test('a delivery that lifts the hold lets the timer send again', async () => {
+  test('a delivery already on the wire when the 429 came does not lift the hold', async () => {
     const answers: PromiseWithResolvers<void>[] = []
     const sends: string[] = []
     const queue = createBatchQueue({
@@ -3003,6 +3188,95 @@ describe('a Retry-After answer', () => {
     await sleep(10)
     answers[1]?.resolve()
     await sleep(10)
+    queue.push(entry({ message: 'c' }))
+    await sleep(100)
+
+    expect(sends).toEqual(['a', 'b'])
+    const closed = queue.close().catch(quiet)
+    await waitFor(() => sends.length === 3)
+    for (const answer of answers) {
+      answer.resolve()
+    }
+    await closed
+  })
+
+  test('a delivery that lifts the hold lets the timer send again', async () => {
+    const answers: PromiseWithResolvers<void>[] = []
+    const sends: string[] = []
+    const queue = createBatchQueue({
+      flushIntervalMs: 20,
+      maxBatchSize: 10,
+      maxConcurrentRequests: 2,
+      maxEntriesPerRequest: 1,
+      name: 'Test',
+      onError: quiet,
+      send: entries => {
+        sends.push(entries.map(each => each.message).join(','))
+        const answer: PromiseWithResolvers<void> = Promise.withResolvers()
+        answers.push(answer)
+        return answer.promise
+      }
+    })
+    queue.push(entry({ message: 'a' }))
+    await waitFor(() => sends.length === 1)
+
+    answers[0]?.reject(
+      Object.defineProperty(new Error('HTTP 429'), 'retryAfterMs', {
+        value: 3_600_000
+      })
+    )
+    await sleep(10)
+    queue.push(entry({ message: 'b' }))
+    const flushed = queue.flush()
+    await waitFor(() => sends.length === 2)
+    answers[1]?.resolve()
+    await flushed
+    queue.push(entry({ message: 'c' }))
+
+    await waitFor(() => sends.length === 3)
+    expect(sends).toEqual(['a', 'b', 'c'])
+    for (const answer of answers) {
+      answer.resolve()
+    }
+    await queue.close()
+  })
+
+  test('a retry that starts after the hold began and is delivered lifts it', async () => {
+    const gate: PromiseWithResolvers<void> = Promise.withResolvers()
+    const answers: PromiseWithResolvers<void>[] = []
+    const sends: string[] = []
+    const queue = createBatchQueue({
+      flushIntervalMs: 20,
+      maxBatchSize: 10,
+      maxConcurrentRequests: 2,
+      maxEntriesPerRequest: 1,
+      name: 'Test',
+      onError: quiet,
+      send: async (entries, retry) => {
+        sends.push(entries.map(each => each.message).join(','))
+        if (entries[0]?.message === 'b') {
+          await gate.promise
+          // The wait before a retry; the next attempt starts after it.
+          await retry.sleep(1)
+          return
+        }
+        const answer: PromiseWithResolvers<void> = Promise.withResolvers()
+        answers.push(answer)
+        return answer.promise
+      }
+    })
+    queue.push(entry({ message: 'a' }))
+    queue.push(entry({ message: 'b' }))
+    await waitFor(() => sends.length === 2)
+
+    answers[0]?.reject(
+      Object.defineProperty(new Error('HTTP 429'), 'retryAfterMs', {
+        value: 3_600_000
+      })
+    )
+    await sleep(10)
+    gate.resolve()
+    await sleep(20)
     queue.push(entry({ message: 'c' }))
 
     await waitFor(() => sends.length === 3)

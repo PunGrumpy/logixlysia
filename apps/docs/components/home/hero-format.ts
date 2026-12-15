@@ -123,6 +123,11 @@ export const prettyLine = (r: HeroRequest, service: string): string => {
 export const requestIdFor = (index: number): string =>
   `0193b2c4-5e6f-4a7b-8c9d-${String(index + 1).padStart(12, '0')}`
 
+// The demo has no router: a number in its paths stands for an `:id`
+// parameter, and a 404 matched no route, so its line has none.
+const routeOf = (r: HeroRequest): string | undefined =>
+  r.status === 404 ? undefined : r.path.replaceAll(/\/\d+(?=\/|$)/gu, '/:id')
+
 export const jsonLine = (
   r: HeroRequest,
   date: string,
@@ -137,7 +142,8 @@ export const jsonLine = (
       message: '',
       request: {
         method: r.method.toUpperCase(),
-        url: `http://localhost${r.path}`
+        url: `http://localhost${r.path}`,
+        route: routeOf(r)
       },
       status: r.status,
       durationMs: r.durationMs,

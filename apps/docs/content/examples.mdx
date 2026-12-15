@@ -202,6 +202,8 @@ app.get('/api/risky', ({ store }) => {
 
 ### Custom Error Handler
 
+`code` is Elysia's error code, a string such as `NOT_FOUND`, not the response status.
+
 ```ts
 app.onError(({ code, error, store }) => {
   const { pino } = store
@@ -209,7 +211,7 @@ app.onError(({ code, error, store }) => {
   pino.error(
     {
       err: error,
-      status: code,
+      code,
       timestamp: Date.now()
     },
     'Request failed'
@@ -217,7 +219,7 @@ app.onError(({ code, error, store }) => {
 
   return {
     error: error instanceof Error ? error.message : String(error),
-    status: code
+    code
   }
 })
 ```
@@ -232,8 +234,10 @@ logixlysia({
 })
 ```
 
+A `/users` handler that throws `new Error('Database connection lost')` prints this line, with the stack shortened here:
+
 ```
-{"timestamp":"2026-11-12T05:43:59.800Z","level":"INFO","message":"","request":{"method":"GET","url":"http://localhost:3000/hello","route":"/hello"},"status":200,"durationMs":0.42}
+{"timestamp":"2026-12-15T15:03:20.120Z","level":"ERROR","message":"Database connection lost","request":{"method":"GET","url":"http://localhost:3000/users","route":"/users"},"status":500,"durationMs":3.609684,"error":{"message":"Database connection lost","name":"Error","stack":"Error: Database connection lost\n    at <anonymous> …"}}
 ```
 
 ## Custom Transports
@@ -249,6 +253,12 @@ const elasticsearchTransport = createHttpTransport({
   url: 'http://elasticsearch:9200/logs/_bulk',
   headers: { 'Content-Type': 'application/x-ndjson' },
   options: { maxBatchSize: 100, onError: console.error },
+  rejected: response => {
+    const { items = [] } = response as {
+      items?: { index?: { error?: unknown } }[]
+    }
+    return { count: items.filter(item => item.index?.error).length }
+  },
   body: entries =>
     entries
       .map(entry =>
@@ -273,6 +283,8 @@ app.use(
   })
 )
 ```
+
+Elasticsearch answers `200` when single documents in a `_bulk` request failed. The `rejected` hook counts them, so they reach `onError` and `onDropped`. See [External Services](/docs/features/transports#elasticsearch).
 
 ### Slack Transport (Errors Only)
 

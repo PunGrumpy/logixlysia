@@ -19,9 +19,10 @@ From the monorepo root:
 
 ```bash
 bun install
-cd apps/elysia
-bun run dev
+bun run dev --filter elysia-example
 ```
+
+This builds the `logixlysia` package first, then starts the server.
 
 Server: `http://localhost:3001` (override with `PORT`).
 

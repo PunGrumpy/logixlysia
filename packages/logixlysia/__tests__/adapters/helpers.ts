@@ -3,6 +3,7 @@ import { sleep } from '../_helpers/sleep'
 
 export interface FetchCall {
   body: string
+  bytes?: Uint8Array
   headers: Record<string, string>
   method: string
   redirect: string
@@ -32,6 +33,7 @@ export const stubFetch = (
     }
     calls.push({
       body: typeof init?.body === 'string' ? init.body : '',
+      bytes: init?.body instanceof Uint8Array ? init.body : undefined,
       headers,
       method: init?.method ?? 'GET',
       redirect: init?.redirect ?? 'follow',

@@ -19,6 +19,28 @@ app.post('/chat', ({ log }) =>
 )
 ```
 
+### A model shared across requests
+
+To build the wrapped model once, pass `useLogger` instead of `log`. The middleware calls it at the start of every model call, so each call is recorded on the request that made it. It needs `useAsyncLocalStorage: true`.
+
+```ts
+import { gateway, generateText, wrapLanguageModel } from 'ai'
+import { useLogger } from 'logixlysia'
+import { aiMiddleware } from 'logixlysia/ai'
+
+export const model = wrapLanguageModel({
+  model: gateway('anthropic/claude-sonnet-4.5'),
+  middleware: aiMiddleware(useLogger)
+})
+
+app.post('/summary', async () => {
+  const { text } = await generateText({ model, prompt: 'Summarise this' })
+  return text
+})
+```
+
+Any function that returns a request's logger works the same way. Outside a request `useLogger()` returns a logger that writes nothing, so a call from a script records nothing and still succeeds.
+
 ## Recorded fields
 
 The fields land in the line's `context.ai`.
@@ -94,10 +116,11 @@ Only the names are recorded, never a tool's input or output, so what a user type
 | --- | --- |
 | `generateText` | Access line with `ai` |
 | Generator stream (`for await ... yield`) | Access line with `ai` |
+| `toUIMessageStreamResponse()` | Access line with `ai`, written when the stream ends |
 | Custom log first | Custom line, then the access line with `ai` |
 | `toTextStreamResponse()` | Access line, then `ai call finished` with `ai` |
 
-A returned `Response` writes its access line before the stream ends. The usage arrives too late for that line, so the middleware writes its own at `INFO`. Each late call writes one, carrying the request's totals so far.
+A returned `Response` that streams events, `text/event-stream` (which `toUIMessageStreamResponse()` sends), `application/x-ndjson`, or any response with the `x-vercel-ai-ui-message-stream` header, writes its access line when its body ends, so the usage lands on it. Any other returned `Response`, such as `toTextStreamResponse()`'s `text/plain` stream, writes its access line before the stream ends. The usage arrives too late for that line, so the middleware writes its own at `INFO`. Each late call writes one, carrying the request's totals so far.
 
 A failed call that lands after the line writes `ai call failed` at `WARNING` instead.
 
@@ -141,14 +164,14 @@ Each call is priced at its own model's rate and the request's calls are summed. 
 
 A request that writes more than one line with `ai` carries its total so far on each, as [the table above](#which-line-carries-them) shows. To total the cost of many requests, take each request's last line; adding up every line counts the earlier calls twice.
 
-The table is checked each time `aiMiddleware` is called, which happens inside a handler, so a bad table fails that request with a `logixlysia: invalid aiMiddleware config` error. Define the table once, outside the handler; a test that calls one route that uses it catches a mistake.
+The table is checked each time `aiMiddleware` is called, and a bad table throws a `logixlysia: invalid aiMiddleware config` error. Called inside a handler, it fails that request. Called once for [a model shared across requests](#a-model-shared-across-requests), it throws when that module loads. Define the table once, outside the handler; a test that calls one route that uses it catches a mistake.
 
 For an SDK the middleware does not cover, compute the cost yourself and pass it as `mergeAIMetrics(log, { costUsd })`; see [Other SDKs](#other-sdks).
 
 ## Limits
 
 - A stream the client cancels before its finish chunk records nothing, because the call never finishes on the server. A stream cancelled after the client read its finish chunk is recorded with its usage and finish reason.
-- In a handler, `useLogger()` needs `useAsyncLocalStorage: true`. Without it `useLogger()` returns a no-op logger and nothing is recorded.
+- `useLogger()`, called in a handler or passed to `aiMiddleware`, needs `useAsyncLocalStorage: true`. Without it `useLogger()` returns a no-op logger and nothing is recorded.
 - Tested against `ai` 7.
 
 ## Other SDKs

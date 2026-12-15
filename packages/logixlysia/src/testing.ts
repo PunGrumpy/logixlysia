@@ -1,5 +1,6 @@
 import { snapshotMeta } from './adapters/shared'
 import type { LogDetails, LogLevel, Transport } from './interfaces'
+import { jobPathOfRecord } from './utils/synthetic-request'
 
 const DEFAULT_MAX_RECORDS = 1000
 const DEFAULT_WAIT_TIMEOUT_MS = 1000
@@ -138,7 +139,10 @@ const toMemoryRecord = (
     message,
     meta,
     method: typeof method === 'string' ? method : undefined,
-    path: typeof url === 'string' ? pathnameOf(url) : undefined,
+    path:
+      typeof url === 'string'
+        ? (jobPathOfRecord(method, url) ?? pathnameOf(url))
+        : undefined,
     requestId: typeof requestId === 'string' ? requestId : undefined,
     route: typeof route === 'string' ? route : undefined,
     status: typeof status === 'number' ? status : undefined,

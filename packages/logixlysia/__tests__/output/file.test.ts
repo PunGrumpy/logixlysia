@@ -41,6 +41,29 @@ describe('logToFile', () => {
     }
   })
 
+  test.each(['useTransportsOnly', 'disableFileLogging'] as const)(
+    'writes no file under %s',
+    async flag => {
+      const dir = await createTempDir()
+      try {
+        const request = createMockRequest('http://localhost/test')
+        await logToFile({
+          data: { message: 'hello' },
+          filePath: path.join(dir, 'app.log'),
+          level: 'INFO',
+          options: { config: { [flag]: true } },
+          precomputed: precomputedFor(request),
+          request,
+          store: { beforeTime: 0n }
+        })
+
+        expect(await fs.readdir(dir)).toEqual([])
+      } finally {
+        await removeTempDir(dir)
+      }
+    }
+  )
+
   test('rotates and compresses when configured', async () => {
     const dir = await createTempDir()
     try {

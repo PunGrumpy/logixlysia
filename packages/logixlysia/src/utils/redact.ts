@@ -1,3 +1,5 @@
+import { jobPath, jobUrl, markJobCopy } from './synthetic-request'
+
 export const REDACTED_TEXT = '[REDACTED]'
 const REGEX_SYNTAX_REGEX = /[\\^$.*+?()[\]{}|]/gu
 /**
@@ -310,19 +312,29 @@ export const isSensitiveKey = (
   return normalizeExtraKeys(extraKeys).has(normalizeKeyName(key))
 }
 
-/** pino redact paths for every default and extra key: top-level and one nesting level. */
-export const buildPinoRedactPaths = (
-  extraKeys?: readonly string[]
-): string[] => {
-  const keys = [...DEFAULT_REDACT_KEYS, ...(extraKeys ?? [])]
-  return keys.flatMap(key => {
-    // pino paths don't allow `-` in bare identifiers; bracket-quote them.
-    if (key.includes('-')) {
-      return [`["${key}"]`, `*["${key}"]`]
-    }
+const PINO_PLAIN_PATH_REGEX = /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$/u
+// pino's path parser has no escapes: a bracket ends at the first `]` whatever
+// the quotes, and any `,` or `..` in a path is rejected.
+const PINO_UNQUOTABLE_REGEX = /[[\],]|\.\./u
+
+const pinoPathsForKey = (key: string): string[] => {
+  if (PINO_PLAIN_PATH_REGEX.test(key)) {
     return [key, `*.${key}`]
-  })
+  }
+  const quote = key.includes('"') ? "'" : '"'
+  if (PINO_UNQUOTABLE_REGEX.test(key) || key.includes(quote)) {
+    return []
+  }
+  const segment = `[${quote}${key}${quote}]`
+  return [segment, `*${segment}`]
 }
+
+/**
+ * pino redact paths for every default and extra key: top-level and one nesting
+ * level. A key pino cannot express gets no path; the key masking still covers it.
+ */
+export const buildPinoRedactPaths = (extraKeys?: readonly string[]): string[] =>
+  [...DEFAULT_REDACT_KEYS, ...(extraKeys ?? [])].flatMap(pinoPathsForKey)
 
 const ZERO_CODE_POINT = 48
 
@@ -1450,12 +1462,18 @@ export const redactRequest = (
   rules?: RedactRules
 ): LoggedRequest => {
   let headers: Headers | undefined
-  return {
+  const path = jobPath(request)
+  const redactedPath = path === undefined ? undefined : redactText(path, rules)
+  const copy = {
     get headers() {
       headers ??= redactHeaders(request.headers, rules)
       return headers
     },
     method: redactText(request.method, rules),
-    url: redactSerializedUrl(request.url, rules)
+    url:
+      redactedPath === undefined
+        ? redactSerializedUrl(request.url, rules)
+        : jobUrl(redactedPath)
   }
+  return redactedPath === undefined ? copy : markJobCopy(copy, redactedPath)
 }

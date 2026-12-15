@@ -7,6 +7,6 @@ coveragePathIgnorePatterns = ["bunup.config.ts", "__tests__/_helpers/**"]
 coverageSkipTestFiles = true
 # Bun applies each threshold to every file, not to the total, so each sits
 # just under the weakest file on the Bun and Elysia lines CI runs:
-# src/helpers/otel-api.ts for lines (84.6%) and src/output/file.ts for
-# functions (83.3%).
-coverageThreshold = { lines = 0.82, functions = 0.80 }
+# src/helpers/otel-api.ts for lines (84.6%) and src/adapters/shared.ts for
+# functions (90.1%).
+coverageThreshold = { lines = 0.82, functions = 0.89 }

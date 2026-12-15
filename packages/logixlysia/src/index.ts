@@ -243,6 +243,78 @@ const isEventStream = (response: unknown): boolean =>
   (response.headers.get('content-type')?.startsWith('text/event-stream') ??
     false)
 
+/** Set by the AI SDK's `toUIMessageStreamResponse()`. */
+const UI_MESSAGE_STREAM_HEADER = 'x-vercel-ai-ui-message-stream'
+
+/**
+ * The body of a response sent as a live stream of events, whose end is the
+ * end of the request. Only the headers are read first: a file, JSON or HTML
+ * response never matches, and its body is never touched, so the runtime
+ * still sends it as it does today. An encoded body is left alone because
+ * re-wrapping it can hand the client decoded bytes.
+ */
+const liveStreamBody = (
+  response: Response
+): ReadableStream<Uint8Array> | undefined => {
+  const { headers } = response
+  if (headers.has('content-encoding')) {
+    return
+  }
+  const type = headers.get('content-type')?.toLowerCase() ?? ''
+  const live =
+    type.startsWith('text/event-stream') ||
+    type.startsWith('application/x-ndjson') ||
+    headers.has(UI_MESSAGE_STREAM_HEADER)
+  if (!live) {
+    return
+  }
+  const { body } = response
+  return body && !body.locked ? body : undefined
+}
+
+/**
+ * Passes `body` through unchanged and calls `onEnd` once, when it ends,
+ * fails or is cancelled.
+ */
+const observeBody = (
+  body: ReadableStream<Uint8Array>,
+  onEnd: (thrown?: unknown) => void
+): ReadableStream<Uint8Array> => {
+  const reader = body.getReader()
+  let ended = false
+  const end = (thrown?: unknown): void => {
+    if (!ended) {
+      ended = true
+      onEnd(thrown)
+    }
+  }
+  return new ReadableStream<Uint8Array>({
+    cancel: async reason => {
+      try {
+        await reader.cancel(reason)
+      } finally {
+        end()
+      }
+    },
+    pull: async controller => {
+      let next: Awaited<ReturnType<typeof reader.read>>
+      try {
+        next = await reader.read()
+      } catch (error) {
+        end(error)
+        controller.error(error)
+        return
+      }
+      if (next.done) {
+        end()
+        controller.close()
+        return
+      }
+      controller.enqueue(next.value)
+    }
+  })
+}
+
 const ITERATOR_METHODS = new Set(['next', 'return', 'throw'])
 
 const isGeneratorObject = (
@@ -1074,6 +1146,35 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     return lifetime
   }
 
+  /**
+   * Holds the line of a returned live stream until its body ends, so the
+   * line has the real duration, an error the stream failed with, and what
+   * was merged while it ran.
+   */
+  const finishWhenBodyEnds = (
+    request: Request,
+    record: RequestRecord,
+    response: Response,
+    source: ReadableStream<Uint8Array>
+  ): Response => {
+    const { headers, status, statusText } = response
+    // A client that leaves while the source waits would otherwise get no
+    // line until that wait settles, which may be never.
+    const onAbort = (): void => {
+      finishRequest(request, record, status, headers)
+    }
+    request.signal.addEventListener('abort', onAbort, { once: true })
+    const finishOnEnd = (thrown?: unknown): void => {
+      request.signal.removeEventListener('abort', onAbort)
+      if (thrown !== undefined) {
+        record.error ??= thrown
+      }
+      finishRequest(request, record, status, headers)
+    }
+    const body = observeBody(source, finishOnEnd)
+    return new Response(body, { headers, status, statusText })
+  }
+
   const wrapFetch =
     (fetch: (request: Request, server: unknown) => unknown) =>
     (request: Request, server: unknown): unknown => {
@@ -1102,6 +1203,12 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
           // Elysia 2 hands an `sse()` body over before its first pull.
           record.streamStatus = responseStatus(response)
           return response
+        }
+        if (response instanceof Response) {
+          const live = liveStreamBody(response)
+          if (live) {
+            return finishWhenBodyEnds(request, record, response, live)
+          }
         }
         finishRequest(
           request,

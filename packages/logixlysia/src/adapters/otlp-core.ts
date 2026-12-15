@@ -1,5 +1,5 @@
 import {
-  createHttpTransport,
+  createAdapterTransport,
   defaultBody,
   flattenMeta,
   getPath,
@@ -176,6 +176,7 @@ export const logsUrl = (baseUrl: string): string => {
 
 export interface OtlpCoreInput {
   attributes?: (entry: LogEntry) => Record<string, FlatValue>
+  compression?: 'gzip' | 'none'
   headers: Record<string, string>
   name: string
   options: BatchTransportOptions
@@ -249,15 +250,18 @@ export const createOtlpCore = (input: OtlpCoreInput): AdapterTransport => {
       ]
     })
 
-  return createHttpTransport({
-    body,
-    headers: mergeHeaders(
-      { 'Content-Type': 'application/json' },
-      input.headers
-    ),
-    name: input.name,
-    options: input.options,
-    rejected: rejectedLogRecords,
-    url: input.url
-  })
+  return createAdapterTransport(
+    {
+      body,
+      headers: mergeHeaders(
+        { 'Content-Type': 'application/json' },
+        input.headers
+      ),
+      name: input.name,
+      options: input.options,
+      rejected: rejectedLogRecords,
+      url: input.url
+    },
+    { compression: input.compression }
+  )
 }

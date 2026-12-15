@@ -131,7 +131,7 @@ async function findUser(id: string) {
 
 ## Identifying the user
 
-Put the signed-in user's id on the request context as `userId`. The Sentry, Datadog and OTLP adapters also send it as their user attribute, and the PostHog adapters use it as the distinct id.
+Put the signed-in user's id on the request context as `userId`. The Sentry and Datadog adapters also send it as their user attribute, and the PostHog adapters use it as the distinct id. The OTLP and HyperDX adapters send it as `context.userId`, and also as `user.id` when [`semanticConventions`](/docs/adapters/otlp#semantic-conventions) is `true`. When [`autoRedact`](/docs/configuration#autoredact) or `redactKeys` masks it, they send no user: the record keeps `userId: '[REDACTED]'`, but no backend gets `[REDACTED]` as a person.
 
 With [Better Auth](https://www.better-auth.com/docs/integrations/elysia), read the session in the macro that guards your routes and merge the id there. `auth` is your `betterAuth({ ... })` instance:
 

@@ -445,6 +445,16 @@ const validateRedactKeys = (config: Options['config']): void => {
         `${REDACT_KEYS_ERROR} redactKeys[${index}] must be a string, got ${describeType(key)}`
       )
     }
+    if (key.trim() === '') {
+      throw new Error(`${REDACT_KEYS_ERROR} redactKeys[${index}] is empty`)
+    }
+  }
+  // A warning, not an error: one shared list under
+  // `preset: isProd ? 'prod' : 'dev'` is a common setup.
+  if (redactKeys.length > 0 && config?.autoRedact !== true) {
+    console.warn(
+      'logixlysia: redactKeys has no effect without autoRedact: true'
+    )
   }
 }
 
