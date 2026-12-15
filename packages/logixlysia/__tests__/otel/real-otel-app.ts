@@ -23,27 +23,34 @@ trace.setGlobalTracerProvider(
 const tracer = trace.getTracer('logixlysia-test')
 
 // What a tracing plugin does: one SERVER span per request, active while
-// Elysia handles it.
-const tracing = new Elysia({ name: 'tracing' }).wrap((fn, request) => {
-  const parent = propagation.extract(
-    context.active(),
-    Object.fromEntries(request.headers)
-  )
-  return tracer.startActiveSpan(
-    'request',
-    { kind: SpanKind.SERVER },
-    parent,
-    span =>
-      (...args: unknown[]) =>
-        context.with(trace.setSpan(parent, span), async () => {
-          try {
-            return await (fn as (...input: unknown[]) => unknown)(...args)
-          } finally {
-            span.end()
-          }
-        })
-  )
-})
+// Elysia handles it. Elysia 1.4 calls a wrap once per request with the
+// request, Elysia 2 once per fetch handler with the app; both then call the
+// returned function with the request, so the span starts there.
+const tracing = new Elysia({ name: 'tracing' }).wrap(
+  fn =>
+    (request: Request, ...rest: unknown[]) => {
+      const parent = propagation.extract(
+        context.active(),
+        Object.fromEntries(request.headers)
+      )
+      return tracer.startActiveSpan(
+        'request',
+        { kind: SpanKind.SERVER },
+        parent,
+        span =>
+          context.with(trace.setSpan(parent, span), async () => {
+            try {
+              return await (fn as (...input: unknown[]) => unknown)(
+                request,
+                ...rest
+              )
+            } finally {
+              span.end()
+            }
+          })
+      )
+    }
+)
 
 const lines: { context: unknown; message: string }[] = []
 const logging = logixlysia({
