@@ -73,6 +73,31 @@ logixlysia({
 })
 ```
 
+On AWS Lambda there is no `waitUntil` to pass, and the adapters still hold the request's line when `app.handle()` resolves. Await `flushLogixlysia` with the same `options` object before your handler returns:
+
+```ts
+import { Elysia } from 'elysia'
+import logixlysia, { flushLogixlysia } from 'logixlysia'
+import { createAxiomTransport } from 'logixlysia/axiom'
+
+const options = { config: { transports: [createAxiomTransport()] } }
+const app = new Elysia().use(logixlysia(options))
+
+export const handle = async (request: Request) => {
+  const response = await app.handle(request)
+  await flushLogixlysia(options)
+  return response
+}
+```
+
+A handler that streams from a generator writes its access line when the stream ends, so read the response body to the end before you flush.
+
+## Shutdown
+
+evlog sends what a drain built with `createDrainPipeline` still holds on `SIGTERM` and `SIGINT`, for up to 400 ms, so you may have no shutdown code to migrate. Logixlysia installs no signal handler. Without one of your own, a deploy that stops the process with `SIGTERM` loses the entries the adapters still hold. Add the handler from [Graceful shutdown](/docs/adapters/overview#graceful-shutdown), which stops the app, flushes and exits.
+
+Both send what they hold when a process ends on its own because nothing is left to do, and neither does after `process.exit()`.
+
 ## Context accumulation
 
 `log` is always on the handler context; outside a handler, `store.logger` takes the `request` explicitly. `useLogger()` needs `useAsyncLocalStorage: true` in a request and works without it inside [`runJob`](/docs/features/background-jobs). Outside both it is a no-op, where evlog's `useLogger()` throws.
