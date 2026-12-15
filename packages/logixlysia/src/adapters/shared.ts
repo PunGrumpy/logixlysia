@@ -916,6 +916,8 @@ export const createBatchQueue = (input: {
   /** Each batch on the wire or sleeping before a retry, and its send, settled. */
   const inFlight = new Map<Batch, Promise<void>>()
   let dropped = 0
+  /** When `push` last reported drops itself, with no send in flight to do it. */
+  let dropsReportedAt = 0
   /** Entries that left the buffer: taken into a batch, or given up by a close. */
   let taken = 0
   let callers = 0
@@ -1426,6 +1428,15 @@ export const createBatchQueue = (input: {
     if ((inFlight.size > 0 || holdsOwnSends()) && buffer.length >= maxWaiting) {
       dropped += 1
       notifyDropped(input.onDropped, 1, 'queue-full')
+      // With nothing in flight no send ends to report this, during a
+      // `Retry-After` wait or once the exit budget is spent.
+      if (
+        inFlight.size === 0 &&
+        Date.now() - dropsReportedAt >= REPORT_INTERVAL_MS
+      ) {
+        dropsReportedAt = Date.now()
+        reportDropped()
+      }
       if (!evictQuieter(entry.level)) {
         return
       }

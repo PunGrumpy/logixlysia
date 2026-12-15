@@ -3012,6 +3012,79 @@ describe('a Retry-After answer', () => {
     }
   })
 
+  test('a drop during a hold reaches onError when it happens', async () => {
+    const stub = stubFetch([ONE_HOUR])
+    const onError = mock((_error: unknown) => {})
+    const onDropped = mock((_info: { count: number; reason: string }) => {})
+    try {
+      const transport = transportWith({
+        flushIntervalMs: 10,
+        maxBatchSize: 1,
+        maxPendingBatches: 1,
+        onDropped,
+        onError
+      })
+      logMany(transport, 1)
+      await waitFor(() => onDropped.mock.calls.length === 1)
+      onError.mockClear()
+
+      logMany(transport, 2)
+      await sleep(10)
+
+      expect(onDropped.mock.calls.slice(1)).toEqual([
+        [{ count: 1, reason: 'queue-full' }]
+      ])
+      expect(
+        onError.mock.calls.map(([error]) => (error as Error).message)
+      ).toEqual([
+        '[logixlysia] Test transport: 1 entries dropped while 1 were already waiting'
+      ])
+      await transport.close().catch(quiet)
+    } finally {
+      stub.restore()
+    }
+  })
+
+  test('drops during a hold reach onError at most once every five seconds', async () => {
+    const stub = stubFetch([ONE_HOUR])
+    const onError = mock((_error: unknown) => {})
+    const onDropped = mock((_info: { count: number; reason: string }) => {})
+    try {
+      const transport = transportWith({
+        flushIntervalMs: 10,
+        maxBatchSize: 1,
+        maxPendingBatches: 1,
+        onDropped,
+        onError
+      })
+      logMany(transport, 1)
+      await waitFor(() => onDropped.mock.calls.length === 1)
+      onError.mockClear()
+
+      logMany(transport, 3)
+      await sleep(10)
+      expect(
+        onError.mock.calls.map(([error]) => (error as Error).message)
+      ).toEqual([
+        '[logixlysia] Test transport: 1 entries dropped while 1 were already waiting'
+      ])
+
+      setSystemTime(new Date(Date.now() + 6000))
+      logMany(transport, 1)
+      await sleep(10)
+      expect(
+        onError.mock.calls.map(([error]) => (error as Error).message)
+      ).toEqual([
+        '[logixlysia] Test transport: 1 entries dropped while 1 were already waiting',
+        '[logixlysia] Test transport: 2 entries dropped while 1 were already waiting'
+      ])
+      await transport.close().catch(quiet)
+    } finally {
+      setSystemTime()
+      stub.restore()
+    }
+  })
+
   test('a timer flush waiting on a send starts no send once that send sets a hold', async () => {
     const first: PromiseWithResolvers<void> = Promise.withResolvers()
     const sends: number[] = []
