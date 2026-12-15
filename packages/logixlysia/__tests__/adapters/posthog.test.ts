@@ -18,8 +18,14 @@ interface CaptureBatch {
     event: string
     properties: Record<string, unknown>
     timestamp: string
+    uuid?: string
   }[]
 }
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u
+
+const eventIds = (body: string | undefined) =>
+  (JSON.parse(body ?? '{}') as CaptureBatch).batch.map(event => event.uuid)
 
 interface OtlpAttribute {
   key: string
@@ -242,6 +248,69 @@ describe('logixlysia/posthog', () => {
         level: 'ERROR',
         message: 'real'
       })
+    } finally {
+      stub.restore()
+      restoreEnv()
+    }
+  })
+
+  test('gives each event its own uuid', async () => {
+    const restoreEnv = stubEnv(CLEAR_ENV)
+    const stub = stubFetch()
+    try {
+      const transport = createPostHogTransport({ apiKey: 'phc_test' })
+      transport.log('INFO', 'one', {})
+      transport.log('INFO', 'two', {})
+      await transport.flush()
+
+      const [first, second] = eventIds(stub.calls[0]?.body)
+      expect(first).toMatch(UUID)
+      expect(second).toMatch(UUID)
+      expect(first).not.toBe(second)
+    } finally {
+      stub.restore()
+      restoreEnv()
+    }
+  })
+
+  test("a body split after a 413 repeats each event's uuid", async () => {
+    const restoreEnv = stubEnv(CLEAR_ENV)
+    const stub = stubFetch([{ status: 413 }, { status: 200 }])
+    try {
+      const transport = createPostHogTransport({ apiKey: 'phc_test' })
+      transport.log('INFO', 'one', {})
+      transport.log('INFO', 'two', {})
+      await transport.flush()
+
+      expect(stub.calls).toHaveLength(3)
+      const whole = eventIds(stub.calls[0]?.body)
+      for (const id of whole) {
+        expect(id).toBeString()
+      }
+      expect([
+        ...eventIds(stub.calls[1]?.body),
+        ...eventIds(stub.calls[2]?.body)
+      ]).toEqual(whole)
+    } finally {
+      stub.restore()
+      restoreEnv()
+    }
+  })
+
+  test("a retried body repeats each event's uuid", async () => {
+    const restoreEnv = stubEnv(CLEAR_ENV)
+    const stub = stubFetch([{ status: 500 }, { status: 200 }])
+    try {
+      const transport = createPostHogTransport({
+        apiKey: 'phc_test',
+        retries: 1
+      })
+      transport.log('INFO', 'one', {})
+      await transport.flush()
+
+      expect(stub.calls).toHaveLength(2)
+      expect(stub.calls[1]?.body).toBe(stub.calls[0]?.body ?? '')
+      expect(eventIds(stub.calls[0]?.body)[0]).toBeString()
     } finally {
       stub.restore()
       restoreEnv()

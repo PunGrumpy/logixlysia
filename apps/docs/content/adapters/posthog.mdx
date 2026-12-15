@@ -112,6 +112,8 @@ Logs post to `{host}/i/v1/logs` as OTLP JSON, with meta fields flattened into do
 | `durationMs`        | `12.4`       |
 | `context.requestId` | `0d5e…`      |
 
+Each event also carries a `uuid`, made once per record. A batch that is retried, or split after a `413`, sends the same ids again, so PostHog [stores each event once](https://posthog.com/docs/data/events).
+
 PostHog processes events asynchronously — expect them to appear within about a minute.
 
 `createPostHogLogsTransport` posts to `{host}/i/v1/logs` as OTLP/HTTP JSON (`ExportLogsServiceRequest`), with `Authorization: Bearer <project API key>`. Each log record carries the same dot-notation meta fields as attributes, plus `posthogDistinctId` and `sessionId` when they resolve.
