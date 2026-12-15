@@ -316,6 +316,47 @@ describe('logixlysia/posthog', () => {
       restoreEnv()
     }
   })
+
+  test('sends context.sessionId as $session_id', async () => {
+    const restoreEnv = stubEnv(CLEAR_ENV)
+    const stub = stubFetch()
+    try {
+      const transport = createPostHogTransport({ apiKey: 'phc_test' })
+      transport.log('INFO', 'in a session', {
+        context: { sessionId: 'sess_1', userId: 'user_1' }
+      })
+      transport.log('INFO', 'no session', {})
+      await transport.flush()
+
+      const [withSession, without] = (
+        JSON.parse(stub.calls[0]?.body ?? '{}') as CaptureBatch
+      ).batch
+      expect(withSession?.properties.$session_id).toBe('sess_1')
+      expect(without?.properties).not.toHaveProperty('$session_id')
+    } finally {
+      stub.restore()
+      restoreEnv()
+    }
+  })
+
+  test('sessionIdField chooses another meta path', async () => {
+    const restoreEnv = stubEnv(CLEAR_ENV)
+    const stub = stubFetch()
+    try {
+      const transport = createPostHogTransport({
+        apiKey: 'phc_test',
+        sessionIdField: 'session.id'
+      })
+      transport.log('INFO', 'in a session', { session: { id: 'sess_2' } })
+      await transport.flush()
+
+      const payload = JSON.parse(stub.calls[0]?.body ?? '{}') as CaptureBatch
+      expect(payload.batch[0]?.properties.$session_id).toBe('sess_2')
+    } finally {
+      stub.restore()
+      restoreEnv()
+    }
+  })
 })
 
 describe('createPostHogLogsTransport', () => {
