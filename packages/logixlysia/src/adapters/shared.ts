@@ -670,8 +670,9 @@ interface DrainCaller {
   /** The first failure of a send the drain started. */
   failure?: unknown
   /**
-   * A `flush()` or `close()` sends through a `Retry-After` hold; a drain the
-   * interval timer or a `log()` started stops at it.
+   * A `flush()` or `close()` sends through a `Retry-After` hold and a spent
+   * exit budget; a drain the interval timer or a `log()` started stops at
+   * either.
    */
   explicit: boolean
   waiting: boolean
@@ -778,8 +779,9 @@ let exitListenersAdded = false
 
 /**
  * The send before exit, shared by every queue. Once `spent`, a queue starts
- * no send on its own except on its interval timer, so nothing it starts can
- * hold a process that is exiting. Once `over`, no round starts again.
+ * no send on its own, and a drain the timer or a `log()` started stops, so
+ * nothing it starts can hold a process that is exiting. The budget starts
+ * over if the process keeps running. Once `over`, no round starts again.
  */
 const exitBudget = {
   closesAt: 0,
@@ -923,7 +925,7 @@ export const createBatchQueue = (input: {
   /** How many `Retry-After` answers have set the hold so far. */
   let holdsBegun = 0
   const onHold = (): boolean => Date.now() < heldUntil
-  /** Whether the queue starts no send on its own except on its timer. */
+  /** Whether the queue starts no send on its own: a hold, or a spent exit budget. */
   const holdsOwnSends = (): boolean => onHold() || exitBudget.spent
   const sleeping = new Set<ReturnType<typeof setTimeout>>()
 
@@ -1171,11 +1173,17 @@ export const createBatchQueue = (input: {
     if (reached(target)) {
       return
     }
-    if (!caller.explicit && onHold()) {
+    if (!caller.explicit && holdsOwnSends()) {
       // The drain cleared the interval timer, and a push during the wait may
-      // have armed it again; either way it next fires when the hold ends.
+      // have armed it again. During a hold it next fires when the hold ends;
+      // once the exit budget is spent, after the usual interval, which fires
+      // only if the process keeps running.
       clearTimeout(timer)
-      armTimer(Math.min(heldUntil - Date.now(), MAX_TIMER_DELAY_MS))
+      armTimer(
+        onHold()
+          ? Math.min(heldUntil - Date.now(), MAX_TIMER_DELAY_MS)
+          : input.flushIntervalMs
+      )
       return
     }
     while (canSendBefore(target)) {

@@ -1521,6 +1521,80 @@ describe('a process that ends on its own', () => {
   )
 
   test(
+    'a timer drain waiting when an exit round runs out starts no request after it',
+    () => {
+      const script = exitScript({
+        end: `let ran = false
+      process.on('beforeExit', () => {
+        if (ran) return
+        ran = true
+        transport.log('INFO', 'done', {})
+      })
+      process.on('exit', () => console.log('requests:' + count))`,
+        fetch: '() => { count += 1; return new Promise(() => {}) }',
+        flushIntervalMs: 100,
+        options: `retries: 0,
+        timeout: 8000,
+        onDropped: dropped => console.log('dropped:' + dropped.count + ':' + dropped.reason),
+        onError: () => {}`
+      })
+      const startedAt = performance.now()
+      const proc = spawnSync(['bun', '-e', script], {
+        cwd: packageRoot,
+        timeout: CHILD_PROCESS_TIMEOUT_MS
+      })
+      const elapsedMs = performance.now() - startedAt
+
+      expect(proc.stdout.toString()).toContain('requests:1\n')
+      expect(proc.stdout.toString()).not.toContain('requests:2')
+      expect(proc.exitCode).toBe(0)
+      expect(elapsedMs).toBeGreaterThanOrEqual(4500)
+      expect(elapsedMs).toBeLessThan(12_000)
+    },
+    CHILD_PROCESS_TIMEOUT_MS
+  )
+
+  test(
+    'a log that filled a batch during an exit round starts no request after it',
+    () => {
+      const script = exitScript({
+        end: `let ran = false
+      process.on('beforeExit', () => {
+        if (ran) return
+        ran = true
+        for (const message of ['a', 'b', 'c']) {
+          transport.log('INFO', message, {})?.catch(() => {})
+        }
+      })
+      process.on('exit', () => console.log('requests:' + count))`,
+        fetch: '() => { count += 1; return new Promise(() => {}) }',
+        options: `maxBatchSize: 3,
+        maxEntriesPerRequest: 1,
+        maxConcurrentRequests: 2,
+        retries: 0,
+        timeout: 8000,
+        onDropped: dropped => console.log('dropped:' + dropped.count + ':' + dropped.reason),
+        onError: () => {}`
+      })
+      const startedAt = performance.now()
+      const proc = spawnSync(['bun', '-e', script], {
+        cwd: packageRoot,
+        timeout: CHILD_PROCESS_TIMEOUT_MS
+      })
+      const elapsedMs = performance.now() - startedAt
+
+      // The round's request and the one the full batch started before the
+      // deadline, both given up at it.
+      expect(proc.stdout.toString()).toContain('requests:2\n')
+      expect(proc.stdout.toString()).not.toMatch(/requests:[34]/u)
+      expect(proc.exitCode).toBe(0)
+      expect(elapsedMs).toBeGreaterThanOrEqual(4500)
+      expect(elapsedMs).toBeLessThan(12_000)
+    },
+    CHILD_PROCESS_TIMEOUT_MS
+  )
+
+  test(
     'entries beyond the waiting bound are dropped once the exit budget is spent',
     () => {
       const script = exitScript({
