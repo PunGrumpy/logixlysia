@@ -505,7 +505,7 @@ app.post('/chat', ({ request, store }) => {
 })
 ```
 
-`aiMiddleware(log)` from `logixlysia/ai` records every AI SDK call on the request's line. `ai.toolCalls` lists the tools the model asked for, one name per call, in order. `aiMiddleware(log, { prices })` also adds `ai.costUsd` from a table of US dollars per million tokens keyed by model id (`{ input, output, cacheRead?, cacheWrite? }`), each call at its own model's rate, summed per request. A model missing from the table adds nothing.
+`aiMiddleware(log)` from `logixlysia/ai` records every AI SDK call on the request's line. `aiMiddleware(useLogger)` lets a model wrapped once at module level record each call on the request that made it (needs `useAsyncLocalStorage: true`). `ai.toolCalls` lists the tools the model asked for, one name per call, in order. `aiMiddleware(log, { prices })` also adds `ai.costUsd` from a table of US dollars per million tokens keyed by model id (`{ input, output, cacheRead?, cacheWrite? }`), each call at its own model's rate, summed per request. A model missing from the table adds nothing.
 
 ```typescript
 import { gateway, generateText, wrapLanguageModel } from 'ai'
