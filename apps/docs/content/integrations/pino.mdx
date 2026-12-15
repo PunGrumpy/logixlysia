@@ -206,7 +206,7 @@ logixlysia({
 **Important:** Pino transports are **separate** from Logixlysia's transport system:
 
 - **Pino transports** (`pino.transport`) - Only affect logs written through `store.pino.info()`, `store.pino.error()`, etc.
-- **Logixlysia transports** (`config.transports`) - Only affect Logixlysia's internal HTTP request logging
+- **Logixlysia transports** (`config.transports`) - Receive every line written through Logixlysia's logger: access and error lines, `log.info()` and the other handler methods, `runJob` lines and WebSocket lines. They never receive `store.pino` lines
 
 For example:
 
@@ -225,24 +225,25 @@ app
             }
           }
         },
-        // Logixlysia transports - only for HTTP request logs
+        // Logixlysia transports - every line except store.pino.*
         transports: [customTransport]
       }
     })
   )
-  .get('/example', ({ store }) => {
+  .get('/example', ({ log, store }) => {
     // This log goes to pino/file transport
     store.pino.info({ feature: 'pino' }, 'pino log example')
 
-    // HTTP request logs go to Logixlysia transports (if configured)
-    // or to console/file based on logixlysia config
+    // These go to the Logixlysia transports, and to console/file based on
+    // the logixlysia config: this line and the request's access line
+    log.info('handler log example')
   })
 ```
 
 This separation allows you to:
 
 - Use Pino transports for structured application logs (`store.pino.*`)
-- Use Logixlysia transports for HTTP request/response logs
+- Use Logixlysia transports for request, handler, job and WebSocket logs
 - Configure different destinations for different log types
 
 ## Advanced Usage

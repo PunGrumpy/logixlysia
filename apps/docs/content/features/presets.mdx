@@ -33,14 +33,14 @@ const app = new Elysia().use(
 `prod` and `json` set `consoleFormat: 'json'`. Each record is one line of JSON with the same fields a transport receives, plus `timestamp`, `level` and `message` at the top level, so Loki, Datadog or CloudWatch can parse the console output directly. A request under `prod` prints:
 
 ```
-{"timestamp":"2026-11-12T05:43:59.800Z","level":"INFO","message":"","request":{"method":"GET","url":"http://localhost/users/[REDACTED]"},"status":200,"durationMs":0.83,"context":{"requestId":"8623487f-c151-4ccb-ae83-3d708e541e39"}}
+{"timestamp":"2026-12-15T15:03:41.305Z","level":"INFO","message":"","request":{"method":"GET","url":"http://localhost/users/[REDACTED]","route":"/users/:id"},"status":200,"durationMs":0.328102,"context":{"requestId":"dff92055-5ef6-4062-a223-6ee3400b4de5"}}
 ```
 
 Keys come in this order, and a key with no value is left out:
 
 | Key | Value |
 | --- | --- |
-| `timestamp` | ISO-8601 time of the write |
+| `timestamp` | ISO-8601 time the line was logged |
 | `level` | `DEBUG`, `INFO`, `WARNING` or `ERROR` |
 | `service` | The `service` option, when set |
 | `message` | The line's message as a string: `''` for an access line and for a logged `message` that is not a string. A transport still receives that value as it was logged |

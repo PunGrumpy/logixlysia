@@ -340,7 +340,8 @@ Ensure:
 Make sure:
 
 1. `pino.prettyPrint` is set to `true`
-2. You're in development mode (pretty printing is typically disabled in production)
+2. If you set `pino` options next to the `prod` or `json` preset, they include `prettyPrint: true`. Both presets turn it off; `NODE_ENV` has no effect on it
+3. The line is written with `store.pino`. `prettyPrint` does not change Logixlysia's own lines
 
 ### Transports are not receiving logs
 
