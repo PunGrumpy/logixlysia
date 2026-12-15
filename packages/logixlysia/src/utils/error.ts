@@ -268,7 +268,8 @@ export const normalizeLoggedError = (
       return safe
     }
     // Elysia's ParseError carries the runtime's SyntaxError as its cause, and
-    // that message quotes the request body it failed to parse.
+    // that message quotes the request body it failed to parse. Elysia 1.x
+    // sets its code to `PARSE`, 2.x to `parse`.
     if (isParseError && !logErrorPayload) {
       if (cause instanceof Error) {
         safe.cause = { name: cause.name }
@@ -350,7 +351,7 @@ export const normalizeLoggedError = (
       error: withCause(
         safe,
         error as unknown as Record<string, unknown>,
-        code === 'PARSE'
+        typeof code === 'string' && code.toUpperCase() === 'PARSE'
       ),
       message: parseError(error)
     }
