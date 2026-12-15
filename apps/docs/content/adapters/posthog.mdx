@@ -62,6 +62,7 @@ const posthog = createPostHogTransport({
 | `eventName` | `string` | `logixlysia_log` | Name of the captured event |
 | `distinctIdField` | `string` | `context.userId` | Meta path resolved per log to `distinct_id` |
 | `distinctId` | `string` | `logixlysia-server` | Static fallback when the field resolves to nothing. Setting it keeps those events identified; see [Linking Logs to Persons](#linking-logs-to-persons) |
+| `sessionIdField` | `string` | `context.sessionId` | Meta path resolved per log to the `$session_id` property |
 
 Plus the shared options in the [overview table](/docs/adapters/overview#shared-behavior).
 
@@ -112,6 +113,8 @@ Logs post to `{host}/i/v1/logs` as OTLP JSON, with meta fields flattened into do
 | `durationMs`        | `12.4`       |
 | `context.requestId` | `0d5e…`      |
 
+Each event also carries a `uuid`, made once per record. A batch that is retried, or split after a `413`, sends the same ids again, so PostHog [stores each event once](https://posthog.com/docs/data/events).
+
 PostHog processes events asynchronously — expect them to appear within about a minute.
 
 `createPostHogLogsTransport` posts to `{host}/i/v1/logs` as OTLP/HTTP JSON (`ExportLogsServiceRequest`), with `Authorization: Bearer <project API key>`. Each log record carries the same dot-notation meta fields as attributes, plus `posthogDistinctId` and `sessionId` when they resolve.
@@ -135,7 +138,7 @@ Point `distinctIdField` at any other meta path (dot notation) if your identifier
 
 Events that resolve a user ID are always identified.
 
-`createPostHogLogsTransport` also links a log to its session replay: it sends the value at `sessionIdField` (default `context.sessionId`) as the `sessionId` attribute, so merging the PostHog session ID from your frontend with `log.mergeContext({ sessionId })` links the log to that replay. A value resolved from `distinctIdField` or `sessionIdField` replaces a top-level `posthogDistinctId` or `sessionId` key in the log's own meta; when the field resolves to nothing, that meta key is sent unchanged.
+Both transports also link a log to its session replay: they send the value at `sessionIdField` (default `context.sessionId`), `createPostHogTransport` as the event's `$session_id` property and `createPostHogLogsTransport` as the `sessionId` attribute, so merging the PostHog session ID from your frontend with `log.mergeContext({ sessionId })` links the log to that replay. In PostHog Logs, a value resolved from `distinctIdField` or `sessionIdField` replaces a top-level `posthogDistinctId` or `sessionId` key in the log's own meta; when the field resolves to nothing, that meta key is sent unchanged. PostHog counts an event in a session only when the id is a valid UUIDv7, which the id from `posthog-js` is ([sessions](https://posthog.com/docs/data/sessions)).
 
 ## Troubleshooting
 
