@@ -90,7 +90,7 @@ export const handle = async (request: Request) => {
 }
 ```
 
-A handler that streams from a generator writes its access line when the stream ends. For such a route, read a copy to the end with `await response.clone().text()` before you flush, so the body you return can still be read.
+A handler that streams from a generator, or returns a server-sent events, NDJSON or AI SDK UI message stream `Response`, writes its access line when the stream ends. For such a route, read a copy to the end with `await response.clone().text()` before you flush, so the body you return can still be read.
 
 ## Shutdown
 
@@ -189,7 +189,7 @@ evlog's middleware option `cost` maps to `prices` on `aiMiddleware(log, { prices
 - `createEvlogIntegration`, which records each tool's duration, whether it succeeded and its error in `ai.tools`.
 - `captureEmbed`, which records the tokens of an embedding call.
 
-evlog's Elysia plugin holds the event of an SSE, NDJSON or AI SDK UI message stream until the stream ends, so the usage is on the request's event. In Logixlysia a returned `Response` writes its access line first and the usage follows on the `ai call finished` line. Point a query that reads both from one record at that line, which carries the same request context.
+evlog's Elysia plugin holds the event of an SSE, NDJSON or AI SDK UI message stream until the stream ends, so the usage is on the request's event. Logixlysia does the same for a returned `Response` with `content-type: text/event-stream` or `application/x-ndjson`, or with the `x-vercel-ai-ui-message-stream` header that `toUIMessageStreamResponse()` sets, and no `content-encoding`: its access line is written when the body ends, with the usage on it. Any other returned `Response`, such as the `text/plain` stream from `toTextStreamResponse()`, writes its access line first and the usage follows on the `ai call finished` line. Point a query that reads both from one record at that line, which carries the same request context.
 
 ## Tracing
 
