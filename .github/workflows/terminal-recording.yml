@@ -18,6 +18,12 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  # Each run restores the previous .turbo and saves it again, so without a
+  # limit it keeps the output of every task that ever ran. Turbo drops older
+  # entries at the start of a run.
+  TURBO_CACHE_MAX_AGE: 7d
+
 jobs:
   record:
     name: 🎥 Record playground logs
@@ -48,9 +54,9 @@ jobs:
           path: .turbo
           # One entry per job: jobs run different tasks, and a shared key is
           # saved by whichever job finishes first.
-          key: ${{ runner.os }}-turbo-${{ github.job }}-${{ strategy.job-index }}-${{ github.sha }}
+          key: ${{ runner.os }}-turbo2-${{ github.job }}-${{ strategy.job-index }}-${{ github.sha }}
           restore-keys: |
-            ${{ runner.os }}-turbo-${{ github.job }}-${{ strategy.job-index }}-
+            ${{ runner.os }}-turbo2-${{ github.job }}-${{ strategy.job-index }}-
       - name: 🔽 Install Dependencies
         run: bun install --frozen-lockfile
       - name: 🦊 Build Logixlysia
