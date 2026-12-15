@@ -1,4 +1,4 @@
-import { describe, expect, mock, test } from 'bun:test'
+import { describe, expect, mock, spyOn, test } from 'bun:test'
 import { Elysia } from 'elysia'
 import { logixlysia } from '../../src'
 import type { LogLevel } from '../../src/interfaces'
@@ -1037,19 +1037,51 @@ describe('compression', () => {
     }
   })
 
-  test('an unknown env value throws and names the variable', () => {
-    const restoreEnv = stubEnv({
-      ...CLEAR_ENV,
-      OTEL_EXPORTER_OTLP_LOGS_COMPRESSION: 'deflate'
-    })
+  test('an unknown env value is ignored with a warning', async () => {
+    const warn = spyOn(console, 'warn').mockImplementation(() => {})
     try {
-      expect(() =>
-        createOtlpTransport({ endpoint: 'http://collector:4318' })
-      ).toThrow(
-        "OTEL_EXPORTER_OTLP_LOGS_COMPRESSION must be 'gzip' or 'none', got 'deflate'"
-      )
+      const call = await sentRequest({
+        OTEL_EXPORTER_OTLP_COMPRESSION: 'gzip',
+        OTEL_EXPORTER_OTLP_LOGS_COMPRESSION: 'deflate'
+      })
+
+      expect(warn.mock.calls).toEqual([
+        [
+          "[logixlysia] OTLP: ignoring OTEL_EXPORTER_OTLP_LOGS_COMPRESSION='deflate'; expected 'gzip' or 'none'"
+        ]
+      ])
+      expect(call.headers['content-encoding']).toBe('gzip')
     } finally {
-      restoreEnv()
+      warn.mockRestore()
+    }
+  })
+
+  test('an unknown value in the only variable sends plain JSON', async () => {
+    const warn = spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const call = await sentRequest({ OTEL_EXPORTER_OTLP_COMPRESSION: 'br' })
+
+      expect(warn).toHaveBeenCalledTimes(1)
+      expect(call.headers['content-encoding']).toBeUndefined()
+      expect(call.bytes).toBeUndefined()
+      expect(() => JSON.parse(call.body)).not.toThrow()
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  test('a whitespace-only env value counts as unset, with no warning', async () => {
+    const warn = spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const call = await sentRequest({
+        OTEL_EXPORTER_OTLP_COMPRESSION: 'gzip',
+        OTEL_EXPORTER_OTLP_LOGS_COMPRESSION: '  '
+      })
+
+      expect(warn).not.toHaveBeenCalled()
+      expect(call.headers['content-encoding']).toBe('gzip')
+    } finally {
+      warn.mockRestore()
     }
   })
 

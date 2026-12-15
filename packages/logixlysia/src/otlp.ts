@@ -111,17 +111,18 @@ const resolveCompression = (
     'OTEL_EXPORTER_OTLP_COMPRESSION'
   ]) {
     const raw = envString(variable)
-    if (raw === undefined) {
+    const value = raw?.trim().toLowerCase()
+    if (!value) {
       continue
     }
-    const value = raw.trim().toLowerCase()
-    if (!isCompression(value)) {
-      throw transportError(
-        'OTLP',
-        `${variable} must be 'gzip' or 'none', got '${raw}'`
-      )
+    if (isCompression(value)) {
+      return value
     }
-    return value
+    // Every OpenTelemetry SDK in the process reads these variables, and the
+    // spec asks for a warning, not a failure, on a value it cannot use.
+    console.warn(
+      `[logixlysia] OTLP: ignoring ${variable}='${raw}'; expected 'gzip' or 'none'`
+    )
   }
   return 'none'
 }

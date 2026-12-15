@@ -46,7 +46,7 @@ The adapter honors the standard OpenTelemetry exporter variables:
 | `OTEL_EXPORTER_OTLP_HEADERS` | No | Extra headers in `k=v,k2=v2` format (vendor auth); values may be percent-encoded. Used only when `OTEL_EXPORTER_OTLP_LOGS_HEADERS` is unset |
 | `OTEL_EXPORTER_OTLP_LOGS_HEADERS` | No | Signal-specific headers. When set, they replace `OTEL_EXPORTER_OTLP_HEADERS` entirely. The two are not merged |
 | `OTEL_EXPORTER_OTLP_COMPRESSION` | No | `gzip` compresses each request body; `none` (the default) sends plain JSON. Used only when `OTEL_EXPORTER_OTLP_LOGS_COMPRESSION` is unset |
-| `OTEL_EXPORTER_OTLP_LOGS_COMPRESSION` | No | Signal-specific compression, `gzip` or `none`; wins over `OTEL_EXPORTER_OTLP_COMPRESSION` |
+| `OTEL_EXPORTER_OTLP_LOGS_COMPRESSION` | No | Signal-specific compression, `gzip` or `none`; wins over `OTEL_EXPORTER_OTLP_COMPRESSION`. Any other value in either variable is ignored with a warning |
 | `OTEL_SERVICE_NAME` | No | Value of the `service.name` resource attribute when `serviceName` and `resourceAttributes['service.name']` are unset; wins over `service.name` in `OTEL_RESOURCE_ATTRIBUTES` |
 | `OTEL_RESOURCE_ATTRIBUTES` | No | Resource attributes in `k=v,k2=v2` format; keys and values may be percent-encoded. The `resourceAttributes` option wins for a key set in both. A `service.name` here is used only when `serviceName`, `resourceAttributes['service.name']`, and `OTEL_SERVICE_NAME` are unset |
 
@@ -67,7 +67,7 @@ const otlp = createOtlpTransport({
 | --- | --- | --- | --- |
 | `endpoint` | `string` | `OTEL_EXPORTER_OTLP_ENDPOINT` | OTLP HTTP base URL |
 | `headers` | `Record<string, string>` | parsed from env | Extra request headers; overrides env headers per key |
-| `compression` | `'gzip' \| 'none'` | `'none'` | Gzips each request body and sends `Content-Encoding: gzip`; falls back to the two compression variables above. Any other value throws when the transport is created |
+| `compression` | `'gzip' \| 'none'` | `'none'` | Gzips each request body and sends `Content-Encoding: gzip`; falls back to the two compression variables above. Any other option value throws when the transport is created |
 | `serviceName` | `string` | `logixlysia` | `service.name` resource attribute; falls back to `resourceAttributes['service.name']`, then `OTEL_SERVICE_NAME`, then `service.name` in `OTEL_RESOURCE_ATTRIBUTES` |
 | `resourceAttributes` | `Record<string, string>` | `OTEL_RESOURCE_ATTRIBUTES` | Extra OTLP resource attributes; `service.name` is used when `serviceName` is unset and wins over the environment variables |
 | `semanticConventions` | `boolean` | `false` | Also send OpenTelemetry semantic-convention attributes; see [Semantic conventions](#semantic-conventions) |
