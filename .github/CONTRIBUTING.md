@@ -62,7 +62,7 @@ To run the package's tests on their own, build first, because the API tests read
 
 Public API changes must update the API snapshot: `cd packages/logixlysia && bun test --update-snapshots __tests__/api`.
 
-Also check that your change works with different log levels and configurations, and think about backward compatibility for existing users. For manual QA, run `cd apps/elysia && bun run dev` (Swagger at `/swagger`).
+Also check that your change works with different log levels and configurations, and think about backward compatibility for existing users. For manual QA, run `bun run dev --filter elysia-example` from the repository root (Swagger at `/swagger`).
 
 ### What CI adds
 
