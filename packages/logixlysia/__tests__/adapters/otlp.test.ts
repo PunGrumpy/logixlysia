@@ -8,8 +8,10 @@ import { staticRoute } from '../_helpers/elysia'
 import { stubEnv, stubFetch } from './helpers'
 
 const CLEAR_ENV = {
+  OTEL_EXPORTER_OTLP_COMPRESSION: undefined,
   OTEL_EXPORTER_OTLP_ENDPOINT: undefined,
   OTEL_EXPORTER_OTLP_HEADERS: undefined,
+  OTEL_EXPORTER_OTLP_LOGS_COMPRESSION: undefined,
   OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: undefined,
   OTEL_EXPORTER_OTLP_LOGS_HEADERS: undefined,
   OTEL_RESOURCE_ATTRIBUTES: undefined,
@@ -933,6 +935,161 @@ describe('semanticConventions', () => {
         '[logixlysia] OTLP transport: semanticConventions must be true or false, got null'
       )
     } finally {
+      restoreEnv()
+    }
+  })
+})
+
+const gunzip = (bytes: Uint8Array) =>
+  new Response(
+    new Blob([new Uint8Array(bytes)])
+      .stream()
+      .pipeThrough(new DecompressionStream('gzip'))
+  ).text()
+
+const FIXED_TIME = new Date('2026-01-02T03:04:05.000Z')
+
+const sentRequest = async (
+  env: Record<string, string>,
+  options: OtlpTransportOptions = {}
+) => {
+  const restoreEnv = stubEnv({ ...CLEAR_ENV, ...env })
+  const stub = stubFetch()
+  try {
+    const transport = createOtlpTransport({
+      endpoint: 'http://collector:4318',
+      ...options
+    })
+    transport.log('INFO', 'hello', { user: 'a' }, { time: FIXED_TIME })
+    await transport.flush()
+    const [call] = stub.calls
+    if (!call) {
+      throw new Error('no request was sent')
+    }
+    return call
+  } finally {
+    stub.restore()
+    restoreEnv()
+  }
+}
+
+const isGzip = (bytes: Uint8Array | undefined) =>
+  bytes !== undefined && bytes[0] === 0x1f && bytes[1] === 0x8b
+
+describe('compression', () => {
+  test("compression: 'gzip' sends a gzipped body with Content-Encoding", async () => {
+    const plain = await sentRequest({})
+    const call = await sentRequest({}, { compression: 'gzip' })
+
+    expect(call.headers['content-encoding']).toBe('gzip')
+    expect(isGzip(call.bytes)).toBe(true)
+    expect(JSON.parse(await gunzip(call.bytes ?? new Uint8Array()))).toEqual(
+      JSON.parse(plain.body)
+    )
+  })
+
+  test('OTEL_EXPORTER_OTLP_COMPRESSION=gzip turns it on', async () => {
+    const call = await sentRequest({ OTEL_EXPORTER_OTLP_COMPRESSION: 'gzip' })
+
+    expect(call.headers['content-encoding']).toBe('gzip')
+    expect(isGzip(call.bytes)).toBe(true)
+  })
+
+  test('the logs variable wins over the generic one', async () => {
+    const call = await sentRequest({
+      OTEL_EXPORTER_OTLP_COMPRESSION: 'gzip',
+      OTEL_EXPORTER_OTLP_LOGS_COMPRESSION: 'none'
+    })
+
+    expect(call.headers['content-encoding']).toBeUndefined()
+    expect(call.bytes).toBeUndefined()
+    expect(() => JSON.parse(call.body)).not.toThrow()
+  })
+
+  test('the option wins over the environment', async () => {
+    const call = await sentRequest(
+      { OTEL_EXPORTER_OTLP_COMPRESSION: 'gzip' },
+      { compression: 'none' }
+    )
+
+    expect(call.headers['content-encoding']).toBeUndefined()
+    expect(call.bytes).toBeUndefined()
+  })
+
+  test('an env value is read case-insensitively', async () => {
+    const call = await sentRequest({ OTEL_EXPORTER_OTLP_COMPRESSION: ' GZIP ' })
+
+    expect(call.headers['content-encoding']).toBe('gzip')
+    expect(isGzip(call.bytes)).toBe(true)
+  })
+
+  test('an unknown option value throws at creation', () => {
+    const restoreEnv = stubEnv(CLEAR_ENV)
+    try {
+      expect(() =>
+        createOtlpTransport({
+          compression: 'br' as never,
+          endpoint: 'http://collector:4318'
+        })
+      ).toThrow("compression must be 'gzip' or 'none', got br")
+    } finally {
+      restoreEnv()
+    }
+  })
+
+  test('an unknown env value throws and names the variable', () => {
+    const restoreEnv = stubEnv({
+      ...CLEAR_ENV,
+      OTEL_EXPORTER_OTLP_LOGS_COMPRESSION: 'deflate'
+    })
+    try {
+      expect(() =>
+        createOtlpTransport({ endpoint: 'http://collector:4318' })
+      ).toThrow(
+        "OTEL_EXPORTER_OTLP_LOGS_COMPRESSION must be 'gzip' or 'none', got 'deflate'"
+      )
+    } finally {
+      restoreEnv()
+    }
+  })
+
+  test('a header the caller set is replaced, not doubled', async () => {
+    const call = await sentRequest(
+      {},
+      { compression: 'gzip', headers: { 'Content-Encoding': 'identity' } }
+    )
+
+    expect(call.headers['content-encoding']).toBe('gzip')
+  })
+
+  test('default sends plain JSON', async () => {
+    const call = await sentRequest({})
+
+    expect(call.headers['content-encoding']).toBeUndefined()
+    expect(call.bytes).toBeUndefined()
+    expect(() => JSON.parse(call.body)).not.toThrow()
+  })
+
+  test('a retried request sends the same compressed bytes', async () => {
+    const restoreEnv = stubEnv(CLEAR_ENV)
+    const stub = stubFetch([{ status: 503 }, { status: 200 }])
+    try {
+      const transport = createOtlpTransport({
+        compression: 'gzip',
+        endpoint: 'http://collector:4318',
+        retries: 1
+      })
+      transport.log('INFO', 'hello')
+      await transport.flush()
+
+      const [first, second] = stub.calls
+      expect(stub.calls).toHaveLength(2)
+      expect(isGzip(first?.bytes)).toBe(true)
+      expect(
+        Buffer.from(first?.bytes ?? []).equals(Buffer.from(second?.bytes ?? []))
+      ).toBe(true)
+    } finally {
+      stub.restore()
       restoreEnv()
     }
   })

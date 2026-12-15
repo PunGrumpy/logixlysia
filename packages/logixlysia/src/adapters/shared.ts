@@ -289,7 +289,7 @@ export interface RejectedEntries {
 }
 
 export interface PostWithRetryInput {
-  body: string
+  body: string | Uint8Array<ArrayBuffer>
   headers: Record<string, string>
   /** A 2xx status that means the backend stored none of the batch. */
   failureStatus?: number
@@ -1454,6 +1454,15 @@ export interface HttpTransportInput {
   url: string
 }
 
+// The global CompressionStream, because the zlib module cannot be loaded in
+// a CommonJS bundle.
+const gzip = async (text: string): Promise<Uint8Array<ArrayBuffer>> =>
+  new Uint8Array(
+    await new Response(
+      new Blob([text]).stream().pipeThrough(new CompressionStream('gzip'))
+    ).arrayBuffer()
+  )
+
 const headersFrom = (name: string, value: string): Headers =>
   new Headers([[name, value]])
 
@@ -1496,6 +1505,8 @@ const assertSendableHeaders = (
 export const createAdapterTransport = (
   input: HttpTransportInput,
   backend: {
+    /** Gzips each request body and sends `Content-Encoding: gzip`. */
+    compression?: 'gzip' | 'none'
     /** A 2xx status that means the backend stored none of the batch. */
     failureStatus?: number
     partial?: PostWithRetryInput['partial']
@@ -1504,10 +1515,21 @@ export const createAdapterTransport = (
   const { authorization, url } = splitCredentials(
     resolveEndpoint(input.name, input.url)
   )
-  const headers =
+  const gzipped = backend.compression === 'gzip'
+  const withAuthorization =
     authorization === undefined || hasAuthorizationHeader(input.headers)
       ? input.headers
       : { ...input.headers, authorization }
+  const headers = gzipped
+    ? {
+        ...Object.fromEntries(
+          Object.entries(withAuthorization).filter(
+            ([name]) => name.toLowerCase() !== 'content-encoding'
+          )
+        ),
+        'Content-Encoding': 'gzip'
+      }
+    : withAuthorization
   assertSendableHeaders(input.name, headers)
 
   const positiveInteger = (name: string, value: number): number => {
@@ -1611,9 +1633,9 @@ export const createAdapterTransport = (
     send: (entries, { signal, sleep }) =>
       postSplittingOn413(
         entries,
-        part =>
+        async part =>
           postWithRetry({
-            body: input.body(part),
+            body: gzipped ? await gzip(input.body(part)) : input.body(part),
             failureStatus: backend.failureStatus,
             headers,
             name: input.name,

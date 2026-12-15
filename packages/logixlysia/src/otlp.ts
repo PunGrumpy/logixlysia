@@ -28,6 +28,13 @@ const parseKeyValueList = (raw: string): Record<string, string> => {
 
 export interface OtlpTransportOptions extends BatchTransportOptions {
   /**
+   * `gzip` compresses each request body and sends `Content-Encoding: gzip`.
+   * Falls back to `OTEL_EXPORTER_OTLP_LOGS_COMPRESSION`, then
+   * `OTEL_EXPORTER_OTLP_COMPRESSION`.
+   * @default 'none'
+   */
+  compression?: 'gzip' | 'none'
+  /**
    * OTLP HTTP base URL — the adapter appends `/v1/logs` unless the URL
    * already ends with it. For a local collector this is typically
    * `http://localhost:4318`.
@@ -84,6 +91,41 @@ const resolveLogsUrl = (endpointOption: string | undefined): string => {
   )
 }
 
+const isCompression = (value: unknown): value is 'gzip' | 'none' =>
+  value === 'gzip' || value === 'none'
+
+const resolveCompression = (
+  compressionOption: OtlpTransportOptions['compression']
+): 'gzip' | 'none' => {
+  if (compressionOption !== undefined) {
+    if (!isCompression(compressionOption)) {
+      throw transportError(
+        'OTLP',
+        `compression must be 'gzip' or 'none', got ${String(compressionOption)}`
+      )
+    }
+    return compressionOption
+  }
+  for (const variable of [
+    'OTEL_EXPORTER_OTLP_LOGS_COMPRESSION',
+    'OTEL_EXPORTER_OTLP_COMPRESSION'
+  ]) {
+    const raw = envString(variable)
+    if (raw === undefined) {
+      continue
+    }
+    const value = raw.trim().toLowerCase()
+    if (!isCompression(value)) {
+      throw transportError(
+        'OTLP',
+        `${variable} must be 'gzip' or 'none', got '${raw}'`
+      )
+    }
+    return value
+  }
+  return 'none'
+}
+
 /**
  * Creates a transport that ships logs to any OTLP/HTTP logs endpoint as JSON
  * (`ExportLogsServiceRequest`) — OpenTelemetry Collectors, Grafana Cloud,
@@ -108,6 +150,7 @@ export const createOtlpTransport = (
     )
 
   return createOtlpCore({
+    compression: resolveCompression(options.compression),
     headers: mergeHeaders(envHeaders, options.headers ?? {}),
     name: 'OTLP',
     options,
