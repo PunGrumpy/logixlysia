@@ -1,6 +1,7 @@
 import { LOG_LEVELS, levelRank } from '../helpers/level'
 import type { LogLevel, Transport } from '../interfaces'
 import { stringifyForLog } from '../utils/json'
+import { REDACTED_TEXT } from '../utils/redact'
 import { sanitizeLogText } from '../utils/sanitize'
 import { settle } from '../utils/settle'
 import { jobPathOfRecord } from '../utils/synthetic-request'
@@ -1788,9 +1789,17 @@ export const getPath = (
 /** Where the docs put the request's user: `log.mergeContext({ userId })`. */
 export const USER_ID_PATH = 'context.userId'
 
-/** An id as backends take it: a non-empty string, or a number as a string. */
+/**
+ * An id as backends take it: a non-empty string, or a number as a string.
+ * A value redaction masked, whole or in part, is no id: sent, it would make
+ * every masked user one person.
+ */
 export const idValue = (value: unknown): string | undefined => {
-  if (typeof value === 'string' && value.length > 0) {
+  if (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    !value.includes(REDACTED_TEXT)
+  ) {
     return value
   }
   if (typeof value === 'number') {
