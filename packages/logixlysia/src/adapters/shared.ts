@@ -1,8 +1,10 @@
 import { LOG_LEVELS, levelRank } from '../helpers/level'
 import type { LogLevel, Transport } from '../interfaces'
 import { stringifyForLog } from '../utils/json'
+import { REDACTED_TEXT } from '../utils/redact'
 import { sanitizeLogText } from '../utils/sanitize'
 import { settle } from '../utils/settle'
+import { jobPathOfRecord } from '../utils/synthetic-request'
 
 export const OTEL_SEVERITY: Record<LogLevel, number> = {
   DEBUG: 5,
@@ -289,7 +291,7 @@ export interface RejectedEntries {
 }
 
 export interface PostWithRetryInput {
-  body: string
+  body: string | Uint8Array<ArrayBuffer>
   headers: Record<string, string>
   /** A 2xx status that means the backend stored none of the batch. */
   failureStatus?: number
@@ -654,6 +656,8 @@ interface Batch {
   controller: AbortController
   ended: boolean
   entries: LogEntry[]
+  /** `holdsBegun` when this batch's current attempt started. */
+  holdsAtAttempt: number
   /** How many entries had left the buffer before this batch. */
   start: number
 }
@@ -668,8 +672,9 @@ interface DrainCaller {
   /** The first failure of a send the drain started. */
   failure?: unknown
   /**
-   * A `flush()` or `close()` sends through a `Retry-After` hold; a drain the
-   * interval timer or a `log()` started stops at it.
+   * A `flush()` or `close()` sends through a `Retry-After` hold and a spent
+   * exit budget; a drain the interval timer or a `log()` started stops at
+   * either.
    */
   explicit: boolean
   waiting: boolean
@@ -701,7 +706,7 @@ const settlesBefore = async (
   }
 }
 
-const createQueueReporter = (
+export const createQueueReporter = (
   name: string,
   onError?: (error: unknown) => void
 ): ((error: unknown) => boolean) => {
@@ -776,8 +781,9 @@ let exitListenersAdded = false
 
 /**
  * The send before exit, shared by every queue. Once `spent`, a queue starts
- * no send on its own except on its interval timer, so nothing it starts can
- * hold a process that is exiting. Once `over`, no round starts again.
+ * no send on its own, and a drain the timer or a `log()` started stops, so
+ * nothing it starts can hold a process that is exiting. The budget starts
+ * over if the process keeps running. Once `over`, no round starts again.
  */
 const exitBudget = {
   closesAt: 0,
@@ -910,6 +916,8 @@ export const createBatchQueue = (input: {
   /** Each batch on the wire or sleeping before a retry, and its send, settled. */
   const inFlight = new Map<Batch, Promise<void>>()
   let dropped = 0
+  /** When `push` last reported drops itself, with no send in flight to do it. */
+  let dropsReportedAt = 0
   /** Entries that left the buffer: taken into a batch, or given up by a close. */
   let taken = 0
   let callers = 0
@@ -918,8 +926,10 @@ export const createBatchQueue = (input: {
   let loggedAfterExit = 0
   /** Until then the queue starts no send on its own, as a `Retry-After` asked. */
   let heldUntil = 0
+  /** How many `Retry-After` answers have set the hold so far. */
+  let holdsBegun = 0
   const onHold = (): boolean => Date.now() < heldUntil
-  /** Whether the queue starts no send on its own except on its timer. */
+  /** Whether the queue starts no send on its own: a hold, or a spent exit budget. */
   const holdsOwnSends = (): boolean => onHold() || exitBudget.spent
   const sleeping = new Set<ReturnType<typeof setTimeout>>()
 
@@ -938,6 +948,7 @@ export const createBatchQueue = (input: {
       controller: new AbortController(),
       ended: false,
       entries,
+      holdsAtAttempt: holdsBegun,
       start: taken
     }
     taken += entries.length
@@ -1000,7 +1011,13 @@ export const createBatchQueue = (input: {
       return false
     }
     batch.ended = true
-    if (end.outcome === 'delivered' && onHold()) {
+    // A request already on the wire when the hold began says nothing
+    // about the backend's answer to a request sent after it.
+    if (
+      end.outcome === 'delivered' &&
+      onHold() &&
+      batch.holdsAtAttempt === holdsBegun
+    ) {
       heldUntil = 0
       if (timer) {
         // It was armed for the end of the hold.
@@ -1074,7 +1091,10 @@ export const createBatchQueue = (input: {
       const { signal } = batch.controller
       const rejected = await input.send(batch.entries, {
         signal,
-        sleep: ms => sleep(ms, signal)
+        sleep: async ms => {
+          await sleep(ms, signal)
+          batch.holdsAtAttempt = holdsBegun
+        }
       })
       endBatch(batch, { outcome: 'delivered', rejected: rejected || undefined })
     } catch (error) {
@@ -1083,6 +1103,7 @@ export const createBatchQueue = (input: {
           ? (error as { retryAfterMs?: unknown }).retryAfterMs
           : undefined
       if (typeof retryAfterMs === 'number' && retryAfterMs > 0) {
+        holdsBegun += 1
         // A shorter answer from a request that was already in flight does not
         // cut short a longer hold.
         heldUntil = Math.max(
@@ -1098,6 +1119,13 @@ export const createBatchQueue = (input: {
       }
     } finally {
       inFlight.delete(batch)
+      if (exitBudget.over && batch.controller.signal.aborted) {
+        // A request the exit deadline gave up holds the event loop until it
+        // closes, so the budget may have started over on its account. Ask
+        // again now that it is gone, before anything here starts a send.
+        exitBudget.spent = true
+        resetIfStillRunning()
+      }
       while (
         buffer.length >= input.maxBatchSize &&
         inFlight.size < maxConcurrent &&
@@ -1156,11 +1184,17 @@ export const createBatchQueue = (input: {
     if (reached(target)) {
       return
     }
-    if (!caller.explicit && onHold()) {
+    if (!caller.explicit && holdsOwnSends()) {
       // The drain cleared the interval timer, and a push during the wait may
-      // have armed it again; either way it next fires when the hold ends.
+      // have armed it again. During a hold it next fires when the hold ends;
+      // once the exit budget is spent, after the usual interval, which fires
+      // only if the process keeps running.
       clearTimeout(timer)
-      armTimer(Math.min(heldUntil - Date.now(), MAX_TIMER_DELAY_MS))
+      armTimer(
+        onHold()
+          ? Math.min(heldUntil - Date.now(), MAX_TIMER_DELAY_MS)
+          : input.flushIntervalMs
+      )
       return
     }
     while (canSendBefore(target)) {
@@ -1394,6 +1428,15 @@ export const createBatchQueue = (input: {
     if ((inFlight.size > 0 || holdsOwnSends()) && buffer.length >= maxWaiting) {
       dropped += 1
       notifyDropped(input.onDropped, 1, 'queue-full')
+      // With nothing in flight no send ends to report this, during a
+      // `Retry-After` wait or once the exit budget is spent.
+      if (
+        inFlight.size === 0 &&
+        Date.now() - dropsReportedAt >= REPORT_INTERVAL_MS
+      ) {
+        dropsReportedAt = Date.now()
+        reportDropped()
+      }
       if (!evictQuieter(entry.level)) {
         return
       }
@@ -1439,6 +1482,15 @@ export interface HttpTransportInput {
   url: string
 }
 
+// The global CompressionStream, because the zlib module cannot be loaded in
+// a CommonJS bundle.
+const gzip = async (text: string): Promise<Uint8Array<ArrayBuffer>> =>
+  new Uint8Array(
+    await new Response(
+      new Blob([text]).stream().pipeThrough(new CompressionStream('gzip'))
+    ).arrayBuffer()
+  )
+
 const headersFrom = (name: string, value: string): Headers =>
   new Headers([[name, value]])
 
@@ -1481,6 +1533,8 @@ const assertSendableHeaders = (
 export const createAdapterTransport = (
   input: HttpTransportInput,
   backend: {
+    /** Gzips each request body and sends `Content-Encoding: gzip`. */
+    compression?: 'gzip' | 'none'
     /** A 2xx status that means the backend stored none of the batch. */
     failureStatus?: number
     partial?: PostWithRetryInput['partial']
@@ -1489,10 +1543,21 @@ export const createAdapterTransport = (
   const { authorization, url } = splitCredentials(
     resolveEndpoint(input.name, input.url)
   )
-  const headers =
+  const gzipped = backend.compression === 'gzip'
+  const withAuthorization =
     authorization === undefined || hasAuthorizationHeader(input.headers)
       ? input.headers
       : { ...input.headers, authorization }
+  const headers = gzipped
+    ? {
+        ...Object.fromEntries(
+          Object.entries(withAuthorization).filter(
+            ([name]) => name.toLowerCase() !== 'content-encoding'
+          )
+        ),
+        'Content-Encoding': 'gzip'
+      }
+    : withAuthorization
   assertSendableHeaders(input.name, headers)
 
   const positiveInteger = (name: string, value: number): number => {
@@ -1596,9 +1661,9 @@ export const createAdapterTransport = (
     send: (entries, { signal, sleep }) =>
       postSplittingOn413(
         entries,
-        part =>
+        async part =>
           postWithRetry({
-            body: input.body(part),
+            body: gzipped ? await gzip(input.body(part)) : input.body(part),
             failureStatus: backend.failureStatus,
             headers,
             name: input.name,
@@ -1735,9 +1800,17 @@ export const getPath = (
 /** Where the docs put the request's user: `log.mergeContext({ userId })`. */
 export const USER_ID_PATH = 'context.userId'
 
-/** An id as backends take it: a non-empty string, or a number as a string. */
+/**
+ * An id as backends take it: a non-empty string, or a number as a string.
+ * A value redaction masked, whole or in part, is no id: sent, it would make
+ * every masked user one person.
+ */
 export const idValue = (value: unknown): string | undefined => {
-  if (typeof value === 'string' && value.length > 0) {
+  if (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    !value.includes(REDACTED_TEXT)
+  ) {
     return value
   }
   if (typeof value === 'number') {
@@ -1757,7 +1830,8 @@ export const defaultBody = (entry: LogEntry): string => {
   if (isPlainObject(request)) {
     const method = typeof request.method === 'string' ? request.method : ''
     const url = typeof request.url === 'string' ? request.url : ''
-    const path = tryParseUrl(url)?.pathname ?? url
+    const path =
+      jobPathOfRecord(request.method, url) ?? tryParseUrl(url)?.pathname ?? url
     const body = `${method} ${path}`.trim()
     if (body) {
       return body

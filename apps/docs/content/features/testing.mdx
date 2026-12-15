@@ -113,7 +113,7 @@ test('logs a declined card with its code', async () => {
 | `filter(predicate)` | Every record the predicate accepts. |
 | `last()` | The newest record, or `undefined`. |
 | `clear()` | Forgets every record. Call it between steps of one test. |
-| `waitFor(predicate)` | A promise for the first matching record, kept or yet to come. |
+| `waitFor(predicate, { timeoutMs })` | A promise for the first matching record, kept or yet to come. The second argument is optional. |
 
 `createMemoryTransport({ maxRecords })` keeps the newest `maxRecords` records and drops the oldest past that. The default is 1000.
 

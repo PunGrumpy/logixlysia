@@ -3,7 +3,28 @@ import { redact, redactRequest, redactString } from '../../src/utils/redact'
 
 const PATTERNS = [/cust_[a-z0-9]+/gu]
 
+/** A test number for each card network that `autoRedact` knows. */
+const CARDS = [
+  '4111111111111111',
+  '4222222222222',
+  '5555555555554444',
+  '2223003122003222',
+  '378282246310005',
+  '6011111111111117',
+  '6200000000000005',
+  '3530111333300000',
+  '36227206271667'
+]
+
+const inGroupsOfFour = (digits: string, separator: string): string =>
+  (digits.match(/\d{1,4}/gu) ?? []).join(separator)
+
 const STRINGS: [input: string, redacted: string][] = [
+  ...CARDS.flatMap((card): [string, string][] => [
+    [card, '[REDACTED]'],
+    [`card ${inGroupsOfFour(card, ' ')} ok`, 'card [REDACTED] ok'],
+    [inGroupsOfFour(card, '-'), '[REDACTED]']
+  ]),
   ['', ''],
   ['GET', 'GET'],
   ['localhost', 'localhost'],
@@ -42,8 +63,8 @@ const STRINGS: [input: string, redacted: string][] = [
   ['3 7 8 2 8 2 2 4 6 3 1 0 0 0 5', '[REDACTED]'],
   ['id 12 4111 1111 1111 1111', 'id 12 [REDACTED]'],
   ['4111 1111 1111 1111 99', '[REDACTED] 99'],
-  ['id 6 4111 1111 1111 1111', 'id [REDACTED]'],
-  ['3737 703956 90743 3731 806857 48310', '[REDACTED]'],
+  ['id 620 4111 1111 1111 1111', 'id [REDACTED]'],
+  ['400000000000 4111 1111 1111 1111', '[REDACTED]'],
   ['4111 1111 1111 1111x', '4111 1111 1111 1111x'],
   ['4111 1111 1111 1111 x', '[REDACTED] x'],
   ['4111111111111112', '4111111111111112'],
@@ -51,7 +72,7 @@ const STRINGS: [input: string, redacted: string][] = [
     'c861a892-3269-4521-94f6-9c9cb222bee8',
     'c861a892-3269-4521-94f6-9c9cb222bee8'
   ],
-  ['892-3269-4521-94', '[REDACTED]'],
+  ['422-2222-2222-22', '[REDACTED]'],
   ['a4111111111111111', 'a4111111111111111'],
   ['4111-1111-1111-1111', '[REDACTED]'],
   [`${'x'.repeat(300)} 4111111111111111`, `${'x'.repeat(300)} [REDACTED]`],

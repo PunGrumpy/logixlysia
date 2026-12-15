@@ -2,6 +2,7 @@ import { describe, expect, mock, test } from 'bun:test'
 import { Elysia } from 'elysia'
 import { HttpError, logixlysia, useLogger } from '../../src'
 import type { Options } from '../../src'
+import { spyConsole } from '../_helpers/console'
 import { sleep } from '../_helpers/sleep'
 
 interface CapturedEvent {
@@ -362,5 +363,96 @@ describe('runJob', () => {
     expect(outer.meta.context).toEqual({ outer: true })
     expect(lineFor(events, '/inner').meta.context).toEqual({ inner: true })
     expect(events).toHaveLength(2)
+  })
+})
+
+const JOB_ORIGIN = 'http://logixlysia.local'
+
+/** The console text, the console JSON line and the transport record of one job. */
+const jobOutputs = async (
+  name: string,
+  config: NonNullable<Options['config']> = {}
+): Promise<{ json: string; record: CapturedEvent; text: string }> => {
+  const printed = async (consoleFormat: 'json' | 'text') => {
+    const { restore, spies } = spyConsole(['log', 'info'])
+    const events: CapturedEvent[] = []
+    try {
+      await logixlysia({
+        config: {
+          ...config,
+          consoleFormat,
+          disableFileLogging: true,
+          transports: [
+            {
+              log: (level, message, meta) => {
+                events.push({ level, message, meta: meta ?? {} })
+              }
+            }
+          ],
+          useColors: false
+        }
+      }).runJob(name, () => 1)
+    } finally {
+      restore()
+    }
+    const lines = [spies.log, spies.info].flatMap(spy =>
+      spy.mock.calls.map(call => String(call[0]))
+    )
+    return { events, lines }
+  }
+  const text = await printed('text')
+  const json = await printed('json')
+  const [record] = text.events
+  if (!record) {
+    throw new Error(`no record for ${name}`)
+  }
+  return {
+    json: json.lines.join('\n'),
+    record,
+    // The method column is padded to a fixed width.
+    text: text.lines.join('\n').replace(/JOB +/u, 'JOB ')
+  }
+}
+
+describe('a job name is written as given', () => {
+  test.each([
+    ['nightly sync', '/nightly sync'],
+    ['../../etc', '/../../etc'],
+    ['reports/%2e%2e/x', '/reports/%2e%2e/x'],
+    ['a?b#c', '/a?b#c'],
+    ['/already-rooted', '/already-rooted']
+  ])('%p is logged as %p', async (name, path) => {
+    const { json, record, text } = await jobOutputs(name)
+
+    expect(text).toContain(`JOB ${path} 200`)
+    expect(JSON.parse(json).request.url).toBe(`${JOB_ORIGIN}${path}`)
+    expect(record.meta.request?.url).toBe(`${JOB_ORIGIN}${path}`)
+  })
+
+  test('a control character in the name is escaped, as in any logged path', async () => {
+    const { record, text } = await jobOutputs('line\nbreak')
+
+    expect(text).toContain(String.raw`JOB /line\nbreak 200`)
+    expect(record.meta.request?.url).toBe(String.raw`${JOB_ORIGIN}/line\nbreak`)
+  })
+
+  test('with autoRedact on, the name is still written as given', async () => {
+    const { json, record, text } = await jobOutputs('nightly sync', {
+      autoRedact: true
+    })
+
+    expect(text).toContain('JOB /nightly sync 200')
+    expect(JSON.parse(json).request.url).toBe(`${JOB_ORIGIN}/nightly sync`)
+    expect(record.meta.request?.url).toBe(`${JOB_ORIGIN}/nightly sync`)
+  })
+
+  test('a tail sampling path matches the name as given', async () => {
+    const { events, logs } = build({
+      sampling: { head: { INFO: 0 }, tail: { paths: ['/nightly sync'] } }
+    })
+
+    await logs.runJob('nightly sync', () => 1)
+
+    expect(events).toHaveLength(1)
   })
 })

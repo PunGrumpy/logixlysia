@@ -133,12 +133,15 @@ export class HttpError extends Error {
       Object.defineProperty(this, 'toResponse', {
         configurable: true,
         enumerable: false,
-        value: (): Response =>
-          Response.json(this.toJSON(), {
-            status: NULL_BODY_STATUSES.has(this.status)
-              ? FALLBACK_RESPONSE_STATUS
-              : this.status
-          }),
+        value: (): Response => {
+          const sent = NULL_BODY_STATUSES.has(this.status)
+            ? FALLBACK_RESPONSE_STATUS
+            : this.status
+          return Response.json(
+            { ...this.toJSON(), status: sent },
+            { status: sent }
+          )
+        },
         writable: true
       })
     }

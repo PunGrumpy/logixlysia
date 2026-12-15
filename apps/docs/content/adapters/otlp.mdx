@@ -45,6 +45,8 @@ The adapter honors the standard OpenTelemetry exporter variables:
 | `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` | Yes\* | Signal-specific logs URL, used **as-is**; takes precedence over the generic endpoint |
 | `OTEL_EXPORTER_OTLP_HEADERS` | No | Extra headers in `k=v,k2=v2` format (vendor auth); values may be percent-encoded. Used only when `OTEL_EXPORTER_OTLP_LOGS_HEADERS` is unset |
 | `OTEL_EXPORTER_OTLP_LOGS_HEADERS` | No | Signal-specific headers. When set, they replace `OTEL_EXPORTER_OTLP_HEADERS` entirely. The two are not merged |
+| `OTEL_EXPORTER_OTLP_COMPRESSION` | No | `gzip` compresses each request body; `none` (the default) sends plain JSON. Used only when `OTEL_EXPORTER_OTLP_LOGS_COMPRESSION` is unset |
+| `OTEL_EXPORTER_OTLP_LOGS_COMPRESSION` | No | Signal-specific compression, `gzip` or `none`; wins over `OTEL_EXPORTER_OTLP_COMPRESSION`. Any other value in either variable is ignored with a warning |
 | `OTEL_SERVICE_NAME` | No | Value of the `service.name` resource attribute when `serviceName` and `resourceAttributes['service.name']` are unset; wins over `service.name` in `OTEL_RESOURCE_ATTRIBUTES` |
 | `OTEL_RESOURCE_ATTRIBUTES` | No | Resource attributes in `k=v,k2=v2` format; keys and values may be percent-encoded. The `resourceAttributes` option wins for a key set in both. A `service.name` here is used only when `serviceName`, `resourceAttributes['service.name']`, and `OTEL_SERVICE_NAME` are unset |
 
@@ -65,11 +67,14 @@ const otlp = createOtlpTransport({
 | --- | --- | --- | --- |
 | `endpoint` | `string` | `OTEL_EXPORTER_OTLP_ENDPOINT` | OTLP HTTP base URL |
 | `headers` | `Record<string, string>` | parsed from env | Extra request headers; overrides env headers per key |
+| `compression` | `'gzip' \| 'none'` | `'none'` | Gzips each request body and sends `Content-Encoding: gzip`; falls back to the two compression variables above. Any other option value throws when the transport is created |
 | `serviceName` | `string` | `logixlysia` | `service.name` resource attribute; falls back to `resourceAttributes['service.name']`, then `OTEL_SERVICE_NAME`, then `service.name` in `OTEL_RESOURCE_ATTRIBUTES` |
 | `resourceAttributes` | `Record<string, string>` | `OTEL_RESOURCE_ATTRIBUTES` | Extra OTLP resource attributes; `service.name` is used when `serviceName` is unset and wins over the environment variables |
 | `semanticConventions` | `boolean` | `false` | Also send OpenTelemetry semantic-convention attributes; see [Semantic conventions](#semantic-conventions) |
 
 Plus the shared options in the [overview table](/docs/adapters/overview#shared-behavior).
+
+Only the JSON encoding (`http/json`) is supported; `OTEL_EXPORTER_OTLP_PROTOCOL` is not read.
 
 ## Payload
 
@@ -109,7 +114,7 @@ The attributes are added next to the usual ones and nothing is renamed. A key th
 - The `url.*` attributes come from the record's `request.url`. Transports get the URL without its query string unless [`logQueryParams`](/docs/configuration#logqueryparams) is on, so `url.query` appears only then, and it is the redacted query when [`autoRedact`](/docs/configuration#autoredact) is on.
 - `http.response.status_code` and the token counts are sent as integers.
 - The `gen_ai.*` names are in development in the OpenTelemetry GenAI conventions and may be renamed upstream.
-- `user.id` is in development in the OpenTelemetry conventions too.
+- `user.id` is in development in the OpenTelemetry conventions too. A user ID that `autoRedact` or `redactKeys` masked sends no `user.id`.
 - `context.ai` holds the request's totals and the last call's model, provider and finish reason, while the conventions describe one model call.
 - `gen_ai.provider.name` is the AI SDK's provider string, such as `openai.chat`, which may differ from the conventions' well-known values such as `openai`.
 

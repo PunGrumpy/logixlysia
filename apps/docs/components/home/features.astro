@@ -157,42 +157,44 @@ const samplingRows = [
   {
     barCls: c.barMint,
     barPct: 3,
+    dropped: true,
     duration: '4ms',
     durationCls: c.mint,
     method: 'GET',
     methodCls: c.mint,
     path: '/api/items',
-    sampled: true,
     status: '200',
     statusCls: c.mint,
+    tag: 'dropped',
+    tagCls: c.muted
+  },
+  {
+    barCls: c.barMint,
+    barPct: 3,
+    duration: '5ms',
+    durationCls: c.mint,
+    message: 'cart loaded',
+    method: 'POST',
+    methodCls: c.blue,
+    path: '/checkout',
+    replayed: true,
+    status: '-',
+    statusCls: c.muted,
     tag: 'replayed',
     tagCls: c.mint
   },
   {
     barCls: c.barMint,
-    barPct: 2,
-    duration: '3ms',
+    barPct: 6,
+    duration: '35ms',
     durationCls: c.mint,
-    method: 'GET',
-    methodCls: c.mint,
-    path: '/api/items/7',
-    sampled: true,
-    status: '200',
-    statusCls: c.mint,
-    tag: 'replayed',
-    tagCls: c.mint
-  },
-  {
-    barCls: c.barMint,
-    barPct: 4,
-    duration: '6ms',
-    durationCls: c.mint,
-    method: 'GET',
-    methodCls: c.mint,
-    path: '/api/cart',
-    sampled: true,
-    status: '200',
-    statusCls: c.mint,
+    message: 'stock held',
+    method: 'POST',
+    methodCls: c.blue,
+    path: '/checkout',
+    replayed: true,
+    status: '-',
+    statusCls: c.muted,
     tag: 'replayed',
     tagCls: c.mint
   },
@@ -202,6 +204,7 @@ const samplingRows = [
     duration: '87ms',
     durationCls: c.mint,
     errorRow: true,
+    message: 'card declined',
     method: 'POST',
     methodCls: c.blue,
     path: '/checkout',
@@ -334,7 +337,7 @@ const files = [
         tail: &lbrace; status: 400 &rbrace;
       </span>
       <table
-        aria-label="Example sampling config: routine request logs dim as head sampling drops them, then a 500 response replays every line from that request"
+        aria-label="Example sampling config: head sampling drops a routine request and the lines of a checkout, then the checkout answers 500 and only its own lines are replayed"
         class="w-full border-separate border-spacing-0 font-mono text-[0.8rem] leading-relaxed"
       >
         <thead>
@@ -343,6 +346,7 @@ const files = [
             <th class={th} scope="col">Path</th>
             <th class={th} scope="col">Status</th>
             <th class={th} scope="col">Duration</th>
+            <th scope="col" class:list={[th, 'hidden sm:table-cell']}>Message</th>
             <th scope="col" class:list={[th, 'pr-0 text-right']}>Sampling</th>
           </tr>
         </thead>
@@ -372,7 +376,7 @@ const files = [
       adapter.
     </SectionHeading>
     <FeatureFigure data-enrichers-demo label="Enriched request">
-      <span class="whitespace-nowrap rounded-sm px-2 py-0.5 font-mono text-[11px] text-foreground ring-1 ring-border ring-inset transition-[background-color] duration-200 ease-[ease]" data-enrichers-chip slot="chips">
+      <span class="sm:whitespace-nowrap rounded-sm px-2 py-0.5 font-mono text-[11px] text-foreground ring-1 ring-border ring-inset transition-[background-color] duration-200 ease-[ease]" data-enrichers-chip slot="chips">
         enrichers: [traceparentEnricher(), geoEnricher(), userAgentEnricher()]
       </span>
       <table
@@ -413,7 +417,7 @@ const files = [
       label="Log directory"
       role="img"
     >
-      <span class="whitespace-nowrap rounded-sm px-2 py-0.5 font-mono text-[11px] text-foreground ring-1 ring-border ring-inset" slot="chips">
+      <span class="sm:whitespace-nowrap rounded-sm px-2 py-0.5 font-mono text-[11px] text-foreground ring-1 ring-border ring-inset" slot="chips">
         logRotation: &lbrace; maxSize: '10m', maxFiles: 2, compress: true &rbrace;
       </span>
       <div
@@ -537,18 +541,18 @@ const files = [
 
   const samplingDemo = document.querySelector('[data-sampling-demo]')
   if (samplingDemo && !reduceMotion) {
-    const sampled = [...samplingDemo.querySelectorAll('[data-sampled]')]
+    const replayed = [...samplingDemo.querySelectorAll('[data-replayed]')]
     const headChip = samplingDemo.querySelector('[data-head-chip]')
     const tailChip = samplingDemo.querySelector('[data-tail-chip]')
     replay(samplingDemo, 3, async () => {
       await sleep(600)
       light(headChip, true)
-      mark(sampled, 'data-dropped', true)
+      mark(replayed, 'data-dropped', true)
       await sleep(1000)
       light(headChip, false)
       await sleep(700)
       light(tailChip, true)
-      mark(sampled, 'data-dropped', false)
+      mark(replayed, 'data-dropped', false)
       await sleep(1000)
       light(tailChip, false)
       await sleep(2400)

@@ -58,6 +58,39 @@ const eventWithMeta = async (
   return event
 }
 
+const bytes = (value: unknown): number =>
+  new TextEncoder().encode(JSON.stringify(value)).length
+
+const sendLogs = async (
+  logs: [string, Record<string, unknown>][],
+  responses?: Parameters<typeof stubFetch>[0],
+  maxBatchSize?: number
+) => {
+  const restoreEnv = stubEnv(CLEAR_ENV)
+  const stub = stubFetch(responses)
+  const errors: Error[] = []
+  const dropped: unknown[] = []
+  try {
+    const transport = createDatadogTransport({
+      apiKey: 'dd-key',
+      maxBatchSize,
+      onDropped: drop => dropped.push(drop),
+      onError: failure => errors.push(failure as Error)
+    })
+    for (const [message, meta] of logs) {
+      transport.log('INFO', message, meta)
+    }
+    await transport.flush()
+    const bodies = stub.calls.map(
+      call => JSON.parse(call.body) as Record<string, unknown>[]
+    )
+    return { bodies, dropped, errors, events: bodies[0] ?? [] }
+  } finally {
+    stub.restore()
+    restoreEnv()
+  }
+}
+
 const siteError = (site: string): string => {
   try {
     createDatadogTransport({ apiKey: 'dd-secret-key', site })
@@ -136,6 +169,12 @@ describe('logixlysia/datadog', () => {
 
   test('no user id, no usr', async () => {
     const event = await eventWithMeta({ status: 200 })
+
+    expect(event).not.toHaveProperty('usr')
+  })
+
+  test('a masked user id sends no usr', async () => {
+    const event = await eventWithMeta({ context: { userId: '[REDACTED]' } })
 
     expect(event).not.toHaveProperty('usr')
   })
@@ -483,6 +522,102 @@ describe('logixlysia/datadog', () => {
       })
       expect(event?.trace_id).toBe(TRACE_ID)
       expect(event).not.toHaveProperty('span_id')
+    })
+  })
+
+  describe('size limit', () => {
+    const MAX_LOG_BYTES = 1_000_000
+    const BIG_META = {
+      context: { blob: 'x'.repeat(2_000_000), requestId: 'r1' },
+      request: { method: 'GET', url: 'http://localhost/a' }
+    }
+
+    test('a record over 1 MB loses its largest field and names it', async () => {
+      const { bodies, dropped, errors, events } = await sendLogs([
+        ['big', BIG_META]
+      ])
+      expect(bodies).toHaveLength(1)
+      const [event] = events
+      expect(bytes(event)).toBeLessThanOrEqual(MAX_LOG_BYTES)
+      expect(event?.context).toEqual({ requestId: 'r1' })
+      expect(event?.logixlysiaTrimmedFields).toEqual(['context.blob'])
+      expect(event?.request).toEqual(BIG_META.request)
+      expect(BIG_META.context.blob).toHaveLength(2_000_000)
+      expect(errors).toHaveLength(1)
+      expect(errors[0]?.message).toContain('1 MB')
+      expect(errors[0]?.message).not.toContain('blob')
+      expect(dropped).toEqual([])
+    })
+
+    test('fields go largest first and stop once the record fits', async () => {
+      const { events } = await sendLogs([
+        [
+          'hi',
+          { a: 'x'.repeat(700_000), b: 'y'.repeat(600_000), c: 'z'.repeat(10) }
+        ]
+      ])
+      const [event] = events
+      expect(event?.logixlysiaTrimmedFields).toEqual(['a'])
+      expect(event?.b).toBe('y'.repeat(600_000))
+      expect(event?.c).toBe('z'.repeat(10))
+    })
+
+    test('a message over 1 MB is cut and marked', async () => {
+      const { dropped, errors, events } = await sendLogs([
+        ['m'.repeat(1_100_000), {}]
+      ])
+      const [event] = events
+      expect(bytes(event)).toBeLessThanOrEqual(MAX_LOG_BYTES)
+      expect(String(event?.message).endsWith('…[truncated]')).toBe(true)
+      expect(event?.logixlysiaTrimmedFields).toContain('message')
+      expect(errors).toHaveLength(1)
+      expect(dropped).toEqual([])
+    })
+
+    test('multi-byte text is measured in bytes', async () => {
+      const { events } = await sendLogs([['hi', { note: 'é'.repeat(600_000) }]])
+      expect(events[0]?.logixlysiaTrimmedFields).toEqual(['note'])
+    })
+
+    test('a record under the limit is sent as it is', async () => {
+      const { errors, events } = await sendLogs([
+        ['hi', { context: { requestId: 'r1' } }]
+      ])
+      expect(events[0]).not.toHaveProperty('logixlysiaTrimmedFields')
+      expect(events[0]?.context).toEqual({ requestId: 'r1' })
+      expect(errors).toEqual([])
+    })
+
+    test('a trimmed record is reported once when a 413 splits its batch', async () => {
+      const { bodies, errors } = await sendLogs(
+        [
+          ['big', BIG_META],
+          ['small', { a: 1 }]
+        ],
+        [{ status: 413 }, { status: 202 }, { status: 202 }],
+        2
+      )
+      expect(
+        errors.filter(failure => failure.message.includes('1 MB'))
+      ).toHaveLength(1)
+      const trimmed = bodies
+        .slice(1)
+        .flat()
+        .find(event => event.message === 'big')
+      expect(trimmed?.logixlysiaTrimmedFields).toEqual(['context.blob'])
+    })
+
+    test('the other records of the batch are untouched', async () => {
+      const { events } = await sendLogs([
+        ['big', BIG_META],
+        ['small', { a: 1 }]
+      ])
+      const today = await eventWithMeta({ a: 1 })
+      expect(events[1]).toEqual({
+        ...today,
+        message: 'small',
+        timestamp: events[1]?.timestamp
+      })
     })
   })
 })

@@ -1,9 +1,11 @@
 import {
   createHttpTransport,
+  createQueueReporter,
   defaultBody,
   envString,
   getPath,
   idValue,
+  isPlainObject,
   transportError,
   tryParseUrl,
   USER_ID_PATH
@@ -18,6 +20,129 @@ import { stringifyForLog } from './utils/json'
 
 const DEFAULT_SITE = 'datadoghq.com'
 const DEFAULT_SOURCE = 'logixlysia'
+
+/** Datadog accepts a larger log with a 2xx, then truncates or drops it. */
+const MAX_LOG_BYTES = 1_000_000
+const TRIMMED_FIELDS_KEY = 'logixlysiaTrimmedFields'
+const TRUNCATED_MARK = '…[truncated]'
+/** Fields Datadog reads to place the log; they are never removed. */
+const KEPT_FIELDS = new Set([
+  'ddsource',
+  'ddtags',
+  'hostname',
+  'http',
+  'message',
+  'service',
+  'span_id',
+  'status',
+  'timestamp',
+  'trace_id'
+])
+const encoder = new TextEncoder()
+// One UTF-16 unit is at most 3 UTF-8 bytes, so a short text needs no encoding.
+const fitsLimit = (text: string): boolean =>
+  text.length * 3 <= MAX_LOG_BYTES ||
+  encoder.encode(text).length <= MAX_LOG_BYTES
+
+interface TrimCandidate {
+  key: string
+  owner: Record<string, unknown>
+  path: string
+  size: number
+}
+
+// An Error or a class instance is kept whole: copying its own fields would
+// lose its name and message.
+const isRecord = (value: unknown): value is Record<string, unknown> => {
+  if (!isPlainObject(value)) {
+    return false
+  }
+  const proto: unknown = Object.getPrototypeOf(value)
+  return proto === Object.prototype || proto === null
+}
+
+// Copies each record-valued field so a removal never reaches entry.meta.
+const trimCandidates = (event: Record<string, unknown>): TrimCandidate[] => {
+  const candidates: TrimCandidate[] = []
+  const add = (owner: Record<string, unknown>, key: string, path: string) => {
+    candidates.push({
+      key,
+      owner,
+      path,
+      size: encoder.encode(stringifyForLog(owner[key])).length
+    })
+  }
+  for (const [key, value] of Object.entries(event)) {
+    if (KEPT_FIELDS.has(key)) {
+      continue
+    }
+    if (isRecord(value)) {
+      const copy = { ...value }
+      // A plain assignment to `__proto__` would hit the prototype setter.
+      Object.defineProperty(event, key, {
+        configurable: true,
+        enumerable: true,
+        value: copy,
+        writable: true
+      })
+      for (const child of Object.keys(copy)) {
+        add(copy, child, `${key}.${child}`)
+      }
+    } else {
+      add(event, key, key)
+    }
+  }
+  return candidates.toSorted((a, b) => b.size - a.size)
+}
+
+const endsInHighSurrogate = (text: string): boolean => {
+  const last = text.codePointAt(text.length - 1) ?? 0
+  return last >= 0xd8_00 && last <= 0xdb_ff
+}
+
+/**
+ * Serializes an event, removing its largest fields and then cutting its
+ * message until the JSON is at most MAX_LOG_BYTES. `trimmed` counts what was
+ * left out; `size` is the untrimmed byte size.
+ */
+const fitToLimit = (
+  event: Record<string, unknown>
+): { size: number; text: string; trimmed: number } => {
+  let text = stringifyForLog(event)
+  if (fitsLimit(text)) {
+    return { size: 0, text, trimmed: 0 }
+  }
+  const size = encoder.encode(text).length
+  const removed: string[] = []
+  const fits = (): boolean => {
+    text = stringifyForLog({ ...event, [TRIMMED_FIELDS_KEY]: removed })
+    return fitsLimit(text)
+  }
+  for (const { key, owner, path } of trimCandidates(event)) {
+    Reflect.deleteProperty(owner, key)
+    removed.push(path)
+    if (fits()) {
+      return { size, text, trimmed: removed.length }
+    }
+  }
+  let message = typeof event.message === 'string' ? event.message : ''
+  removed.push('message')
+  for (let round = 0; round < 4 && message !== ''; round += 1) {
+    const over = encoder.encode(text).length
+    message = message.slice(
+      0,
+      Math.max(0, Math.floor((message.length * MAX_LOG_BYTES) / over) - 64)
+    )
+    if (endsInHighSurrogate(message)) {
+      message = message.slice(0, -1)
+    }
+    event.message = `${message}${TRUNCATED_MARK}`
+    if (fits()) {
+      break
+    }
+  }
+  return { size, text, trimmed: removed.length }
+}
 
 // A shape check rather than a list of sites, so a new Datadog region works
 // without a release. No site starts with the web app or intake label.
@@ -179,8 +304,29 @@ export const createDatadogTransport = (
     return event
   }
 
+  const report = createQueueReporter('Datadog', options.onError)
+  // A 413 split encodes an entry again; the cache keeps it to one report.
+  const encoded = new WeakMap<LogEntry, string>()
+  const encode = (entry: LogEntry): string => {
+    const cached = encoded.get(entry)
+    if (cached !== undefined) {
+      return cached
+    }
+    const { size, text, trimmed } = fitToLimit(toEvent(entry))
+    if (trimmed > 0) {
+      report(
+        transportError(
+          'Datadog',
+          `a ${size}-byte log was over Datadog's 1 MB limit, so ${trimmed} field(s) were left out; the log names them in ${TRIMMED_FIELDS_KEY}`
+        )
+      )
+    }
+    encoded.set(entry, text)
+    return text
+  }
+
   return createHttpTransport({
-    body: entries => stringifyForLog(entries.map(toEvent)),
+    body: entries => `[${entries.map(encode).join(',')}]`,
     headers: {
       'Content-Type': 'application/json',
       'DD-API-KEY': apiKey

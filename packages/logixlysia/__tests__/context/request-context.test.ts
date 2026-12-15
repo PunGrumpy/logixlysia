@@ -17,6 +17,18 @@ describe('request context store', () => {
     expect(store.getContext(request)).toEqual({ plan: 'pro', userId: 'u1' })
   })
 
+  test('mergeContext ignores a value that is not an object', () => {
+    const store = createRequestContextStore()
+    const request = new Request('http://localhost/')
+    store.mergeContext(request, { userId: 'u1' })
+
+    for (const partial of [null, undefined, 'ab', 42, true, ['x']]) {
+      expect(() => store.mergeContext(request, partial as never)).not.toThrow()
+    }
+
+    expect(store.getContext(request)).toEqual({ userId: 'u1' })
+  })
+
   test('pinContext keeps a field through later merges and still applies the rest', () => {
     const store = createRequestContextStore()
     const request = new Request('http://localhost/')
