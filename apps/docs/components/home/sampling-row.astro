@@ -4,29 +4,36 @@ import LogCells from './log-cells.astro'
 interface Props {
   barCls: string
   barPct: number
+  dropped?: boolean
   duration: string
   durationCls: string
   errorRow?: boolean
+  message?: string
   method: string
   methodCls: string
   path: string
-  sampled?: boolean
+  replayed?: boolean
   status: string
   statusCls: string
   tag: string
   tagCls: string
 }
 
-const { errorRow, sampled, tag, tagCls, ...cells } = Astro.props
+const { dropped, errorRow, message, replayed, tag, tagCls, ...cells } =
+  Astro.props
 ---
 
 <tr
-  data-sampled={sampled ? '' : undefined}
+  data-dropped={dropped ? '' : undefined}
+  data-replayed={replayed ? '' : undefined}
   class:list={[
     'transition-opacity duration-300 ease-[ease] data-dropped:opacity-35 [&>td:first-child]:rounded-l-md [&>td:first-child]:pl-2 [&>td:last-child]:rounded-r-md [&>td:last-child]:pr-2',
     errorRow && '[&>td]:bg-[#C9303C]/6 dark:[&>td]:bg-[#ff8080]/10'
   ]}
 >
   <LogCells {...cells} />
+  <td class="hidden whitespace-nowrap py-2 pr-6 text-foreground sm:table-cell">
+    {message}
+  </td>
   <td class:list={['whitespace-nowrap py-2 text-right', tagCls]}>{tag}</td>
 </tr>
