@@ -128,6 +128,7 @@ app.use(
 
       // Auto-redaction of PII and secrets (emails, IPs, card numbers, JWTs, URL passwords, Bearer/Basic credentials, well-known API keys, PEM private keys)
       autoRedact: true,
+      redactKeys: ['customerSsn'], // Extra key, header and query parameter names to mask; needs autoRedact: true
       redactPatterns: [/cust_[a-z0-9]+/], // Extra value shapes to mask; needs autoRedact: true
 
       // AsyncLocalStorage integration
@@ -154,7 +155,7 @@ import { useLogger } from 'logixlysia'
 
 export const fetchFromDatabase = async (userId: string) => {
   const log = useLogger() // Fetches the logger for the current async execution context
-  log?.info('Querying database', { userId })
+  log.info('Querying database', { userId })
 
   // Database logic...
 }
@@ -230,6 +231,8 @@ The available destinations: `logixlysia/axiom`, `logixlysia/better-stack`, `logi
 
 `createOtlpTransport` and `createHyperDXTransport` take `semanticConventions: true` to also send OpenTelemetry semantic-convention names (`http.request.method`, `http.route`, `http.response.status_code`, `exception.*`, `gen_ai.*`) next to the usual attributes. Nothing is renamed, and the `gen_ai.*` names are still in development upstream.
 
+`createSentryTransport({ issues: true })` also sends each server error as a Sentry error event, so it opens an Issue. Logs alone do not, and a 4xx never does.
+
 `createClickHouseTransport({ asyncInsert: true })` uses ClickHouse's asynchronous inserts and still waits for the write by default, so failed inserts are reported; add `waitForAsyncInsert: false` to answer as soon as the data is queued, without that report.
 
 `logixlysia/http` exports `createHttpTransport`, the batching, retrying core the built-in destinations share. For a backend that takes an HTTP POST, describe the request body and it gives you batching, retry with backoff, a bounded queue, `onDropped`, `flush` and `close`. A `log` you write yourself gets none of that.
@@ -242,6 +245,12 @@ const elasticsearch = createHttpTransport({
   url: 'http://elasticsearch:9200/logs/_bulk',
   headers: { 'Content-Type': 'application/x-ndjson' },
   options: { maxBatchSize: 100, onError: console.error },
+  rejected: response => {
+    const { items = [] } = response as {
+      items?: { index?: { error?: unknown } }[]
+    }
+    return { count: items.filter(item => item.index?.error).length }
+  },
   body: entries =>
     entries
       .map(entry =>
@@ -258,6 +267,12 @@ const elasticsearch = createHttpTransport({
       .join('\n') + '\n'
 })
 ```
+
+`rejected` receives the parsed JSON body of a successful response and returns how many entries the backend did not store. Elasticsearch answers `200` when single documents failed, so without the hook they are lost silently.
+
+A built-in destination sends one request at a time. `maxConcurrentRequests` (`1` to `16`, default `1`) allows more in flight for a slow backend; batches can then arrive out of order.
+
+When a send fails, the error leaves out what the backend answered. Set the environment variable `LOGIXLYSIA_DEBUG_TRANSPORT_ERRORS=1` while debugging to add the first 200 characters of the response body.
 
 Set `minLevel` on any transport to send it only records at that level or louder. The levels, quietest first, are `DEBUG`, `INFO`, `WARNING` and `ERROR`.
 
@@ -490,7 +505,7 @@ app.post('/chat', ({ request, store }) => {
 })
 ```
 
-`aiMiddleware(log)` from `logixlysia/ai` records every AI SDK call on the request's line. `aiMiddleware(log, { prices })` also adds `ai.costUsd` from a table of US dollars per million tokens keyed by model id (`{ input, output, cacheRead?, cacheWrite? }`), each call at its own model's rate, summed per request. A model missing from the table adds nothing.
+`aiMiddleware(log)` from `logixlysia/ai` records every AI SDK call on the request's line. `ai.toolCalls` lists the tools the model asked for, one name per call, in order. `aiMiddleware(log, { prices })` also adds `ai.costUsd` from a table of US dollars per million tokens keyed by model id (`{ input, output, cacheRead?, cacheWrite? }`), each call at its own model's rate, summed per request. A model missing from the table adds nothing.
 
 ```typescript
 import { gateway, generateText, wrapLanguageModel } from 'ai'

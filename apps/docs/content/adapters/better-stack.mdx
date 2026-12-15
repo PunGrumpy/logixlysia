@@ -64,13 +64,17 @@ Each log posts as one JSON object in a batched array:
 
 ```json
 {
-  "dt": "2026-08-22T12:00:00.000Z",
-  "level": "INFO",
-  "message": "GET /users",
-  "request": { "method": "GET", "url": "http://localhost:3000/users" },
+  "request": {
+    "method": "GET",
+    "url": "http://localhost:3000/users",
+    "route": "/users"
+  },
   "status": 200,
-  "durationMs": 12.4,
-  "context": { "requestId": "0d5e…" }
+  "context": { "requestId": "2553135a-dc32-4410-9024-e678cc81874b" },
+  "durationMs": 1.543135,
+  "dt": "2026-12-15T15:03:40.807Z",
+  "level": "INFO",
+  "message": "GET /users"
 }
 ```
 
