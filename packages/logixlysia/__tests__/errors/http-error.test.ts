@@ -73,6 +73,18 @@ describe('isHttpErrorPayload', () => {
     expect(isHttpErrorPayload(body)).toBe(true)
   })
 
+  test.each([204, 205, 304])(
+    'names 500 in the body of a %i sent as 500',
+    async status => {
+      const response = new HttpError(status, 'x', { code: 'X' }).toResponse?.()
+      const body: unknown = await response?.json()
+
+      expect(response?.status).toBe(500)
+      expect(isHttpErrorPayload(body)).toBe(true)
+      expect(body).toMatchObject({ status: 500 })
+    }
+  )
+
   test('accepts a bare message and status', () => {
     expect(isHttpErrorPayload({ message: 'x', status: 404 })).toBe(true)
   })
