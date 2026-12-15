@@ -96,6 +96,8 @@ The plan files are kept as they were handed out, except 335, whose AWS Lambda cl
 
 **Merge notes.** Every pull request merged by squash with the admin bypass the maintainer authorised for this run, once lint, typecheck, the suite, the Elysia `rc` and `next` suites, the Node 22 job and CodeQL were green on its final head. No human reviewed any of them before they merged. `code/snyk` failed on every head with "Code test limit reached", a quota error, not a finding. No branch was force-pushed.
 
+The docs bot opened [#883](https://github.com/PunGrumpy/logixlysia/pull/883) for the migration page after #876. #884 covers the same sentences, so #883 was closed.
+
 ### For the maintainer
 
 - **Push 334 and 340.** Run `gh auth refresh -h github.com -s workflow`, then push the two branches. Neither workflow change has run on GitHub.
@@ -113,7 +115,7 @@ The plan files are kept as they were handed out, except 335, whose AWS Lambda cl
 
 ### Direction (options for the maintainer, not built)
 
-- The reference's unreleased changes (a Polylane adapter, a non-throwing `getLogger()`, an AI logger resolver) wait for its next release.
+- The reference's unreleased Polylane adapter and non-throwing `getLogger()` wait for its next release. Set B built the third unreleased change, a logger function for `aiMiddleware` ([#885](https://github.com/PunGrumpy/logixlysia/pull/885)).
 
 ### Findings considered and rejected
 
