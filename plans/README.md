@@ -137,13 +137,13 @@ Written on 2026-12-15 from a read-only audit of CI, scripts, test infrastructure
 | [331](331-exit-tests-run-side-by-side.md) | The tests that wait for a process to exit run side by side | P1 | S | — | DONE — [PR #871](https://github.com/PunGrumpy/logixlysia/pull/871) — squash-merged as `00d4e1d` |
 | [332](332-changeset-gate-covers-what-ships.md) | The changeset check covers every input of the published package, and has tests | P2 | S | — | DONE — [PR #860](https://github.com/PunGrumpy/logixlysia/pull/860) — squash-merged as `c1700c7` |
 | [333](333-rotation-errors-are-tested.md) | The rotation error reports have tests, and the functions gate follows | P2 | S | — | DONE — [PR #882](https://github.com/PunGrumpy/logixlysia/pull/882) — squash-merged as `4ba86a2` |
-| [334](334-nightly-audit-of-what-users-install.md) | A nightly job fails when an advisory reaches what users install | P2 | S | 330 | BLOCKED — done and reviewed locally; GitHub refuses the push until the token has the `workflow` scope |
+| [334](334-nightly-audit-of-what-users-install.md) | A nightly job fails when an advisory reaches what users install | P2 | S | 330 | DONE — [PR #892](https://github.com/PunGrumpy/logixlysia/pull/892) — squash-merged as `f4bb68d` |
 | [335](335-comparison-pages-name-the-missing-pieces.md) | The comparison and migration pages name what a migrating app loses or must do | P1 | S | — | DONE — [PR #856](https://github.com/PunGrumpy/logixlysia/pull/856) — squash-merged as `bf022ce`; three CodeRabbit findings fixed |
 | [336](336-home-page-sampling-demo-shows-one-request.md) | The home page's sampling demo replays lines of the request that failed | P2 | S | — | DONE — [PR #878](https://github.com/PunGrumpy/logixlysia/pull/878) — squash-merged as `0471834` |
 | [337](337-docs-samples-and-claims-match-the-code.md) | Docs samples and statements match what the code does | P2 | S | — | DONE — [PR #867](https://github.com/PunGrumpy/logixlysia/pull/867) — squash-merged as `14bc145`; one CodeQL finding fixed |
 | [338](338-skill-and-introduction-cover-6-18.md) | The agent skill, the introduction and the READMEs cover what 6.15 to 6.18 added | P3 | S | — | DONE — [PR #868](https://github.com/PunGrumpy/logixlysia/pull/868) — squash-merged as `17b6ed9` |
 | [339](339-docs-test-sees-package-source.md) | Turbo reruns the docs tests when the package source they import changes | P1 | S | — | DONE — [PR #873](https://github.com/PunGrumpy/logixlysia/pull/873) — squash-merged as `5234d82` |
-| [340](340-workflows-small-cache-honest-bench-pinned-preview.md) | The turbo cache stays small, a failed bench fails, and the preview publisher is pinned | P2 | S | — | BLOCKED — done and reviewed locally; GitHub refuses the push until the token has the `workflow` scope |
+| [340](340-workflows-small-cache-honest-bench-pinned-preview.md) | The turbo cache stays small, a failed bench fails, and the preview publisher is pinned | P2 | S | — | DONE — [PR #893](https://github.com/PunGrumpy/logixlysia/pull/893) — squash-merged as `9aa8208`; `security/snyk` failed, see below |
 | [341](341-contributing-says-what-ci-adds.md) | The contributing guide says what CI runs beyond bun run check, and how to run it | P3 | S | 332 | DONE — [PR #879](https://github.com/PunGrumpy/logixlysia/pull/879) — squash-merged as `3024134` |
 | [342](342-home-page-fits-a-phone.md) | The home page fits a phone without scrolling sideways | P2 | S | — | DONE — [PR #877](https://github.com/PunGrumpy/logixlysia/pull/877) — squash-merged as `56de998`; added during the run |
 | [343](343-comparison-pages-after-the-stream-hold.md) | The comparison pages match the held event streams and OTLP gzip | P2 | S | 335, PR #875, PR #876 | DONE — [PR #884](https://github.com/PunGrumpy/logixlysia/pull/884) — squash-merged as `dbc7232`; added during the run |
@@ -165,13 +165,13 @@ The plan files are kept as they were handed out, except 335, whose AWS Lambda cl
 - **342.** The advisor first blamed the hero's grid. Measuring the built page showed two config chips that could not wrap.
 - **343.** Follows set B's #875 and #876, which made two sentences from 335's pages wrong.
 
-**Merge notes.** Every pull request merged by squash with the admin bypass the maintainer authorised for this run, once lint, typecheck, the suite, the Elysia `rc` and `next` suites, the Node 22 job and CodeQL were green on its final head. No human reviewed any of them before they merged. `code/snyk` failed on every head with "Code test limit reached", a quota error, not a finding. No branch was force-pushed.
+**Merge notes.** Every pull request merged by squash with the admin bypass the maintainer authorised for this run, once lint, typecheck, the suite, the Elysia `rc` and `next` suites, the Node 22 job and CodeQL were green on its final head. No human reviewed any of them before they merged. `code/snyk` failed on every head with "Code test limit reached", a quota error, not a finding. `security/snyk` failed on #893, which adds `pkg-pr-new` to the root `package.json`. Snyk scans the whole tree when a manifest changes, the package has no dependencies, and `bun audit` lists the same 34 advisories as `main`. No branch was force-pushed.
 
 The docs bot opened [#883](https://github.com/PunGrumpy/logixlysia/pull/883) for the migration page after #876. #884 covers the same sentences, so #883 was closed.
 
 ### For the maintainer
 
-- **Push 334 and 340.** Run `gh auth refresh -h github.com -s workflow`, then push the two branches. Neither workflow change has run on GitHub.
+- **Look at the first nightly run of 334.** Its job runs only on the schedule, so no pull request has run it.
 - **Protect `main`.** It requires no status checks, and the release pull request gets no CI run, so a release can merge untested. This is a repository setting.
 - **The release pull request** ([#861](https://github.com/PunGrumpy/logixlysia/pull/861)) is left open, because merging it publishes to npm.
 
