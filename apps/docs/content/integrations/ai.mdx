@@ -164,7 +164,7 @@ Each call is priced at its own model's rate and the request's calls are summed. 
 
 A request that writes more than one line with `ai` carries its total so far on each, as [the table above](#which-line-carries-them) shows. To total the cost of many requests, take each request's last line; adding up every line counts the earlier calls twice.
 
-The table is checked each time `aiMiddleware` is called, which happens inside a handler, so a bad table fails that request with a `logixlysia: invalid aiMiddleware config` error. Define the table once, outside the handler; a test that calls one route that uses it catches a mistake.
+The table is checked each time `aiMiddleware` is called, and a bad table throws a `logixlysia: invalid aiMiddleware config` error. Called inside a handler, it fails that request. Called once for [a model shared across requests](#a-model-shared-across-requests), it throws when that module loads. Define the table once, outside the handler; a test that calls one route that uses it catches a mistake.
 
 For an SDK the middleware does not cover, compute the cost yourself and pass it as `mergeAIMetrics(log, { costUsd })`; see [Other SDKs](#other-sdks).
 
