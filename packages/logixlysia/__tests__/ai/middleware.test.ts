@@ -21,6 +21,7 @@ interface CapturedLine {
   message: string
   method?: string
   status?: number
+  url?: string
 }
 
 const usage = {
@@ -174,7 +175,8 @@ const capturingPlugin = (useAsyncLocalStorage = false) => {
               message,
               method: (meta?.request as { method?: string } | undefined)
                 ?.method,
-              status: meta?.status as number | undefined
+              status: meta?.status as number | undefined,
+              url: (meta?.request as { url?: string } | undefined)?.url
             })
           }
         }
@@ -896,6 +898,101 @@ describe('aiMiddleware', () => {
 
     expect(lines[0]?.ai).toMatchObject({ calls: 1 })
     expect(lines[0]?.ai).not.toHaveProperty('toolCalls')
+  })
+
+  test('a model built once with useLogger records each call on its own request', async () => {
+    const shared = wrapLanguageModel({
+      middleware: aiMiddleware(useLogger),
+      model: mockModel()
+    })
+    const { lines, plugin } = capturingPlugin(true)
+    const app = new Elysia()
+      .use(plugin)
+      .post('/a', async () => {
+        const { text } = await generateText({ model: shared, prompt: 'x' })
+        return text
+      })
+      .post('/b', async () => {
+        await generateText({ model: shared, prompt: 'x' })
+        await generateText({ model: shared, prompt: 'y' })
+        return 'ok'
+      })
+
+    await Promise.all([app.handle(post('/a')), app.handle(post('/b'))])
+
+    expect(lines).toHaveLength(2)
+    const lineFor = (path: string) =>
+      lines.find(line => line.url?.endsWith(path))
+    expect(lineFor('/a')?.ai).toMatchObject({ calls: 1, inputTokens: 12 })
+    expect(lineFor('/b')?.ai).toMatchObject({ calls: 2, inputTokens: 24 })
+  })
+
+  test('a stream from a shared model lands on its request', async () => {
+    const shared = wrapLanguageModel({
+      middleware: aiMiddleware(useLogger),
+      model: mockModel()
+    })
+    const { lines, plugin } = capturingPlugin(true)
+    const app = new Elysia().use(plugin).post('/', async function* route() {
+      const { textStream } = streamText({ model: shared, prompt: 'x' })
+      for await (const delta of textStream) {
+        yield delta
+      }
+    })
+
+    const response = await app.handle(post('/'))
+    await response.text()
+    await waitFor(() => lines.length > 0)
+
+    expect(lines).toHaveLength(1)
+    expect(lines[0]?.ai).toMatchObject({ calls: 1 })
+    expect(lines[0]?.ai?.msToFirstChunk).toBeGreaterThan(0)
+  })
+
+  test('a resolver is called on every model call', async () => {
+    const logs: ReturnType<typeof mockLog>[] = []
+    const resolve = mock(() => {
+      const log = mockLog()
+      logs.push(log)
+      return log
+    })
+    const model = wrapLanguageModel({
+      middleware: aiMiddleware(resolve),
+      model: mockModel()
+    })
+
+    await generateText({ model, prompt: 'x' })
+    await generateText({ model, prompt: 'y' })
+
+    expect(resolve).toHaveBeenCalledTimes(2)
+    expect(logs).toHaveLength(2)
+    for (const log of logs) {
+      expect(log.mergeContext).toHaveBeenCalled()
+    }
+  })
+
+  test('a resolver that throws leaves the model call intact', async () => {
+    const model = wrapLanguageModel({
+      middleware: aiMiddleware(() => {
+        throw new Error('no logger')
+      }),
+      model: mockModel()
+    })
+
+    const { text } = await generateText({ model, prompt: 'x' })
+
+    expect(text).toBe('hi')
+  })
+
+  test('a resolver outside a request records nothing and fails nothing', async () => {
+    const model = wrapLanguageModel({
+      middleware: aiMiddleware(useLogger),
+      model: mockModel()
+    })
+
+    const { text } = await generateText({ model, prompt: 'x' })
+
+    expect(text).toBe('hi')
   })
 })
 

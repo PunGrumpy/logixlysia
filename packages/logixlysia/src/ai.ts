@@ -185,6 +185,32 @@ export interface AIMiddleware {
 
 type AILog = Pick<RequestScopedLogger, 'info' | 'mergeContext' | 'warn'>
 
+/** A logger, or a function that returns the one for the current call. */
+type AILogSource = AILog | (() => AILog)
+
+const recordNothing = (): void => {
+  // The resolver gave no logger, so the call is not recorded.
+}
+
+const NO_LOG: AILog = {
+  info: recordNothing,
+  mergeContext: recordNothing,
+  warn: recordNothing
+}
+
+const resolveLog = (source: AILogSource): AILog => {
+  if (typeof source !== 'function') {
+    return source
+  }
+  try {
+    const log = source()
+    return typeof log === 'object' && log !== null ? log : NO_LOG
+  } catch {
+    // A logging failure must not fail the model call it observes.
+    return NO_LOG
+  }
+}
+
 const MS_PER_SECOND = 1000
 
 const positive = (tokens: unknown): number | undefined =>
@@ -451,10 +477,11 @@ const callCost = (
 }
 
 const middlewareFor = (
-  log: AILog,
+  source: AILogSource,
   prices: Record<string, AIModelPrice> | undefined
 ): AIMiddleware => ({
   wrapGenerate: async ({ doGenerate, model }) => {
+    const log = resolveLog(source)
     const { result, startedAt } = await awaitRecordingFailure(
       log,
       model,
@@ -471,6 +498,7 @@ const middlewareFor = (
     return result
   },
   wrapStream: async ({ doStream, model }) => {
+    const log = resolveLog(source)
     const { result, startedAt } = await awaitRecordingFailure(
       log,
       model,
@@ -550,10 +578,14 @@ const middlewareFor = (
  * included: `wrapLanguageModel({ model, middleware: aiMiddleware(log) })`.
  * Pass `{ prices }` to add each call's cost as `costUsd`.
  *
+ * Pass a function that returns the logger, such as `useLogger`, to build the
+ * model once: it runs at the start of each model call. With `useLogger`, set
+ * `useAsyncLocalStorage: true`.
+ *
  * Usage lands on the request's line. A call that finishes after that line was
  * written writes its own line.
  */
 export const aiMiddleware = (
-  log: AILog,
+  log: AILogSource,
   options?: AIMiddlewareOptions
 ): AIMiddleware => middlewareFor(log, checkPrices(options?.prices))
