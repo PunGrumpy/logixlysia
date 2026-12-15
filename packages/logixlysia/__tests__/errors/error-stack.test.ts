@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
-import { Elysia } from 'elysia'
+import { Elysia, ParseError } from 'elysia'
 import { flushLogixlysia, HttpError, logixlysia } from '../../src'
 import type { Options } from '../../src/interfaces'
 import { normalizeLoggedError } from '../../src/utils/error'
@@ -77,12 +77,9 @@ describe('error stack on transports', () => {
     expect(cause.stack).not.toBe(error.stack)
   })
 
-  test('a 4xx error logs its cause by name only', () => {
-    const parseFailure = Object.assign(
-      new Error('Bad Request', {
-        cause: new SyntaxError('Unexpected identifier "hunter2secret"')
-      }),
-      { status: 400 }
+  test('a body parse error logs its cause by name only', () => {
+    const parseFailure = new ParseError(
+      new SyntaxError('Unexpected identifier "hunter2secret"')
     )
 
     const { error } = normalizeLoggedError(parseFailure, false)
@@ -91,12 +88,9 @@ describe('error stack on transports', () => {
     expect(JSON.stringify(error)).not.toContain('hunter2secret')
   })
 
-  test('a 4xx error keeps its full cause with logErrorPayload on', () => {
-    const parseFailure = Object.assign(
-      new Error('Bad Request', {
-        cause: new SyntaxError('Unexpected identifier "hunter2secret"')
-      }),
-      { status: 400 }
+  test('a body parse error keeps its full cause with logErrorPayload on', () => {
+    const parseFailure = new ParseError(
+      new SyntaxError('Unexpected identifier "hunter2secret"')
     )
 
     const { error } = normalizeLoggedError(parseFailure, true)
@@ -104,6 +98,18 @@ describe('error stack on transports', () => {
 
     expect(cause.name).toBe('SyntaxError')
     expect(cause.message).toBe('Unexpected identifier "hunter2secret"')
+  })
+
+  test('a 4xx HttpError keeps the message of its cause', () => {
+    const { error } = normalizeLoggedError(
+      new HttpError(402, 'Card declined', {
+        cause: new Error('issuer said do_not_honor')
+      }),
+      false
+    )
+    const cause = error.cause as Record<string, unknown>
+
+    expect(cause.message).toBe('issuer said do_not_honor')
   })
 
   test('a 5xx error keeps the message and stack of its cause', () => {

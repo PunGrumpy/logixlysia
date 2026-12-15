@@ -261,15 +261,15 @@ export const normalizeLoggedError = (
   const withCause = (
     safe: Record<string, unknown>,
     record: Record<string, unknown>,
-    isClientError = false
+    isParseError = false
   ): Record<string, unknown> => {
     const { cause } = record
     if (cause === undefined || depth >= MAX_CAUSE_DEPTH) {
       return safe
     }
-    // A body that fails to parse becomes a 400 whose cause is the parser's
-    // error, and that message quotes the text it rejected.
-    if (isClientError && !logErrorPayload) {
+    // Elysia's ParseError carries the runtime's SyntaxError as its cause, and
+    // that message quotes the request body it failed to parse.
+    if (isParseError && !logErrorPayload) {
       if (cause instanceof Error) {
         safe.cause = { name: cause.name }
       }
@@ -340,7 +340,7 @@ export const normalizeLoggedError = (
       error.name === 'Error'
         ? (error.constructor?.name ?? error.name)
         : error.name
-    const { status } = error as { status?: unknown }
+    const { code, status } = error as { code?: unknown; status?: unknown }
     const isClientError =
       typeof status === 'number' && status < FIRST_SERVER_ERROR_STATUS
     if (!isClientError && error.stack !== undefined) {
@@ -350,7 +350,7 @@ export const normalizeLoggedError = (
       error: withCause(
         safe,
         error as unknown as Record<string, unknown>,
-        isClientError
+        code === 'PARSE'
       ),
       message: parseError(error)
     }
