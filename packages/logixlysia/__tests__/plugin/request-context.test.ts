@@ -142,6 +142,21 @@ describe('logixlysia request context', () => {
       | undefined
     expect(meta?.context).toBeUndefined()
   })
+
+  test('log.mergeContext(null) leaves the request answering 200 with its access line', async () => {
+    const { app, transport } = captureApp()
+    app.get('/test', ({ log }) => {
+      log.mergeContext(null as never)
+      log.mergeContext({ userId: 'u1' })
+      return 'ok'
+    })
+
+    const response = await app.handle(new Request('http://localhost/test'))
+
+    expect(response.status).toBe(200)
+    expect(transport).toHaveBeenCalledTimes(1)
+    expect(accessContext(transport)).toEqual({ userId: 'u1' })
+  })
 })
 
 describe('access line context', () => {
