@@ -175,6 +175,12 @@ describe('logixlysia/sentry', () => {
     expect(Object.hasOwn(item?.attributes ?? {}, 'user.id')).toBe(false)
   })
 
+  test('a masked user id is not sent as user.id', async () => {
+    const item = await sentItem({ context: { userId: '[REDACTED]' } })
+
+    expect(Object.hasOwn(item?.attributes ?? {}, 'user.id')).toBe(false)
+  })
+
   test('the environment and release options win over tags', async () => {
     const restoreEnv = stubEnv(CLEAR_ENV)
     const stub = stubFetch()
@@ -616,6 +622,21 @@ describe('logixlysia/sentry issues', () => {
     ])
     expect(event?.payload).not.toHaveProperty('contexts')
     expect(event?.payload).not.toHaveProperty('user')
+  })
+
+  test('a masked user id sends no user on the event', async () => {
+    const calls = await sentWithIssues(
+      [
+        [
+          'ERROR',
+          'boom',
+          { ...SERVER_ERROR, context: { userId: '[REDACTED]' } }
+        ]
+      ],
+      { issues: true }
+    )
+
+    expect(eventEnvelopes(calls)[0]?.payload).not.toHaveProperty('user')
   })
 
   test.each<[string, [LogLevel, string, Record<string, unknown>], boolean]>([

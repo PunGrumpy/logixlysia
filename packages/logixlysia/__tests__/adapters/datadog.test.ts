@@ -173,6 +173,12 @@ describe('logixlysia/datadog', () => {
     expect(event).not.toHaveProperty('usr')
   })
 
+  test('a masked user id sends no usr', async () => {
+    const event = await eventWithMeta({ context: { userId: '[REDACTED]' } })
+
+    expect(event).not.toHaveProperty('usr')
+  })
+
   test("the record's service names the service when the adapter has none", async () => {
     const restoreEnv = stubEnv(CLEAR_ENV)
     const stub = stubFetch()

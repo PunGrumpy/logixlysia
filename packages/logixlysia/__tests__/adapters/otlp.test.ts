@@ -870,6 +870,15 @@ describe('semanticConventions', () => {
     })
   })
 
+  test('a masked user id adds no user.id', async () => {
+    const { attributes } = await sentRecord(
+      { context: { userId: '[REDACTED]' } },
+      { semanticConventions: true }
+    )
+
+    expect(keysOf(attributes)).not.toContain('user.id')
+  })
+
   test('leaves user.id out when semanticConventions is off', async () => {
     const { attributes } = await sentRecord(
       { context: { userId: 'user-42' } },

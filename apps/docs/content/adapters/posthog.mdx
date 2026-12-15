@@ -138,7 +138,7 @@ Point `distinctIdField` at any other meta path (dot notation) if your identifier
 - **`distinctId` unset**: the event goes out under `logixlysia-server` with `$process_person_profile: false`, so PostHog stores it as an [anonymous event](https://posthog.com/docs/data/anonymous-vs-identified-events). It builds no person profile and costs up to four times less than an identified event.
 - **`distinctId` set**: the event is identified under that id, which builds and updates that person's profile. Use this when the backend acts as one identity you query in PostHog, such as `billing-service`.
 
-Events that resolve a user ID are always identified.
+Events that resolve a user ID are always identified. A user ID that `autoRedact` or `redactKeys` masked counts as none, so such an event takes the fallback above.
 
 Both transports also link a log to its session replay: they send the value at `sessionIdField` (default `context.sessionId`), `createPostHogTransport` as the event's `$session_id` property and `createPostHogLogsTransport` as the `sessionId` attribute, so merging the PostHog session ID from your frontend with `log.mergeContext({ sessionId })` links the log to that replay. In PostHog Logs, a value resolved from `distinctIdField` or `sessionIdField` replaces a top-level `posthogDistinctId` or `sessionId` key in the log's own meta; when the field resolves to nothing, that meta key is sent unchanged. PostHog counts an event in a session only when the id is a valid UUIDv7, which the id from `posthog-js` is ([sessions](https://posthog.com/docs/data/sessions)).
 

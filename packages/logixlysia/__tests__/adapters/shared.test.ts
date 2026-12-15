@@ -7,11 +7,13 @@ import {
   defaultBody,
   flattenMeta,
   getPath,
+  idValue,
   postWithRetry,
   resolveEndpoint,
   resolveRetryDelay,
   snapshotMeta,
-  stripTrailingSlashes
+  stripTrailingSlashes,
+  USER_ID_PATH
 } from '../../src/adapters/shared'
 import type {
   BatchTransportOptions,
@@ -20,6 +22,7 @@ import type {
 } from '../../src/adapters/shared'
 import { createDatadogTransport } from '../../src/datadog'
 import type { LogDetails } from '../../src/interfaces'
+import { createLogger } from '../../src/logger'
 import { createLokiTransport } from '../../src/loki'
 import { CHILD_PROCESS_TIMEOUT_MS } from '../_helpers/child-process'
 import { spyConsole } from '../_helpers/console'
@@ -194,6 +197,38 @@ describe('getPath', () => {
 
   test('returns undefined for missing segments', () => {
     expect(getPath({ context: 'oops' }, 'context.userId')).toBeUndefined()
+  })
+})
+
+describe('idValue', () => {
+  test('a user id that redaction masked is no id', () => {
+    let seen: Record<string, unknown> | undefined
+    const logger = createLogger({
+      config: {
+        autoRedact: true,
+        disableInternalLogger: true,
+        redactKeys: ['userId'],
+        transports: [
+          {
+            log: (_level, _message, meta) => {
+              seen = meta
+            }
+          }
+        ]
+      }
+    })
+
+    logger.info(new Request('http://localhost/a'), 'hi', { userId: 'u-42' })
+
+    expect(getPath(seen ?? {}, USER_ID_PATH)).toBe('[REDACTED]')
+    expect(idValue(getPath(seen ?? {}, USER_ID_PATH))).toBeUndefined()
+  })
+
+  test('a partly masked id is no id, and other ids still are', () => {
+    expect(idValue('cust-[REDACTED]')).toBeUndefined()
+    expect(idValue('user-42')).toBe('user-42')
+    expect(idValue(42)).toBe('42')
+    expect(idValue('')).toBeUndefined()
   })
 })
 
