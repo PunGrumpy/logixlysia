@@ -100,7 +100,7 @@ A 4xx never sends one, nor does a `WARNING` or an `ERROR` record without an `err
 
 The event carries:
 
-- **Exception** — the error's `name` and `message`, and its stack trace parsed into frames. Frames under `node_modules`, `node:` and Bun's `native` code are marked as not in your app, so Sentry groups by your own code. When no line of the stack parses, the raw stack is still in **Additional Data** as `error.stack`.
+- **Exception** — the error's `name` and `message`, and its stack trace parsed into frames. Like Sentry's own SDK, it reads the 50 innermost frames and skips any line longer than 1024 characters. Frames under `node_modules`, `node:` and Bun's `native` code are marked as not in your app, so Sentry groups by your own code. When no line of the stack parses, the raw stack is still in **Additional Data** as `error.stack`.
 - **Request** — `request.method` and `request.url`.
 - **User** — `context.userId`, as on the log.
 - **Trace** — `context.trace_id` and `context.span_id`, so the Issue links to its trace. Without a span id, a random one is sent with the trace id.

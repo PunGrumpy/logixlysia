@@ -77,13 +77,22 @@ export interface PostHogTransportOptions extends BatchTransportOptions {
    * @default 'https://us.i.posthog.com'
    */
   host?: string
+  /**
+   * Dot-notation meta path resolved per log to the event's `$session_id`
+   * property, linking the event to a PostHog session replay. The resolved
+   * value replaces a `$session_id` meta key; when it resolves to nothing,
+   * that key is kept as it is.
+   * @default 'context.sessionId'
+   */
+  sessionIdField?: string
 }
 
 /**
  * Creates a transport that captures logs as PostHog events via the batch API.
  * Meta fields become dot-notation event properties (`request.method`,
  * `context.requestId`, …) usable in filters, insights, and cohorts. Logs
- * carrying a `userId` in the request context are linked to PostHog persons.
+ * carrying a `userId` or `sessionId` in the request context are linked to
+ * the PostHog person and session replay.
  *
  * @throws {Error} When no API key is configured.
  */
@@ -93,14 +102,29 @@ export const createPostHogTransport = (
   const { apiKey, host } = resolveConnection(options, 'createPostHogTransport')
   const eventName = options.eventName ?? DEFAULT_EVENT_NAME
   const distinctIdField = options.distinctIdField ?? USER_ID_PATH
+  const sessionIdField = options.sessionIdField ?? DEFAULT_SESSION_ID_FIELD
+
+  // One id per entry, reused when a retry or a 413 split sends it again,
+  // so PostHog stores it once.
+  const eventIds = new WeakMap<LogEntry, string>()
+  const eventIdOf = (entry: LogEntry): string => {
+    let id = eventIds.get(entry)
+    if (id === undefined) {
+      id = crypto.randomUUID()
+      eventIds.set(entry, id)
+    }
+    return id
+  }
 
   const toEvent = (entry: LogEntry) => {
     const userId = idValue(getPath(entry.meta, distinctIdField))
+    const sessionId = idValue(getPath(entry.meta, sessionIdField))
     return {
       distinct_id: userId ?? options.distinctId ?? DEFAULT_DISTINCT_ID,
       event: eventName,
       properties: {
         ...flattenMeta(entry.meta),
+        ...(sessionId !== undefined && { $session_id: sessionId }),
         // PostHog bills identified events at up to 4x anonymous ones, and
         // the default id is one meaningless person shared by every record.
         ...(userId === undefined &&
@@ -110,7 +134,8 @@ export const createPostHogTransport = (
         level: entry.level,
         message: defaultBody(entry)
       },
-      timestamp: entry.timestamp.toISOString()
+      timestamp: entry.timestamp.toISOString(),
+      uuid: eventIdOf(entry)
     }
   }
 

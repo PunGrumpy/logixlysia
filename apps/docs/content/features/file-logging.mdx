@@ -22,6 +22,24 @@ logixlysia({
 | `logFilePath` | `string` | Path to the log file | `undefined` |
 | `fileFormat` | `'text' \| 'json'` | What each line of the file is | `'text'` |
 
+## Several Processes
+
+One log file takes one writing process. Each process reads the file's size once, when it opens the file, then counts only its own writes and keeps its handle open. When one process rotates, it renames the file, and with `compress: true` it deletes the renamed file once the archive is written. The other processes keep writing through their old handles. Their lines go into the renamed file instead of the live one. With `compress: true` that file is deleted after gzip reads it, so the lines they write after that are lost. This applies to Node `cluster`, PM2 cluster mode, Bun workers that share a port with `reusePort`, and containers that share a volume.
+
+Give each process its own path:
+
+```ts
+logixlysia({
+  config: {
+    logFilePath: `./logs/app-${process.pid}.log`
+  }
+})
+```
+
+Rotation and retention work per path, so a file named after the PID is never pruned once that process is gone. A worker id that stays the same across restarts, such as `cluster.worker?.id` or PM2's `NODE_APP_INSTANCE`, keeps retention working.
+
+On a platform that collects stdout, such as Docker, Kubernetes or a managed host, write JSON to the console with `consoleFormat: 'json'` or the [`prod` preset](/docs/features/presets) and leave `logFilePath` unset.
+
 ## File Format
 
 Each log is one line, with no colors or icons:

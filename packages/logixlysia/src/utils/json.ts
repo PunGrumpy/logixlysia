@@ -118,9 +118,13 @@ const BOX_VALUE_OF: Record<string, (this: unknown) => unknown> = {
  * The primitive inside a String, Number, Boolean or BigInt box, or
  * `undefined` for any other object. JSON unwraps the first three only when
  * the replacer returns the box itself, so the copy would write them as `{}`,
- * and it throws on a BigInt box.
+ * and it throws on a BigInt box. Like JSON, a String or Number box is
+ * converted through its own `toString` or `valueOf`; a conversion that
+ * throws is left to the caller, since falling back would write the box's
+ * characters one by one.
  */
 const unboxPrimitive = (value: object): unknown => {
+  let primitive: unknown
   try {
     // Reading the tag runs a Symbol.toStringTag getter or a Proxy trap, and
     // valueOf throws for an object that only claims the tag: neither is a box.
@@ -128,11 +132,17 @@ const unboxPrimitive = (value: object): unknown => {
     if (valueOf === undefined) {
       return undefined
     }
-    const primitive = valueOf.call(value)
-    return typeof primitive === 'bigint' ? primitive.toString() : primitive
+    primitive = valueOf.call(value)
   } catch {
     return undefined
   }
+  if (typeof primitive === 'string') {
+    return String(value)
+  }
+  if (typeof primitive === 'number') {
+    return Number(value)
+  }
+  return typeof primitive === 'bigint' ? primitive.toString() : primitive
 }
 
 /**

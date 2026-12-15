@@ -1,7 +1,9 @@
 import { describe, expect, test } from 'bun:test'
 import pino from 'pino'
+import { logixlysia } from '../../src'
 import type { Options, Pino } from '../../src/interfaces'
 import { createLogger } from '../../src/logger'
+import { createMemoryTransport } from '../../src/testing'
 import { buildPinoRedactPaths } from '../../src/utils/redact'
 
 const MASK = '[REDACTED]'
@@ -694,5 +696,67 @@ describe('store.pino without the automatic masking', () => {
     expect(parsed(lines)[0]?.accessToken).toBe(FAKE)
     expect(parsed(lines)[0]?.custom).toBe('[Redacted]')
     expect('hooks' in (seenOptions[0] ?? {})).toBe(false)
+  })
+})
+
+describe('redactKeys that pino cannot take as written', () => {
+  const ODD_KEYS = ['x-"weird', 'a]b', 'back\\slash', 'dotted.key']
+  const withOddKeys = (value: string): Record<string, string> =>
+    Object.fromEntries(ODD_KEYS.map(key => [key, value]))
+
+  test('the prod preset constructs and masks each key at the top level', () => {
+    expect(() =>
+      logixlysia({ config: { redactKeys: ODD_KEYS }, preset: 'prod' })
+    ).not.toThrow()
+
+    const memory = createMemoryTransport()
+    const lines: string[] = []
+    const logger = createLogger(
+      {
+        config: {
+          disableInternalLogger: true,
+          pino: { base: null, timestamp: false },
+          redactKeys: ODD_KEYS,
+          transports: [memory]
+        },
+        preset: 'prod'
+      },
+      capturingFactory(lines)
+    )
+    logger.info(new Request('http://localhost/'), 'odd keys', withOddKeys(FAKE))
+    logger.pino.info(withOddKeys(FAKE))
+
+    expect(memory.last()?.context).toMatchObject(withOddKeys(MASK))
+    expect(parsed(lines)).toEqual([{ level: 30, ...withOddKeys(MASK) }])
+  })
+
+  test("pino's own paths mask each quoted key, top level and one below", () => {
+    const quoted = ['x-"weird', "it's", 'back\\slash', 'with space']
+    const lines = viaPaths({ redactKeys: quoted }, log => {
+      for (const key of quoted) {
+        log.info({ [key]: FAKE, nested: { [key]: FAKE } })
+      }
+    })
+    expect(parsed(lines)).toEqual(
+      quoted.map(key => ({
+        level: 30,
+        nested: { [key]: MASK },
+        [key]: MASK
+      }))
+    )
+  })
+
+  test('a key pino cannot express is left out of its paths', () => {
+    const unexpressible = ['a]b', 'a[b', 'a,b', 'a..b', `both'"`]
+    expect(buildPinoRedactPaths(unexpressible)).toEqual(
+      buildPinoRedactPaths([])
+    )
+  })
+
+  test('a dotted key stays a nested pino path on store.pino', () => {
+    const lines = viaPlugin({ redactKeys: ['dotted.key'] }, log =>
+      log.info({ dotted: { key: FAKE } })
+    )
+    expect(parsed(lines)).toEqual([{ dotted: { key: MASK }, level: 30 }])
   })
 })
