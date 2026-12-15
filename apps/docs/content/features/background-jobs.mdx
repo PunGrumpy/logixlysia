@@ -39,6 +39,7 @@ The line is labelled `JOB`, the job name is its path, and it carries the duratio
 - A job that returns gets status `200`. The value `fn` returns is the value `runJob` returns.
 - A job that throws gets status `500`: logixlysia writes the error line, then rethrows the same error, so your scheduler still sees the failure.
 - An empty or non-string name rejects with a `TypeError` before `fn` runs.
+- The name is written as you gave it, spaces, `?`, `#` and `..` segments included, behind a `/` when it does not start with one.
 
 ## Failures only
 

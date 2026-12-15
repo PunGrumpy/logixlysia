@@ -3,6 +3,7 @@ import type { LogLevel, Transport } from '../interfaces'
 import { stringifyForLog } from '../utils/json'
 import { sanitizeLogText } from '../utils/sanitize'
 import { settle } from '../utils/settle'
+import { jobPathOfRecord } from '../utils/synthetic-request'
 
 export const OTEL_SEVERITY: Record<LogLevel, number> = {
   DEBUG: 5,
@@ -704,7 +705,7 @@ const settlesBefore = async (
   }
 }
 
-const createQueueReporter = (
+export const createQueueReporter = (
   name: string,
   onError?: (error: unknown) => void
 ): ((error: unknown) => boolean) => {
@@ -1787,7 +1788,8 @@ export const defaultBody = (entry: LogEntry): string => {
   if (isPlainObject(request)) {
     const method = typeof request.method === 'string' ? request.method : ''
     const url = typeof request.url === 'string' ? request.url : ''
-    const path = tryParseUrl(url)?.pathname ?? url
+    const path =
+      jobPathOfRecord(request.method, url) ?? tryParseUrl(url)?.pathname ?? url
     const body = `${method} ${path}`.trim()
     if (body) {
       return body
