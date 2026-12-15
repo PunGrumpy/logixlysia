@@ -31,7 +31,11 @@
     },
     "docs#test": {
       "dependsOn": [],
-      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/scripts/**"]
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/packages/logixlysia/src/**",
+        "$TURBO_ROOT$/scripts/**"
+      ]
     },
     "dev": {
       "cache": false,
