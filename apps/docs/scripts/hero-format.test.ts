@@ -5,6 +5,7 @@ import {
   countLabel,
   dropReason,
   formatDuration,
+  jsonLine,
   levelForStatus,
   prettyLine
 } from '../components/home/hero-format'
@@ -47,6 +48,35 @@ describe('prettyLine', () => {
     expect(prettyLine({ ...request, durationMs: 812 }, 'api')).not.toContain(
       '⚡'
     )
+  })
+})
+
+const requestOf = (path: string, status: number): unknown => {
+  const html = jsonLine(
+    { durationMs: 3, method: 'get', path, status, time: '10:00:00.000' },
+    '2026-11-12',
+    'api',
+    'id-1'
+  )
+  const text = html.replaceAll(/<[^>]*>/gu, '').replaceAll('&#34;', '"')
+  return JSON.parse(text).request
+}
+
+describe('jsonLine', () => {
+  test('carries the matched route, as the package does', () => {
+    expect(requestOf('/users/42', 200)).toEqual({
+      method: 'GET',
+      route: '/users/:id',
+      url: 'http://localhost/users/42'
+    })
+    expect(requestOf('/checkout', 500)).toMatchObject({ route: '/checkout' })
+  })
+
+  test('leaves the route off a 404', () => {
+    expect(requestOf('/nope', 404)).toEqual({
+      method: 'GET',
+      url: 'http://localhost/nope'
+    })
   })
 })
 
