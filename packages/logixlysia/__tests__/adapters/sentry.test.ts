@@ -487,6 +487,28 @@ const sentWithIssues = async (
   }
 }
 
+const framesOf = async (message: string, stack: string) => {
+  const calls = await sentWithIssues(
+    [
+      [
+        'ERROR',
+        message,
+        { error: { message, name: 'Error', stack }, status: 500 }
+      ]
+    ],
+    { issues: true }
+  )
+  return eventEnvelopes(calls)[0]?.payload.exception.values[0]?.stacktrace
+    ?.frames
+}
+
+const INDEX_FRAME = {
+  colno: 1,
+  filename: '/app/src/index.ts',
+  in_app: true,
+  lineno: 2
+}
+
 describe('logixlysia/sentry issues', () => {
   test('sends a server error as an event envelope beside its log', async () => {
     const traceId = 'ab'.repeat(16)
@@ -682,4 +704,44 @@ describe('logixlysia/sentry issues', () => {
       restoreEnv()
     }
   })
+
+  test('a stack line over 1024 characters gives no frame', async () => {
+    const frames = await framesOf(
+      'boom',
+      [
+        'Error: boom',
+        `    at handler (/app/${'a'.repeat(1100)}.ts:1:2)`,
+        '    at /app/src/index.ts:2:1'
+      ].join('\n')
+    )
+
+    expect(frames).toEqual([INDEX_FRAME])
+  })
+
+  test('keeps the 50 innermost frames, oldest first', async () => {
+    const lines = Array.from(
+      { length: 60 },
+      (_, index) => `    at f${index} (/app/src/f${index}.ts:${index + 1}:1)`
+    )
+    const frames = await framesOf('deep', ['Error: deep', ...lines].join('\n'))
+
+    expect(frames).toHaveLength(50)
+    expect(frames?.at(-1)?.function).toBe('f0')
+    expect(frames?.[0]?.function).toBe('f49')
+  })
+
+  test('a long line that is not a frame is skipped without scanning it', async () => {
+    const started = performance.now()
+    const frames = await framesOf(
+      'bad input',
+      [
+        'Error: bad input',
+        `    at ${'x ('.repeat(87_382)}`,
+        '    at /app/src/index.ts:2:1'
+      ].join('\n')
+    )
+
+    expect(performance.now() - started).toBeLessThan(1000)
+    expect(frames).toEqual([INDEX_FRAME])
+  }, 1000)
 })

@@ -25,6 +25,12 @@ const IPV6_REGEX =
  * a backtrack entry per digit and gives up on a very long run.
  */
 const DIGIT_RUN_REGEX = /\b\d[\d -]*/gu
+/**
+ * Word boundaries on both ends, so the text on each side of a UUID starts and
+ * ends outside a word and a digit run cut there is cut where it would end.
+ */
+const UUID_REGEX =
+  /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/giu
 const DIGIT_DOT_DIGIT_REGEX = /\d\.\d/u
 const WORD_CHAR_REGEX = /\w/u
 const DIGIT_GROUP_REGEX = /\d+/gu
@@ -304,19 +310,29 @@ export const isSensitiveKey = (
   return normalizeExtraKeys(extraKeys).has(normalizeKeyName(key))
 }
 
-/** pino redact paths for every default and extra key: top-level and one nesting level. */
-export const buildPinoRedactPaths = (
-  extraKeys?: readonly string[]
-): string[] => {
-  const keys = [...DEFAULT_REDACT_KEYS, ...(extraKeys ?? [])]
-  return keys.flatMap(key => {
-    // pino paths don't allow `-` in bare identifiers; bracket-quote them.
-    if (key.includes('-')) {
-      return [`["${key}"]`, `*["${key}"]`]
-    }
+const PINO_PLAIN_PATH_REGEX = /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$/u
+// pino's path parser has no escapes: a bracket ends at the first `]` whatever
+// the quotes, and any `,` or `..` in a path is rejected.
+const PINO_UNQUOTABLE_REGEX = /[[\],]|\.\./u
+
+const pinoPathsForKey = (key: string): string[] => {
+  if (PINO_PLAIN_PATH_REGEX.test(key)) {
     return [key, `*.${key}`]
-  })
+  }
+  const quote = key.includes('"') ? "'" : '"'
+  if (PINO_UNQUOTABLE_REGEX.test(key) || key.includes(quote)) {
+    return []
+  }
+  const segment = `[${quote}${key}${quote}]`
+  return [segment, `*${segment}`]
 }
+
+/**
+ * pino redact paths for every default and extra key: top-level and one nesting
+ * level. A key pino cannot express gets no path; the key masking still covers it.
+ */
+export const buildPinoRedactPaths = (extraKeys?: readonly string[]): string[] =>
+  [...DEFAULT_REDACT_KEYS, ...(extraKeys ?? [])].flatMap(pinoPathsForKey)
 
 const ZERO_CODE_POINT = 48
 
@@ -339,6 +355,85 @@ const passesLuhn = (digits: string, from: number, to: number): boolean => {
 
   return sum % 10 === 0
 }
+
+interface CardNetwork {
+  lengths: readonly number[]
+  name: string
+  /** `[first, last]`, both with the same number of digits. */
+  prefixes: readonly (readonly [string, string])[]
+}
+
+/**
+ * About one digit string in ten passes the Luhn check, so a number counts as a
+ * card only with a network's prefix and length. Snowflake ids and millisecond
+ * timestamps start with `1`, which no network here uses.
+ */
+const CARD_NETWORKS: readonly CardNetwork[] = [
+  {
+    name: 'Visa',
+    lengths: [13, 16, 19],
+    prefixes: [['4', '4']]
+  },
+  {
+    name: 'Mastercard',
+    lengths: [16],
+    prefixes: [
+      ['51', '55'],
+      ['2221', '2720']
+    ]
+  },
+  {
+    name: 'American Express',
+    lengths: [15],
+    prefixes: [
+      ['34', '34'],
+      ['37', '37']
+    ]
+  },
+  {
+    name: 'Discover',
+    lengths: [16, 17, 18, 19],
+    prefixes: [
+      ['6011', '6011'],
+      ['644', '649'],
+      ['65', '65']
+    ]
+  },
+  {
+    name: 'UnionPay',
+    lengths: [16, 17, 18, 19],
+    prefixes: [['62', '62']]
+  },
+  {
+    name: 'JCB',
+    lengths: [16, 17, 18, 19],
+    prefixes: [['3528', '3589']]
+  },
+  {
+    name: 'Diners Club',
+    lengths: [14, 15, 16, 17, 18, 19],
+    prefixes: [
+      ['300', '305'],
+      ['36', '36'],
+      ['38', '39']
+    ]
+  }
+]
+
+/** Whether `digits[from, to)` has a card network's prefix and length. */
+const hasCardNetworkShape = (
+  digits: string,
+  from: number,
+  to: number
+): boolean =>
+  CARD_NETWORKS.some(
+    network =>
+      network.lengths.includes(to - from) &&
+      network.prefixes.some(([first, last]) => {
+        const prefix = digits.slice(from, from + first.length)
+        return prefix >= first && prefix <= last
+      })
+  )
 
 interface DigitRun {
   /** Every digit of the run, separators dropped. */
@@ -365,7 +460,11 @@ const lastGroupOfCard = (run: DigitRun, first: number): number => {
     if (length < PAN_MIN_LEN) {
       return -1
     }
-    if (length <= PAN_MAX_LEN && passesLuhn(run.digits, from, to)) {
+    if (
+      length <= PAN_MAX_LEN &&
+      passesLuhn(run.digits, from, to) &&
+      hasCardNetworkShape(run.digits, from, to)
+    ) {
       return last
     }
   }
@@ -426,8 +525,25 @@ const redactCardsInRun = (
   return copiedTo === 0 ? text : `${result}${text.slice(copiedTo)}`
 }
 
-const redactCreditCardCandidates = (text: string): string =>
+const redactCardsIn = (text: string): string =>
   text.replaceAll(DIGIT_RUN_REGEX, redactCardsInRun)
+
+/**
+ * A UUID's digit groups, joined across its hyphens, can have a card's prefix,
+ * length and check digit, so the card scan skips every UUID.
+ */
+const redactCreditCardCandidates = (text: string): string => {
+  if (!text.includes('-')) {
+    return redactCardsIn(text)
+  }
+  let result = ''
+  let copiedTo = 0
+  for (const uuid of text.matchAll(UUID_REGEX)) {
+    result += `${redactCardsIn(text.slice(copiedTo, uuid.index))}${uuid[0]}`
+    copiedTo = uuid.index + uuid[0].length
+  }
+  return `${result}${redactCardsIn(text.slice(copiedTo))}`
+}
 
 const endsWithUrlScheme = (text: string, end: number): boolean => {
   for (let i = end - 1; i >= 0; i -= 1) {

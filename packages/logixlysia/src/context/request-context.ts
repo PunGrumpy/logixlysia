@@ -117,7 +117,13 @@ export const createRequestContextStore = (): PinnableContextStore => {
       return bag ? { ...bag } : {}
     },
     mergeContext(key, partial) {
-      if (Object.keys(partial).length === 0) {
+      // Typed as a record, but callers pass runtime data such as a parsed body.
+      if (
+        typeof partial !== 'object' ||
+        partial === null ||
+        Array.isArray(partial) ||
+        Object.keys(partial).length === 0
+      ) {
         return
       }
       const bag = getOrCreate(key)

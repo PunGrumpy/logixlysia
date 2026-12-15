@@ -33,9 +33,27 @@ new Elysia().use(
 
 ## Route filters, redaction and serverless delivery
 
-evlog's `include` and `exclude` map to `config.logFilter.include` and `config.logFilter.exclude`. In Logixlysia `exclude` beats `include`, and the verdict covers every line the request writes, not only the access line. See [Choosing which routes are logged](/docs/features/filtering#choosing-which-routes-are-logged).
+evlog's `include` and `exclude` map to `config.logFilter.include` and `config.logFilter.exclude`. In both, `exclude` beats `include`. In Logixlysia the verdict covers every line the request writes, not only the access line. See [Choosing which routes are logged](/docs/features/filtering#choosing-which-routes-are-logged).
 
 evlog's `redact: true` maps to `config.autoRedact: true`, which the `prod` preset turns on for you. Put your own key names in `redactKeys` and your own value shapes in `redactPatterns`. See [`autoRedact`](/docs/configuration#autoredact).
+
+The built-in patterns are not the same. evlog masks phone numbers and IBANs by default, and Logixlysia has no pattern for either, so both reach your logs in clear unless you add one. API keys, private keys and URL passwords are opt-in in evlog and on in Logixlysia. These two patterns cover IBANs and phone numbers:
+
+```ts
+logixlysia({
+  config: {
+    autoRedact: true,
+    redactPatterns: [
+      // IBAN, with or without spaces
+      /\b[A-Z]{2}\d{2}(?:[ -]?[A-Z0-9]{4}){2,7}(?:[ -]?[A-Z0-9]{1,3})?\b/,
+      // Phone number with a +country code, or an area code in parentheses
+      /\+\d{1,3}(?:[ .-]?\(?\d{1,4}\)?){2,5}\b|\(\d{2,4}\)[ .-]?\d{3,5}[ .-]?\d{3,4}\b/
+    ]
+  }
+})
+```
+
+A bare local number without `+`, such as `0812345678`, is not matched. Patterns run on strings only, so put a field that always holds a phone number or an account number in `redactKeys`. See [`redactPatterns`](/docs/configuration#redactpatterns).
 
 evlog's `waitUntil` maps to `config.waitUntil`, which takes the same function. On Vercel, evlog's Elysia plugin finds the request's `waitUntil` by itself when you pass none. Logixlysia does not, so pass `waitUntil` from `@vercel/functions` yourself, as below. See [`waitUntil`](/docs/configuration#waituntil).
 
@@ -55,6 +73,31 @@ logixlysia({
 })
 ```
 
+On AWS Lambda there is no `waitUntil` to pass, and the adapters still hold the request's line when `app.handle()` resolves. Await `flushLogixlysia` with the same `options` object before your handler returns:
+
+```ts
+import { Elysia } from 'elysia'
+import logixlysia, { flushLogixlysia } from 'logixlysia'
+import { createAxiomTransport } from 'logixlysia/axiom'
+
+const options = { config: { transports: [createAxiomTransport()] } }
+const app = new Elysia().use(logixlysia(options))
+
+export const handle = async (request: Request) => {
+  const response = await app.handle(request)
+  await flushLogixlysia(options)
+  return response
+}
+```
+
+A handler that streams from a generator writes its access line when the stream ends. For such a route, read a copy to the end with `await response.clone().text()` before you flush, so the body you return can still be read.
+
+## Shutdown
+
+evlog sends what a drain built with `createDrainPipeline` still holds on `SIGTERM` and `SIGINT`, for up to 400 ms, so you may have no shutdown code to migrate. Logixlysia installs no signal handler. Without one of your own, a deploy that stops the process with `SIGTERM` loses the entries the adapters still hold. Add the handler from [Graceful shutdown](/docs/adapters/overview#graceful-shutdown), which stops the app, flushes and exits.
+
+Both send what they hold when a process ends on its own because nothing is left to do, and neither does after `process.exit()`.
+
 ## Context accumulation
 
 `log` is always on the handler context; outside a handler, `store.logger` takes the `request` explicitly. `useLogger()` needs `useAsyncLocalStorage: true` in a request and works without it inside [`runJob`](/docs/features/background-jobs). Outside both it is a no-op, where evlog's `useLogger()` throws.
@@ -64,6 +107,18 @@ logixlysia({
 | `log.set({ userId: 'x' })` | `({ log }) => log.mergeContext({ userId: 'x' })` | `store.logger.mergeContext(request, { userId: 'x' })` |
 | `log.set({ cart: { total: 99 } })` | `({ log }) => log.mergeContext({ cart: { total: 99 } })` | `store.logger.mergeContext(request, { cart: { total: 99 } })` |
 | `useLogger()` | `useLogger()` from `logixlysia` | `useLogger()` from `logixlysia` |
+
+Arrays differ. `log.set({ tags: ['b'] })` appends to an earlier `tags` array, and `mergeContext` replaces it. To append, read the array first. `getContext` is on `store.logger`, not on `log`:
+
+```ts
+app.get('/cart', ({ request, store }) => {
+  const { tags } = store.logger.getContext(request)
+  store.logger.mergeContext(request, {
+    tags: [...(Array.isArray(tags) ? tags : []), 'b']
+  })
+  return { ok: true }
+})
+```
 
 evlog's Elysia plugin records the request's URL `path`. Logixlysia records `request.url`, and `request.route` when Elysia matched a route: the pattern, such as `/users/:id`. See [Transports](/docs/features/transports).
 
@@ -89,7 +144,7 @@ For a script or a worker, [`runJob`](/docs/features/background-jobs) writes one 
 | --- | --- |
 | `log.fork('label', fn)` | `log.fork('label', fn)`. `fn` receives the fork's logger as its argument, where evlog's takes none, and `useLogger()` inside it returns the same logger. The fork writes one line, `JOB /label`, with `parentRequestId` when [request ids](/docs/configuration#requestid) are on, or `parentRequest` (method and path) when they are off, where evlog sets `operation` and `_parentRequestId`. See [From a request](/docs/features/background-jobs#from-a-request) |
 | `log.discard()` | `log.discard()`. An error line, and an access line with a `4xx` or `5xx` status, are still written. Lines the handler logged itself were written as they happened and stay. In `runJob`, it drops the job's success line. See [Dropping one request's line](/docs/features/filtering#dropping-one-requests-line) |
-| `log.audit({ ... })` | No counterpart. Merge the record into the context with `log.mergeContext({ audit: { ... } })`, and with head sampling on, keep those requests with `tail.keep: ({ context }) => context.audit !== undefined`. There is no `log.audit.deny()` and no idempotency key, and `log.discard()` drops such a request's access line |
+| `log.audit({ ... })` | No counterpart. Merge the record into the context with `log.mergeContext({ audit: { ... } })`, and with head sampling on, keep those requests with `tail.keep: ({ context }) => context.audit !== undefined`. There is no `log.audit.deny()` and no idempotency key, and `log.discard()` drops such a request's access line. evlog still sends an audit record on a route its filters exclude. Logixlysia writes nothing for an excluded route, so keep audited routes out of `logFilter.exclude` and, when you set `logFilter.include`, in it |
 | `identifyUser(log, session)` from `evlog/better-auth` | No package. Merge the session's user id with `log.mergeContext({ userId })`; see [Identifying the user](/docs/features/request-context#identifying-the-user) |
 
 ## AI metrics
@@ -127,7 +182,14 @@ mergeAIMetrics(store.logger, request, {
 
 evlog's middleware option `cost` maps to `prices` on `aiMiddleware(log, { prices })`, and its `ai.estimatedCost` maps to Logixlysia's `ai.costUsd`. evlog uses its own `ai.costUsd` for a cost the runtime reports, which the Logixlysia middleware does not read. evlog prices the request's total tokens at the last model's rate, while Logixlysia prices each call at its own model's rate and uses the cache rates; see [Cost](/docs/integrations/ai#cost).
 
-`ai.toolCalls` lists the names of the tools the model asked for in both; see [Tools](/docs/integrations/ai#tools). evlog's `toolInputs` option, which records each call's input as well, has no counterpart.
+`ai.toolCalls` lists the names of the tools the model asked for in both; see [Tools](/docs/integrations/ai#tools). These parts of `evlog/ai` have no counterpart:
+
+- The `toolInputs` option, which records each call's input as well.
+- The `prompt` and `output` options, which record the text sent to the model and the text it returned.
+- `createEvlogIntegration`, which records each tool's duration, whether it succeeded and its error in `ai.tools`.
+- `captureEmbed`, which records the tokens of an embedding call.
+
+evlog's Elysia plugin holds the event of an SSE, NDJSON or AI SDK UI message stream until the stream ends, so the usage is on the request's event. In Logixlysia a returned `Response` writes its access line first and the usage follows on the `ai call finished` line. Point a query that reads both from one record at that line, which carries the same request context.
 
 ## Tracing
 

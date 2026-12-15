@@ -2932,7 +2932,7 @@ describe('a Retry-After answer', () => {
     await closed
   })
 
-  test('a delivery that lifts the hold lets the timer send again', async () => {
+  test('a delivery already on the wire when the 429 came does not lift the hold', async () => {
     const answers: PromiseWithResolvers<void>[] = []
     const sends: string[] = []
     const queue = createBatchQueue({
@@ -2962,6 +2962,95 @@ describe('a Retry-After answer', () => {
     await sleep(10)
     answers[1]?.resolve()
     await sleep(10)
+    queue.push(entry({ message: 'c' }))
+    await sleep(100)
+
+    expect(sends).toEqual(['a', 'b'])
+    const closed = queue.close().catch(quiet)
+    await waitFor(() => sends.length === 3)
+    for (const answer of answers) {
+      answer.resolve()
+    }
+    await closed
+  })
+
+  test('a delivery that lifts the hold lets the timer send again', async () => {
+    const answers: PromiseWithResolvers<void>[] = []
+    const sends: string[] = []
+    const queue = createBatchQueue({
+      flushIntervalMs: 20,
+      maxBatchSize: 10,
+      maxConcurrentRequests: 2,
+      maxEntriesPerRequest: 1,
+      name: 'Test',
+      onError: quiet,
+      send: entries => {
+        sends.push(entries.map(each => each.message).join(','))
+        const answer: PromiseWithResolvers<void> = Promise.withResolvers()
+        answers.push(answer)
+        return answer.promise
+      }
+    })
+    queue.push(entry({ message: 'a' }))
+    await waitFor(() => sends.length === 1)
+
+    answers[0]?.reject(
+      Object.defineProperty(new Error('HTTP 429'), 'retryAfterMs', {
+        value: 3_600_000
+      })
+    )
+    await sleep(10)
+    queue.push(entry({ message: 'b' }))
+    const flushed = queue.flush()
+    await waitFor(() => sends.length === 2)
+    answers[1]?.resolve()
+    await flushed
+    queue.push(entry({ message: 'c' }))
+
+    await waitFor(() => sends.length === 3)
+    expect(sends).toEqual(['a', 'b', 'c'])
+    for (const answer of answers) {
+      answer.resolve()
+    }
+    await queue.close()
+  })
+
+  test('a retry that starts after the hold began and is delivered lifts it', async () => {
+    const gate: PromiseWithResolvers<void> = Promise.withResolvers()
+    const answers: PromiseWithResolvers<void>[] = []
+    const sends: string[] = []
+    const queue = createBatchQueue({
+      flushIntervalMs: 20,
+      maxBatchSize: 10,
+      maxConcurrentRequests: 2,
+      maxEntriesPerRequest: 1,
+      name: 'Test',
+      onError: quiet,
+      send: async (entries, retry) => {
+        sends.push(entries.map(each => each.message).join(','))
+        if (entries[0]?.message === 'b') {
+          await gate.promise
+          // The wait before a retry; the next attempt starts after it.
+          await retry.sleep(1)
+          return
+        }
+        const answer: PromiseWithResolvers<void> = Promise.withResolvers()
+        answers.push(answer)
+        return answer.promise
+      }
+    })
+    queue.push(entry({ message: 'a' }))
+    queue.push(entry({ message: 'b' }))
+    await waitFor(() => sends.length === 2)
+
+    answers[0]?.reject(
+      Object.defineProperty(new Error('HTTP 429'), 'retryAfterMs', {
+        value: 3_600_000
+      })
+    )
+    await sleep(10)
+    gate.resolve()
+    await sleep(20)
     queue.push(entry({ message: 'c' }))
 
     await waitFor(() => sends.length === 3)
