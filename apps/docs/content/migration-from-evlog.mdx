@@ -37,15 +37,13 @@ evlog's `include` and `exclude` map to `config.logFilter.include` and `config.lo
 
 evlog's `redact: true` maps to `config.autoRedact: true`, which the `prod` preset turns on for you. Put your own key names in `redactKeys` and your own value shapes in `redactPatterns`. See [`autoRedact`](/docs/configuration#autoredact).
 
-The built-in patterns are not the same. evlog masks phone numbers and IBANs by default, and Logixlysia has no pattern for either, so both reach your logs in clear unless you add one. API keys, private keys and URL passwords are opt-in in evlog and on in Logixlysia. These two patterns cover IBANs and phone numbers:
+The built-in patterns are not the same. Both mask IBANs. evlog masks phone numbers by default, and Logixlysia has no pattern for them, so they reach your logs in clear unless you add one. API keys, private keys and URL passwords are opt-in in evlog and on in Logixlysia. This pattern covers phone numbers:
 
 ```ts
 logixlysia({
   config: {
     autoRedact: true,
     redactPatterns: [
-      // IBAN, with or without spaces
-      /\b[A-Z]{2}\d{2}(?:[ -]?[A-Z0-9]{4}){2,7}(?:[ -]?[A-Z0-9]{1,3})?\b/,
       // Phone number with a +country code, or an area code in parentheses
       /\+\d{1,3}(?:[ .-]?\(?\d{1,4}\)?){2,5}\b|\(\d{2,4}\)[ .-]?\d{3,5}[ .-]?\d{3,4}\b/
     ]
