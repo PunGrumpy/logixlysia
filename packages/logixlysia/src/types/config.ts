@@ -339,9 +339,9 @@ export interface RedactionConfig {
   /**
    * Automatically redact sensitive information (PII and secrets) from logs.
    * Masks values under sensitive key names and, in strings and deeply nested
-   * objects, emails, IP addresses, Luhn-valid payment card numbers, JWTs, URL
-   * passwords, `Bearer` and `Basic` credentials, API keys with a well-known
-   * prefix and PEM private key blocks.
+   * objects, emails, IP addresses, Luhn-valid payment card numbers, IBANs, JWTs,
+   * URL passwords, `Bearer` and `Basic` credentials, API keys with a
+   * well-known prefix and PEM private key blocks.
    * @default false
    */
   autoRedact?: boolean
