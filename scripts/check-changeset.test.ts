@@ -209,6 +209,14 @@ describe('check-changeset', () => {
     await expectPass()
   })
 
+  test('fails a source change beside a changelog edit with no version bump', async () => {
+    await write(SOURCE, 'export const a = 2\n')
+    await write('packages/logixlysia/CHANGELOG.md', '# logixlysia\n\nFixed.\n')
+    commit('docs: correct the changelog')
+
+    await expectMissingChangeset(SOURCE)
+  })
+
   test('fails in CI when there is no base commit', async () => {
     git('branch', '--delete', '--force', 'main')
 

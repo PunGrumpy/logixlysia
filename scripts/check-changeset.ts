@@ -38,9 +38,13 @@ const resolveBase = (): string | undefined => {
 const parseManifest = (text: string | undefined): Record<string, unknown> =>
   text ? JSON.parse(text) : {}
 
+const readManifests = (from: string) => ({
+  after: parseManifest(readFileSync(MANIFEST, 'utf-8')),
+  before: parseManifest(git('show', `${from}:${MANIFEST}`))
+})
+
 const changedManifestFields = (from: string): string[] => {
-  const before = parseManifest(git('show', `${from}:${MANIFEST}`))
-  const after = parseManifest(readFileSync(MANIFEST, 'utf-8'))
+  const { before, after } = readManifests(from)
   const fields = new Set([...Object.keys(before), ...Object.keys(after)])
   // Comparing text keeps key order, which decides how `exports` resolves.
   return [...fields].filter(
@@ -75,7 +79,17 @@ if (changed.includes(MANIFEST)) {
     ...changedManifestFields(base).map(field => `"${field}" in ${MANIFEST}`)
   )
 }
-const isRelease = changed.includes(RELEASE_MARKER)
+const bumpsVersion = (from: string): boolean => {
+  const { before, after } = readManifests(from)
+  return before.version !== after.version
+}
+
+// A hand edit of the changelog is not a release. `changeset version` writes
+// the changelog and the version in one commit.
+const isRelease =
+  changed.includes(RELEASE_MARKER) &&
+  changed.includes(MANIFEST) &&
+  bumpsVersion(base)
 const hasChangeset = changed.some(
   file =>
     CHANGESET_FILE.test(file) &&
