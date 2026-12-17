@@ -75,7 +75,10 @@ exports[`published declaration files a NodeNext consumer of every subpath compil
     "AIMiddleware",
     "AIMiddlewareOptions",
     "AIModelPrice",
+    "AITelemetry",
+    "AIToolRun",
     "aiMiddleware",
+    "aiTelemetry",
     "mergeAIMetrics",
   ],
   "./axiom": [
@@ -262,7 +265,10 @@ exports[`published declaration files a Bundler consumer of every subpath compile
     "AIMiddleware",
     "AIMiddlewareOptions",
     "AIModelPrice",
+    "AITelemetry",
+    "AIToolRun",
     "aiMiddleware",
+    "aiTelemetry",
     "mergeAIMetrics",
   ],
   "./axiom": [

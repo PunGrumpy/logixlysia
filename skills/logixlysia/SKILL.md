@@ -17,7 +17,7 @@ Import each name from the subpath in its row.
 | --- | --- | --- |
 | `logixlysia` | `logixlysia` (also the default export), `createLogger`, `flushLogixlysia`, `HttpError`, `isHttpErrorPayload`, `defineErrors`, `listErrors`, `resolveOptions`, `useLogger` | The plugin, the current request's logger, a logger outside the plugin, flushing before exit, structured HTTP errors and error catalogs, and option validation |
 | `logixlysia/errors` | `HttpError`, `isHttpErrorPayload`, `defineErrors`, `listErrors` | The structured errors and error catalogs alone, without the plugin |
-| `logixlysia/ai` | `aiMiddleware`, `mergeAIMetrics` | AI SDK middleware that records usage on the request's log, or a manual merge of the metrics |
+| `logixlysia/ai` | `aiMiddleware`, `aiTelemetry`, `mergeAIMetrics` | AI SDK middleware that records usage on the request's log, a telemetry integration for tool runs and embedding tokens, or a manual merge of the metrics |
 | `logixlysia/otel` | `otelEnricher`, `injectTraceContext` | The active OpenTelemetry span's ids on every request, as an enricher or a call in `onRequest` |
 | `logixlysia/enrichers` | `traceparentEnricher`, `userAgentEnricher`, `geoEnricher`, `sizeEnricher`, `deploymentEnricher` | Fields added to every request |
 | `logixlysia/axiom` | `createAxiomTransport` | Axiom |
@@ -513,9 +513,11 @@ app.post('/chat', ({ request, store }) => {
 
 `aiMiddleware(log)` from `logixlysia/ai` records every AI SDK call on the request's line. `aiMiddleware(useLogger)` lets a model wrapped once at module level record each call on the request that made it (needs `useAsyncLocalStorage: true`). `ai.toolCalls` lists the tools the model asked for, one name per call, in order. `aiMiddleware(log, { prices })` also adds `ai.costUsd` from a table of US dollars per million tokens keyed by model id (`{ input, output, cacheRead?, cacheWrite? }`), each call at its own model's rate, summed per request. A model missing from the table adds nothing.
 
+`aiTelemetry(log)`, passed as `telemetry: { integrations: [aiTelemetry(log)] }`, adds `ai.tools` (each tool that ran: `name`, `durationMs`, `ok`, and `error: { name, message }` when it threw) and `ai.embeddingTokens` (every `embed` and `embedMany` call). Neither raises `ai.calls`, and tool inputs and outputs are never recorded.
+
 ```typescript
 import { gateway, generateText, wrapLanguageModel } from 'ai'
-import { aiMiddleware } from 'logixlysia/ai'
+import { aiMiddleware, aiTelemetry } from 'logixlysia/ai'
 
 const prices = {
   'anthropic/claude-sonnet-4.5': { input: 3, output: 15, cacheRead: 0.3 }
@@ -527,7 +529,8 @@ app.post('/summary', async ({ log }) => {
       model: gateway('anthropic/claude-sonnet-4.5'),
       middleware: aiMiddleware(log, { prices })
     }),
-    prompt: 'Summarise this'
+    prompt: 'Summarise this',
+    telemetry: { integrations: [aiTelemetry(log)] }
   })
   return text
 })

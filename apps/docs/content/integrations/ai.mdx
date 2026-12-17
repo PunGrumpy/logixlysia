@@ -59,8 +59,10 @@ The fields land in the line's `context.ai`.
 | `msToFirstChunk` | Streams only: the last call's time to its first text |
 | `tokensPerSecond` | Streams only: the last call's output tokens over the time from first text to finish |
 | `toolCalls` | The tools the model asked to call, one name per tool call, in order; see [Tools](#tools) |
+| `tools` | With `aiTelemetry`: each tool that ran, with its `name`, `durationMs`, `ok` and, when it threw, `error`; see [Tool runs and embeddings](#tool-runs-and-embeddings) |
+| `embeddingTokens` | With `aiTelemetry`: the tokens of the request's embedding calls |
 
-Several calls in one request are summed: `calls`, `errors`, the token counts, `costUsd` and `msToFinish` add up, `toolCalls` collects every call's names, and the other fields keep the last call's values. A field the provider did not report is left out. An SDK retry is its own call, so a request that retried and succeeded still carries `errors`.
+Several calls in one request are summed: `calls`, `errors`, the token counts, `costUsd` and `msToFinish` add up, `toolCalls` and `tools` collect every entry, and the other fields keep the last call's values. A field the provider did not report is left out. An SDK retry is its own call, so a request that retried and succeeded still carries `errors`.
 
 ## Tools
 
@@ -108,7 +110,69 @@ app.post('/agent', async ({ log }) => {
 
 A tool called twice appears twice. A request whose model asked for no tool has no `toolCalls`. A stream that fails after the model asked for a tool still names it, since the SDK may have run it.
 
-Only the names are recorded, never a tool's input or output, so what a user typed does not reach the line through this field. How long a tool ran and whether it threw happen in the SDK's loop, outside the model call, so the middleware does not record them.
+Only the names are recorded, never a tool's input or output, so what a user typed does not reach the line through this field. How long a tool ran and whether it threw happen in the SDK's loop, outside the model call, so the middleware does not record them; `aiTelemetry` does.
+
+## Tool runs and embeddings
+
+`aiTelemetry(log)` is an AI SDK telemetry integration. Pass it next to the middleware and the line also carries each tool's run and the tokens of every embedding call:
+
+```ts
+import {
+  embed,
+  gateway,
+  generateText,
+  jsonSchema,
+  stepCountIs,
+  tool,
+  wrapLanguageModel
+} from 'ai'
+import { aiMiddleware, aiTelemetry } from 'logixlysia/ai'
+
+const lookup = tool({
+  inputSchema: jsonSchema<{ id: string }>({
+    type: 'object',
+    properties: { id: { type: 'string' } },
+    required: ['id']
+  }),
+  execute: async ({ id }) => `Order ${id} shipped`
+})
+
+app.post('/support', async ({ log }) => {
+  const telemetry = { integrations: [aiTelemetry(log)] }
+  // Embed the question, for example to search your help articles.
+  await embed({
+    model: gateway.embeddingModel('openai/text-embedding-3-small'),
+    value: 'Where is order 42?',
+    telemetry
+  })
+  const { text } = await generateText({
+    model: wrapLanguageModel({
+      model: gateway('anthropic/claude-sonnet-4.5'),
+      middleware: aiMiddleware(log)
+    }),
+    tools: { lookup },
+    stopWhen: stepCountIs(5),
+    prompt: 'Where is order 42?',
+    telemetry
+  })
+  return text
+})
+// context.ai: {
+//   calls: 2,
+//   toolCalls: ['lookup'],
+//   tools: [{ name: 'lookup', durationMs: 41.2, ok: true }],
+//   embeddingTokens: 5,
+//   ...
+// }
+```
+
+`tools` has one entry per tool your app ran, in the order they ended, and none for a tool the provider runs itself, such as its web search. Tools the SDK runs in parallel can appear in another order than `toolCalls`. A tool that threw has `ok: false` and `error: { name, message }`; the error's stack, cause and other fields are not recorded, and its message goes through `autoRedact` like the rest of the context. The SDK's own `telemetry` options apply first: with `recordOutputs: false` there is no `error`, and with `recordInputs: false` its message is the SDK's `AI SDK operation failed`. A failed tool does not raise `errors`, which counts failed model calls. As with `toolCalls`, a tool's input and output are never recorded.
+
+`embeddingTokens` adds up every embedding model call: one for `embed`, and one per chunk for `embedMany`. Neither field raises `calls`, so a request that only embeds carries `calls: 0`.
+
+`aiTelemetry` takes what `aiMiddleware` takes: the handler's `log`, or a function such as `useLogger` that returns the request's logger. It changes nothing the SDK returns, and a failure while recording never fails the tool or the call.
+
+The SDK uses a call's own `integrations` instead of the ones you registered with `registerTelemetry`, not next to them. If you registered one, such as a tracer, list it in the same array.
 
 ## Which line carries them
 
@@ -123,6 +187,8 @@ Only the names are recorded, never a tool's input or output, so what a user type
 A returned `Response` that streams events, `text/event-stream` (which `toUIMessageStreamResponse()` sends), `application/x-ndjson`, or any response with the `x-vercel-ai-ui-message-stream` header, writes its access line when its body ends, so the usage lands on it. Any other returned `Response`, such as `toTextStreamResponse()`'s `text/plain` stream, writes its access line before the stream ends. The usage arrives too late for that line, so the middleware writes its own at `INFO`. Each late call writes one, carrying the request's totals so far.
 
 A failed call that lands after the line writes `ai call failed` at `WARNING` instead.
+
+With `aiTelemetry`, an embedding call that ends after the line writes its own `ai call finished` line, like a model call. A tool that ends after it writes none: the next model call's line carries it. A tool loop that stops right after running a tool, with no model call after it, therefore leaves that last run off every line.
 
 ## Cost
 

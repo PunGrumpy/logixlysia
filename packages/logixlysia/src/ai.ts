@@ -2,6 +2,15 @@ import { LINE_SETTLED } from './context/line-settled'
 import { REQUEST_LOGGER } from './context/request-logger'
 import type { Logger, RequestScopedLogger } from './interfaces'
 
+/** One tool execution, as `aiTelemetry` records it. */
+export interface AIToolRun {
+  durationMs: number
+  /** The error's name and message, when the tool threw. */
+  error?: { message: string; name: string }
+  name: string
+  ok: boolean
+}
+
 export interface AIMetrics {
   /** Part of `inputTokens`: the tokens the provider read from its prompt cache. */
   cacheReadTokens?: number
@@ -13,6 +22,8 @@ export interface AIMetrics {
    * middleware sets it when its `prices` table has the call's model.
    */
   costUsd?: number
+  /** Tokens the request's embedding calls used, from `aiTelemetry`. */
+  embeddingTokens?: number
   /**
    * Calls that failed: the call rejected, its stream failed or ended without
    * a finish, or its finish reason was `error` or `interrupted`.
@@ -33,14 +44,30 @@ export interface AIMetrics {
    * recorded.
    */
   toolCalls?: string[]
+  /**
+   * Each tool execution with its duration and outcome, in the order they
+   * ended, from `aiTelemetry`. Tool inputs and outputs are not recorded.
+   */
+  tools?: AIToolRun[]
   totalTokens?: number
 }
 
-const COMBINE: Record<keyof AIMetrics, 'append' | 'last' | 'sum'> = {
+type IsEntry = (entry: unknown) => boolean
+
+const isName: IsEntry = entry => typeof entry === 'string'
+
+const isToolRun: IsEntry = entry =>
+  typeof entry === 'object' &&
+  entry !== null &&
+  typeof (entry as { name?: unknown }).name === 'string'
+
+// A list field is appended, keeping only the entries its check accepts.
+const COMBINE: Record<keyof AIMetrics, 'last' | 'sum' | IsEntry> = {
   cacheReadTokens: 'sum',
   cacheWriteTokens: 'sum',
   calls: 'sum',
   costUsd: 'sum',
+  embeddingTokens: 'sum',
   errors: 'sum',
   finishReason: 'last',
   inputTokens: 'sum',
@@ -51,11 +78,12 @@ const COMBINE: Record<keyof AIMetrics, 'append' | 'last' | 'sum'> = {
   provider: 'last',
   reasoningTokens: 'sum',
   tokensPerSecond: 'last',
-  toolCalls: 'append',
+  toolCalls: isName,
+  tools: isToolRun,
   totalTokens: 'sum'
 }
 
-type Totals = Map<string, number | string | string[]>
+type Totals = Map<string, number | string | unknown[]>
 
 const totals = new WeakMap<object, Totals>()
 
@@ -66,13 +94,14 @@ const foldMetrics = (total: Totals, metrics: AIMetrics): void => {
   }
   for (const [key, rule] of Object.entries(COMBINE)) {
     const value = incoming.get(key)
-    if (rule === 'append') {
-      const names = Array.isArray(value)
-        ? value.filter(name => typeof name === 'string')
-        : []
-      if (names.length > 0) {
+    if (typeof rule === 'function') {
+      const entries = Array.isArray(value) ? value.filter(rule) : []
+      if (entries.length > 0) {
         const previous = total.get(key)
-        total.set(key, [...(Array.isArray(previous) ? previous : []), ...names])
+        total.set(key, [
+          ...(Array.isArray(previous) ? previous : []),
+          ...entries
+        ])
       }
       continue
     }
@@ -98,7 +127,7 @@ type MergeAIMetricsArgs =
 const foldInto = (
   scope: object,
   metrics: AIMetrics
-): Record<string, number | string | string[]> | undefined => {
+): Record<string, number | string | unknown[]> | undefined => {
   if (Object.keys(metrics).length === 0) {
     return
   }
@@ -589,3 +618,81 @@ export const aiMiddleware = (
   log: AILogSource,
   options?: AIMiddlewareOptions
 ): AIMiddleware => middlewareFor(log, checkPrices(options?.prices))
+
+interface AIToolExecutionEnd {
+  toolCall: { toolName: string }
+  toolExecutionMs: number
+  toolOutput: { error?: unknown; type: string }
+}
+
+interface AIEmbedEnd {
+  usage: { tokens: number }
+}
+
+/** Fits an entry of the AI SDK's `telemetry.integrations` without importing the SDK. */
+export interface AITelemetry {
+  onEmbedEnd: (event: AIEmbedEnd) => void
+  onToolExecutionEnd: (event: AIToolExecutionEnd) => void
+}
+
+const toolError = (error: unknown): AIToolRun['error'] => {
+  // The SDK clears the error when its `recordOutputs` option is false.
+  if (error === undefined) {
+    return
+  }
+  try {
+    return error instanceof Error
+      ? { message: error.message, name: error.name }
+      : { message: String(error), name: 'Error' }
+  } catch {
+    // A thrown value with no text form, such as `Object.create(null)`.
+  }
+}
+
+/**
+ * Records each tool execution's duration and outcome under `ai.tools`, and
+ * each embedding call's tokens under `ai.embeddingTokens`:
+ * `generateText({ ..., telemetry: { integrations: [aiTelemetry(log)] } })`.
+ * Takes the same logger, or function that returns one, as `aiMiddleware`.
+ *
+ * An embedding call that finishes after the request's line was written writes
+ * its own line. A tool that does is carried by the next model call's line.
+ */
+export const aiTelemetry = (log: AILogSource): AITelemetry => ({
+  onEmbedEnd: ({ usage }) => {
+    const tokens = tokenCount(usage?.tokens)
+    if (tokens === undefined) {
+      return
+    }
+    const target = resolveLog(log)
+    try {
+      mergeAIMetrics(target, { calls: 0, embeddingTokens: tokens })
+      if (isLineSettled(target)) {
+        target.info('ai call finished')
+      }
+    } catch {
+      // A logging failure must not fail the embedding call it observes.
+    }
+  },
+  onToolExecutionEnd: ({ toolCall, toolExecutionMs, toolOutput }) => {
+    const target = resolveLog(log)
+    try {
+      const ok = toolOutput.type !== 'tool-error'
+      const error = ok ? undefined : toolError(toolOutput.error)
+      // A late tool writes no line: the model call after it carries it.
+      mergeAIMetrics(target, {
+        calls: 0,
+        tools: [
+          {
+            durationMs: toolExecutionMs,
+            name: toolCall.toolName,
+            ok,
+            ...(error ? { error } : {})
+          }
+        ]
+      })
+    } catch {
+      // A logging failure must not fail the tool it observes.
+    }
+  }
+})
