@@ -119,4 +119,29 @@ describe('redactKeys and customLogFormat validation at startup', () => {
   test('does not warn for an empty redactKeys list', async () => {
     expect(await warningsFrom({ redactKeys: [] })).toEqual([])
   })
+
+  test('warns once that an entry written as a path is a key name', async () => {
+    expect(
+      await warningsFrom({ autoRedact: true, redactKeys: ['context.userId'] })
+    ).toEqual([
+      [
+        'logixlysia: redactKeys[0] "context.userId" is a key name, not a path; use "userId"'
+      ]
+    ])
+  })
+
+  test('does not warn for a key that holds a dot or no dot', async () => {
+    expect(
+      await warningsFrom({
+        autoRedact: true,
+        redactKeys: ['user.email', 'userId']
+      })
+    ).toEqual([])
+  })
+
+  test('warns only that redactKeys has no effect when autoRedact is off', async () => {
+    expect(await warningsFrom({ redactKeys: ['context.userId'] })).toEqual([
+      [NO_EFFECT_WARNING]
+    ])
+  })
 })
