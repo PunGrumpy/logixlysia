@@ -6,7 +6,7 @@ const BUILD_CONFIG = 'packages/logixlysia/bunup.config.ts'
 const MANIFEST = 'packages/logixlysia/package.json'
 // Every other manifest field reaches the people who install the package.
 const UNSHIPPED_FIELDS = new Set(['version', 'devDependencies', 'scripts'])
-const RELEASE_MARKER = 'packages/logixlysia/CHANGELOG.md'
+const CHANGELOG = 'packages/logixlysia/CHANGELOG.md'
 const CHANGESET_FILE = /^\.changeset\/(?!README\.md$)[^/]+\.md$/u
 const CHANGESET_BUMP = /^['"]logixlysia['"]:\s*(?:patch|minor|major)\s*$/mu
 
@@ -38,9 +38,10 @@ const resolveBase = (): string | undefined => {
 const parseManifest = (text: string | undefined): Record<string, unknown> =>
   text ? JSON.parse(text) : {}
 
-const changedManifestFields = (from: string): string[] => {
-  const before = parseManifest(git('show', `${from}:${MANIFEST}`))
-  const after = parseManifest(readFileSync(MANIFEST, 'utf-8'))
+const changedManifestFields = (
+  before: Record<string, unknown>,
+  after: Record<string, unknown>
+): string[] => {
   const fields = new Set([...Object.keys(before), ...Object.keys(after)])
   // Comparing text keeps key order, which decides how `exports` resolves.
   return [...fields].filter(
@@ -70,12 +71,23 @@ const changed = [
 const shipped = changed.filter(
   file => file.startsWith(SHIPPED_SOURCE) || file === BUILD_CONFIG
 )
+const before = parseManifest(git('show', `${base}:${MANIFEST}`))
+const after = parseManifest(
+  existsSync(MANIFEST) ? readFileSync(MANIFEST, 'utf-8') : undefined
+)
 if (changed.includes(MANIFEST)) {
   shipped.push(
-    ...changedManifestFields(base).map(field => `"${field}" in ${MANIFEST}`)
+    ...changedManifestFields(before, after).map(
+      field => `"${field}" in ${MANIFEST}`
+    )
   )
 }
-const isRelease = changed.includes(RELEASE_MARKER)
+// `changeset version` raises the version and writes its heading in one commit.
+const isRelease =
+  typeof after.version === 'string' &&
+  after.version !== before.version &&
+  existsSync(CHANGELOG) &&
+  readFileSync(CHANGELOG, 'utf-8').split('\n').includes(`## ${after.version}`)
 const hasChangeset = changed.some(
   file =>
     CHANGESET_FILE.test(file) &&

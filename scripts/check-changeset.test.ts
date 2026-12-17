@@ -209,6 +209,26 @@ describe('check-changeset', () => {
     await expectPass()
   })
 
+  test('fails a source change that also edits the changelog', async () => {
+    await write(SOURCE, 'export const a = 2\n')
+    await write('packages/logixlysia/CHANGELOG.md', '# logixlysia \n')
+    commit('fix: a')
+
+    await expectMissingChangeset(SOURCE)
+  })
+
+  test('fails a raised version without its changelog heading', async () => {
+    await write(SOURCE, 'export const a = 2\n')
+    await write(
+      'packages/logixlysia/CHANGELOG.md',
+      '# logixlysia\n\n## 1.2.3\n'
+    )
+    await writeManifest({ version: '1.2.4' })
+    commit('fix: a')
+
+    await expectMissingChangeset(SOURCE)
+  })
+
   test('fails in CI when there is no base commit', async () => {
     git('branch', '--delete', '--force', 'main')
 
