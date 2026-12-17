@@ -91,6 +91,13 @@ cd packages/logixlysia
 bun run build && bun run test:node
 ```
 
+**Container.** CI packs the package, installs the tarball with Elysia in an `oven/bun` slim image of the Bun in the root `packageManager` field, and serves a request. It then opens an event stream and runs `docker stop`. The run passes when the container exits 0 within Docker's 10-second grace period, every stdout line is a JSON object, and the transport delivered the plain request's line. It needs Docker and removes its container, image and temporary directory:
+
+```bash
+cd packages/logixlysia
+bun run build && bun run test:container
+```
+
 **Playground.** CI starts `apps/elysia` and calls two of its routes. Build the package and start the playground:
 
 ```bash
@@ -158,6 +165,7 @@ From a specific package (e.g., `packages/logixlysia`):
 
 - `bun test` - Run tests for that package only, or one file or folder of them (build first). `bun run test` runs them with the coverage gate CI applies.
 - `bun run test:node` - Serve requests through the built package on Node (build first)
+- `bun run test:container` - Stop the packed package in a Docker container with a stream open (build first)
 - `bun run build` - Build that package only
 - `bun dev` - Start development server for that package
 

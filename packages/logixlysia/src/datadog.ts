@@ -21,6 +21,8 @@ import { stringifyForLog } from './utils/json'
 const DEFAULT_SITE = 'datadoghq.com'
 const DEFAULT_SOURCE = 'logixlysia'
 
+/** Datadog's documented limit on logs per request. */
+const MAX_ENTRIES_PER_REQUEST = 1000
 /** Datadog accepts a larger log with a 2xx, then truncates or drops it. */
 const MAX_LOG_BYTES = 1_000_000
 const TRIMMED_FIELDS_KEY = 'logixlysiaTrimmedFields'
@@ -43,6 +45,20 @@ const encoder = new TextEncoder()
 const fitsLimit = (text: string): boolean =>
   text.length * 3 <= MAX_LOG_BYTES ||
   encoder.encode(text).length <= MAX_LOG_BYTES
+
+const byteLength = (text: string): number => encoder.encode(text).length
+
+const MAX_LISTED_FIELDS = 50
+const listed = (paths: string[]): string[] =>
+  paths.length > MAX_LISTED_FIELDS
+    ? [
+        ...paths.slice(0, MAX_LISTED_FIELDS),
+        `... and ${paths.length - MAX_LISTED_FIELDS} more`
+      ]
+    : paths
+const LIST_BYTES = byteLength(
+  `,"${TRIMMED_FIELDS_KEY}":["... and 1000000000 more"]`
+)
 
 interface TrimCandidate {
   key: string
@@ -69,7 +85,11 @@ const trimCandidates = (event: Record<string, unknown>): TrimCandidate[] => {
       key,
       owner,
       path,
-      size: encoder.encode(stringifyForLog(owner[key])).length
+      // The key, its colon, the value and one comma.
+      size:
+        byteLength(JSON.stringify(key)) +
+        2 +
+        byteLength(stringifyForLog(owner[key]))
     })
   }
   for (const [key, value] of Object.entries(event)) {
@@ -112,23 +132,44 @@ const fitToLimit = (
   if (fitsLimit(text)) {
     return { size: 0, text, trimmed: 0 }
   }
-  const size = encoder.encode(text).length
+  const size = byteLength(text)
   const removed: string[] = []
   const fits = (): boolean => {
-    text = stringifyForLog({ ...event, [TRIMMED_FIELDS_KEY]: removed })
+    text = stringifyForLog({ ...event, [TRIMMED_FIELDS_KEY]: listed(removed) })
     return fitsLimit(text)
   }
-  for (const { key, owner, path } of trimCandidates(event)) {
-    Reflect.deleteProperty(owner, key)
-    removed.push(path)
+  // Serializing after each removal is quadratic in the number of fields, so
+  // the count comes from the measured sizes and is checked once; a short
+  // estimate doubles it, keeping the serializations logarithmic.
+  const candidates = trimCandidates(event)
+  // An object left empty keeps one comma fewer than its fields counted.
+  let estimate = size + LIST_BYTES + Object.keys(event).length
+  let count = 0
+  while (count < candidates.length && estimate > MAX_LOG_BYTES) {
+    const { path, size: saved } = candidates[count] as TrimCandidate
+    estimate -= saved
+    if (count < MAX_LISTED_FIELDS) {
+      estimate += byteLength(JSON.stringify(path)) + 1
+    }
+    count += 1
+  }
+  while (removed.length < candidates.length) {
+    for (const { key, owner, path } of candidates.slice(
+      removed.length,
+      count
+    )) {
+      Reflect.deleteProperty(owner, key)
+      removed.push(path)
+    }
     if (fits()) {
       return { size, text, trimmed: removed.length }
     }
+    count = Math.min(candidates.length, count * 2)
   }
   let message = typeof event.message === 'string' ? event.message : ''
   removed.push('message')
   for (let round = 0; round < 4 && message !== ''; round += 1) {
-    const over = encoder.encode(text).length
+    const over = byteLength(text)
     message = message.slice(
       0,
       Math.max(0, Math.floor((message.length * MAX_LOG_BYTES) / over) - 64)
@@ -269,6 +310,7 @@ export const createDatadogTransport = (
   const hostname = options.hostname ?? envString('DD_HOSTNAME')
   const source = options.source ?? DEFAULT_SOURCE
   const ddtags = renderTags(options.tags)
+  const { maxEntriesPerRequest } = options
 
   const toEvent = (entry: LogEntry): Record<string, unknown> => {
     const event: Record<string, unknown> = {
@@ -332,7 +374,16 @@ export const createDatadogTransport = (
       'DD-API-KEY': apiKey
     },
     name: 'Datadog',
-    options,
+    options: {
+      ...options,
+      // Anything but a large integer is left for the shared check to reject.
+      maxEntriesPerRequest:
+        maxEntriesPerRequest !== undefined &&
+        Number.isInteger(maxEntriesPerRequest) &&
+        maxEntriesPerRequest > MAX_ENTRIES_PER_REQUEST
+          ? MAX_ENTRIES_PER_REQUEST
+          : maxEntriesPerRequest
+    },
     url: `https://http-intake.logs.${site}/api/v2/logs`
   })
 }
