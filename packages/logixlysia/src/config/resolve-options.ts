@@ -429,6 +429,10 @@ const validateRequestId = (config: Options['config']): void => {
 
 const REDACT_KEYS_ERROR = 'logixlysia: invalid redactKeys config —'
 
+/** `context.userId` or `request.headers.x-tenant`. */
+const RECORD_PATH_REGEX =
+  /^(?:context|request|error)\.(?:.*\.)?(?<leaf>[^.]+)$/iu
+
 const validateRedactKeys = (config: Options['config']): void => {
   const redactKeys: unknown = config?.redactKeys
   if (redactKeys === undefined) {
@@ -455,6 +459,17 @@ const validateRedactKeys = (config: Options['config']): void => {
     console.warn(
       'logixlysia: redactKeys has no effect without autoRedact: true'
     )
+    return
+  }
+  // A key may hold a dot, as a flattened `user.email` does, so only an entry
+  // that starts at one of a record's own objects reads as a path.
+  for (const [index, key] of redactKeys.entries()) {
+    const leaf = RECORD_PATH_REGEX.exec(key)?.groups?.leaf
+    if (leaf !== undefined) {
+      console.warn(
+        `logixlysia: redactKeys[${index}] ${JSON.stringify(key)} is a key name, not a path; use ${JSON.stringify(leaf)}`
+      )
+    }
   }
 }
 
