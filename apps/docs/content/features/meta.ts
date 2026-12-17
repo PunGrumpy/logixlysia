@@ -17,7 +17,8 @@ export default defineMeta({
     'file-logging',
     'transports',
     'testing',
-    'log-rotation'
+    'log-rotation',
+    'docker'
   ],
   title: 'Features'
 })

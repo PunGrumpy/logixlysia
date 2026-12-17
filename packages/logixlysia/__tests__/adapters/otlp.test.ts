@@ -1135,3 +1135,30 @@ describe('compression', () => {
     }
   })
 })
+
+const requestsFor = async (status: number) => {
+  const restoreEnv = stubEnv(CLEAR_ENV)
+  const stub = stubFetch([{ status }])
+  try {
+    const transport = createOtlpTransport({
+      endpoint: 'http://collector:4318',
+      retries: 1
+    })
+    transport.log('INFO', 'hello')
+    await expect(transport.flush()).rejects.toThrow(`HTTP ${status}`)
+    return stub.calls.length
+  } finally {
+    stub.restore()
+    restoreEnv()
+  }
+}
+
+describe('retries', () => {
+  test.each([400, 500, 501])('does not retry %i', async status => {
+    expect(await requestsFor(status)).toBe(1)
+  })
+
+  test.each([408, 429, 502, 503, 504])('retries %i', async status => {
+    expect(await requestsFor(status)).toBe(2)
+  })
+})

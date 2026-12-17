@@ -169,6 +169,12 @@ const rejectedLogRecords = (response: unknown): RejectedEntries | undefined => {
 
 const LOGS_PATH = '/v1/logs'
 
+// https://opentelemetry.io/docs/specs/otlp/#retryable-response-codes: any
+// other 4xx or 5xx MUST NOT be retried.
+const RETRYABLE_STATUSES = new Set([408, 429, 502, 503, 504])
+const isRetryableStatus = (status: number): boolean =>
+  RETRYABLE_STATUSES.has(status)
+
 export const logsUrl = (baseUrl: string): string => {
   const url = stripTrailingSlashes(baseUrl)
   return url.endsWith(LOGS_PATH) ? url : `${url}${LOGS_PATH}`
@@ -262,6 +268,6 @@ export const createOtlpCore = (input: OtlpCoreInput): AdapterTransport => {
       rejected: rejectedLogRecords,
       url: input.url
     },
-    { compression: input.compression }
+    { compression: input.compression, retryableStatus: isRetryableStatus }
   )
 }

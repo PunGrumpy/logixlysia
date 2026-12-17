@@ -1,0 +1,101 @@
+---
+title: Docker
+description: Build an image that logs to stdout, stops cleanly and rotates its logs
+---
+
+This page builds an image for an Elysia app that uses Logixlysia. The app logs to stdout, flushes its logs when the container stops, and keeps those logs within a size limit.
+
+## Log to stdout
+
+Docker collects what the container's first process writes to stdout and stderr. `docker logs` reads it back, and the logging driver ships it on. Use the [`prod` preset](/docs/features/presets), which prints one JSON line per record:
+
+```ts
+logixlysia({ preset: 'prod' })
+```
+
+Leave `logFilePath` unset. A file written inside the container lives in its writable layer, which is [destroyed with the container](https://docs.docker.com/engine/storage/volumes/). The app also runs as a user that cannot create it. When something does read a file, see [Writing a File](#writing-a-file).
+
+## Dockerfile
+
+```dockerfile
+FROM oven/bun:1-slim AS deps
+WORKDIR /app
+COPY package.json bun.lock ./
+RUN bun install --frozen-lockfile --production
+
+FROM oven/bun:1-slim
+WORKDIR /app
+ENV NODE_ENV=production
+COPY --from=deps /app/node_modules ./node_modules
+COPY package.json ./
+COPY src ./src
+USER bun
+EXPOSE 3000
+CMD ["bun", "src/index.ts"]
+```
+
+And a `.dockerignore` next to it:
+
+```
+node_modules
+.git
+.env*
+logs
+```
+
+- The first stage installs production dependencies from `bun.lock`. `--frozen-lockfile` fails the build when the lockfile does not match `package.json`. The final stage copies only what the app runs. See [multi-stage builds](https://docs.docker.com/build/building/best-practices/#use-multi-stage-builds).
+- `USER bun` runs the app as the image's [non-root user](https://docs.docker.com/build/building/best-practices/#user), uid 1000.
+- `CMD` is in exec form, a JSON array, so Bun is the container's first process and receives the stop signal. See [Stopping](#stopping).
+- [`.dockerignore`](https://docs.docker.com/build/building/best-practices/#exclude-with-dockerignore) keeps your local `node_modules`, secrets and log files out of the build.
+- `oven/bun:1-slim` follows the newest Bun 1.x. Pin a full version, such as `oven/bun:1.3.14-slim`, to build with the Bun you test with.
+
+## Stopping
+
+[`docker stop`](https://docs.docker.com/reference/cli/docker/container/stop/) sends `SIGTERM`, waits 10 seconds, then sends `SIGKILL`. The logs are flushed only when Bun gets the signal and handles it.
+
+- **Handle `SIGTERM`.** Add the handler from [Graceful Shutdown](/docs/adapters/overview#graceful-shutdown). Bun is the container's first process (PID 1), and [PID 1 ignores a signal](https://docs.docker.com/reference/cli/docker/container/run/#attach) it does not handle. Without the handler the container is killed after 10 seconds with exit code 137.
+- **Use exec form.** In shell form, `CMD bun src/index.ts`, Docker starts the command under `/bin/sh -c`, which [does not pass signals on](https://docs.docker.com/reference/dockerfile/#entrypoint). The handler never runs, and the container is killed after 10 seconds. `CMD ["bun", "run", "start"]` also works, because `bun run` passes the signal to the script.
+- **`--init` is an addition, not a replacement.** [`docker run --init`](https://docs.docker.com/reference/cli/docker/container/run/#init) and Compose's [`init: true`](https://docs.docker.com/reference/compose-file/container-spec/#init) put an init process at PID 1 that forwards signals and reaps child processes. Without a handler, `SIGTERM` then ends Bun at once with exit code 143, and what the adapters still hold is lost. With the handler, the stop is the same as without `--init`.
+
+With the handler, the image above stops in about 0.2 seconds with exit code 0. An open event stream or WebSocket holds the stop for the handler's 3 seconds before it closes them. The handler finishes within 8 seconds, inside Docker's 10. If you raise its limits, raise the grace period too, with [`docker run --stop-timeout`](https://docs.docker.com/reference/cli/docker/container/run/#stop-timeout) or Compose's [`stop_grace_period`](https://docs.docker.com/reference/compose-file/container-spec/#stop_grace_period).
+
+## Log Rotation
+
+The default `json-file` driver [performs no rotation](https://docs.docker.com/engine/logging/configure/). It keeps every line the container prints until the container is removed. Set `max-size` to rotate, and `max-file` for how many files to keep. `max-size` [defaults to unlimited](https://docs.docker.com/engine/logging/drivers/json-file/), and `max-file` defaults to 1 and applies only with `max-size`.
+
+```yaml
+services:
+  api:
+    build: .
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: '3'
+```
+
+The [`local` driver](https://docs.docker.com/engine/logging/configure/) rotates by default, and Docker recommends it. To set either driver for every container, put `log-driver` and `log-opts` in `/etc/docker/daemon.json`.
+
+## Writing a File
+
+Write a file only when something reads it, such as an agent that tails it. Put it on a volume, which [outlives the container](https://docs.docker.com/engine/storage/volumes/). The app runs as `bun` and `/app` belongs to root, so the file sink cannot create its directory and every write fails with `EACCES: permission denied, mkdir '/app/logs'`. Create the directory and give it to `bun` before `USER`:
+
+```dockerfile
+RUN mkdir logs && chown bun:bun logs
+USER bun
+```
+
+```ts
+logixlysia({
+  preset: 'prod',
+  config: { logFilePath: './logs/app.log' }
+})
+```
+
+```sh
+docker run -v app-logs:/app/logs my-app
+```
+
+A new named volume is filled from the image's directory and keeps its owner, so `bun` can write to it.
+
+One file takes one writing process. Containers that share a volume each need their own path. See [Several Processes](/docs/features/file-logging#several-processes).
