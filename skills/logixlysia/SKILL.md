@@ -647,3 +647,16 @@ On a long-running server, batching transports send on their interval, and when t
 With `waitUntil` (section 7, Serverless delivery), the same `flushTimeoutMs` bounds the flush after each request and each `runJob` job. The promise handed to `waitUntil` never rejects. With `flushTimeoutMs: 0` it settles at once, so the platform does not wait for delivery.
 
 `flushLogixlysia(options)` is for processes that stop without Elysia's `onStop`: scripts, workers and custom signal handlers. Await it before the process exits, as in section 15.
+
+The plugin installs no signal handler. `app.stop()` waits for every open request, and an open event stream or WebSocket keeps it from returning. This handler closes them with `app.stop(true)` after 3 s and gives the flush 5 s, 8 s in all, below Docker's 10 s grace period:
+
+```typescript
+process.once('SIGTERM', async () => {
+  // An open stream or WebSocket keeps `stop()` waiting, so close it after 3 s.
+  const closeOpen = setTimeout(() => app.stop(true), 3000)
+  await app.stop()
+  clearTimeout(closeOpen)
+  await flushLogixlysia(options, { close: true, timeoutMs: 5000 })
+  process.exit(0)
+})
+```
