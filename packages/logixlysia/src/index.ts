@@ -16,6 +16,7 @@ import {
   recordStorageMode
 } from './context/storage'
 import { startServer } from './extensions'
+import { platformWaitUntil } from './helpers/platform-wait-until'
 import {
   getStatusCode,
   asStatusResponse,
@@ -615,7 +616,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     }
   }
   const handOffFlush = (): void => {
-    const waitUntil = options.config?.waitUntil
+    const waitUntil = options.config?.waitUntil ?? platformWaitUntil()
     if (!waitUntil) {
       return
     }
@@ -1135,7 +1136,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     }
     contextStore.pinContext(request, parentLink(parent))
     const lifetime = runForked(request, record, fn)
-    const waitUntil = options.config?.waitUntil
+    const waitUntil = options.config?.waitUntil ?? platformWaitUntil()
     if (waitUntil) {
       try {
         waitUntil(flushAfter(lifetime))

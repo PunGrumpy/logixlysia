@@ -312,9 +312,10 @@ export interface OutputConfig {
    * Keeps a serverless function alive until each request's logs are
    * delivered. After a request's or a `runJob` job's final line, the plugin
    * flushes every transport and the file sink, bounded by `flushTimeoutMs`,
-   * and passes that promise here; it never rejects. Pass the platform's
-   * `waitUntil`, e.g. from `@vercel/functions`. Leave unset on a long-running
-   * server, where batches are sent on their interval and at shutdown.
+   * and passes that promise here; it never rejects. On Vercel the plugin finds
+   * the request's `waitUntil` when this is unset; on another platform, pass
+   * its function. Leave unset on a long-running server, where batches are sent
+   * on their interval and at shutdown.
    */
   waitUntil?: (promise: Promise<void>) => void
   /** Directory mode for created log directories. @default 0o700 */
