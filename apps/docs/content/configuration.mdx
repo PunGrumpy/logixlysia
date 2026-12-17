@@ -118,6 +118,8 @@ Needs `autoRedact: true`. Without it the list masks nothing, and the plugin prin
 
 Additional key/header names to redact, extending the built-in denylist. Matching is case-insensitive and normalizes `-`, `_`, and camelCase variants. The same key-name matching also applies to query-string parameter names. Transports receive the request URL without its query string unless [`logQueryParams`](#logqueryparams) is `true`. When it is, sensitive query parameters in `request.url` are masked by name.
 
+Each entry is one key name, matched at any depth of the record. A path is not followed: `'userId'` masks `context.userId`, and `'context.userId'` masks nothing in the plugin's records, because no key has that name. A key that holds a dot, such as a flattened `user.email`, matches as written. An entry that starts with `context.`, `request.` or `error.` makes the plugin print `logixlysia: redactKeys[0] "context.userId" is a key name, not a path; use "userId"` when you construct it.
+
 Keys containing the whole word `password`, `passwd`, or `secret`, or ending in `token` or `signature`, are always sensitive, whether written in camelCase, `snake_case`, or `kebab-case`. For example, `newPassword`, `X-CSRF-Token` and `X-Amz-Signature` match. `tokenizer` and `maxTokens` don't.
 
 - **Type:** `string[]`
