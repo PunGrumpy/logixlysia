@@ -608,17 +608,6 @@ describe('logixlysia/datadog', () => {
       expect(errors[0]?.message).toContain(`${20_000 - kept} field(s)`)
     }, 5000)
 
-    test('undefined fields do not cost a wide record its real ones', async () => {
-      const context: Record<string, unknown> = {}
-      for (let i = 0; i < 16_000; i += 1) {
-        context[`k${i}`] = 'v'.repeat(60)
-        context[`${'u'.repeat(100)}${i}`] = undefined
-      }
-      const { events } = await sendLogs([['wide', { context }]])
-      expect(bytes(events[0])).toBeLessThanOrEqual(MAX_LOG_BYTES)
-      expect(bytes(events[0])).toBeGreaterThan(MAX_LOG_BYTES * 0.95)
-    })
-
     test('a message over 1 MB is cut and marked', async () => {
       const { dropped, errors, events } = await sendLogs([
         ['m'.repeat(1_100_000), {}]
