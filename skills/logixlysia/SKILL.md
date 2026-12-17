@@ -235,6 +235,12 @@ The available destinations: `logixlysia/axiom`, `logixlysia/better-stack`, `logi
 
 `createClickHouseTransport({ asyncInsert: true })` uses ClickHouse's asynchronous inserts and still waits for the write by default, so failed inserts are reported; add `waitForAsyncInsert: false` to answer as soon as the data is queued, without that report.
 
+`createOtlpTransport({ compression: 'gzip' })` gzips each request body and sends `Content-Encoding: gzip`; without the option it reads `OTEL_EXPORTER_OTLP_LOGS_COMPRESSION`, then `OTEL_EXPORTER_OTLP_COMPRESSION`, and defaults to `'none'`.
+
+`createDatadogTransport` keeps each log under Datadog's 1 MB limit: it drops the largest fields first, names them in `logixlysiaTrimmedFields`, cuts the message only when that is not enough, and reports the trim once through `onError`.
+
+`createPostHogTransport` sends the value at `sessionIdField` (default `context.sessionId`) as the event's `$session_id`, and gives each event a `uuid` that PostHog de-duplicates on when a batch is retried.
+
 `logixlysia/http` exports `createHttpTransport`, the batching, retrying core the built-in destinations share. For a backend that takes an HTTP POST, describe the request body and it gives you batching, retry with backoff, a bounded queue, `onDropped`, `flush` and `close`. A `log` you write yourself gets none of that.
 
 ```typescript
@@ -639,6 +645,8 @@ test('logs the order id', async () => {
 ```
 
 Each record has `level`, `message`, `method`, `path` (no query string), `route` (the pattern Elysia matched, `undefined` when none did), `status`, `durationMs`, `requestId`, `context`, `error`, `meta` (everything the transport received) and `timestamp`.
+
+A streamed response (`text/event-stream`, `application/x-ndjson`, the AI SDK's `x-vercel-ai-ui-message-stream` header, or a generator handler, never one with `content-encoding`) writes its access line when its body ends, so read the body with `await response.text()` before asserting on it. A handler's own `log.info` lines are written at once.
 
 ---
 

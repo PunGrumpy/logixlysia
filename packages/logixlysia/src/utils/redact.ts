@@ -419,6 +419,35 @@ const CARD_NETWORKS: readonly CardNetwork[] = [
       ['36', '36'],
       ['38', '39']
     ]
+  },
+  {
+    // Verve, and Elo outside Visa's and Discover's ranges, fall under these.
+    name: 'Maestro',
+    lengths: [13, 14, 15, 16, 17, 18, 19],
+    prefixes: [
+      ['50', '50'],
+      ['56', '59'],
+      ['63', '63'],
+      ['67', '67']
+    ]
+  },
+  {
+    name: 'Mir',
+    lengths: [16, 17, 18, 19],
+    prefixes: [['2200', '2204']]
+  },
+  {
+    name: 'RuPay',
+    lengths: [16],
+    prefixes: [
+      ['60', '60'],
+      ['81', '82']
+    ]
+  },
+  {
+    name: 'Troy',
+    lengths: [16],
+    prefixes: [['9792', '9792']]
   }
 ]
 
