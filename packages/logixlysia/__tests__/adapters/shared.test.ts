@@ -2586,7 +2586,7 @@ describe('createBatchQueue', () => {
       await release()
 
       const drops = console.spies.error.mock.calls
-        .map(call => String((call[1] as Error).message))
+        .map(call => String(call[0]))
         .filter(message => message.includes('dropped'))
       expect(drops).toHaveLength(2)
       expect(drops.at(-1)).toContain('3 entries dropped')
@@ -2626,7 +2626,7 @@ describe('createBatchQueue', () => {
       await sleep(5)
 
       const messages = console.spies.error.mock.calls.map(call =>
-        String((call[1] as Error).message)
+        String(call[0])
       )
       expect(messages.some(message => message.includes('down'))).toBe(true)
       expect(

@@ -5,6 +5,7 @@ import { createRequire } from 'node:module'
 import type { pipeline as Pipeline } from 'node:stream/promises'
 import type { createGzip as CreateGzip } from 'node:zlib'
 import type { LogRotationConfig } from '../interfaces'
+import { describeFailure } from '../utils/report'
 import {
   getRotatedFiles,
   parseRetention,
@@ -86,7 +87,7 @@ const reportRotationError = (
       // A reporter that throws must not stop the archive queue behind it.
     }
   }
-  console.error(message, error)
+  console.error(`${message} ${describeFailure(error)}`)
 }
 
 const pad2 = (value: number): string => String(value).padStart(2, '0')
