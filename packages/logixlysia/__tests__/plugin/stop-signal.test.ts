@@ -41,7 +41,7 @@ const options = {
           flushed.push(...held.splice(0))
         },
         log: (_level, _message, meta) => {
-          held.push(meta?.request?.route)
+          held.push(new URL(meta.request.url).pathname)
         }
       }
     ]
