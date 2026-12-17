@@ -32,6 +32,9 @@
     "typescript": "6.0.3",
     "ultracite": "8.3.2"
   },
+  "overrides": {
+    "ws": "^8.23.0"
+  },
   "devEngines": {
     "packageManager": [
       {
