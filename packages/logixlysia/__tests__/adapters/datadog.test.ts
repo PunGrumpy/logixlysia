@@ -562,6 +562,24 @@ describe('logixlysia/datadog', () => {
       expect(event?.c).toBe('z'.repeat(10))
     })
 
+    test('a record with thousands of small fields is trimmed in one pass and lists 50 names', async () => {
+      const context = Object.fromEntries(
+        Array.from({ length: 20_000 }, (_, i) => [`k${i}`, 'v'.repeat(60)])
+      )
+      const started = performance.now()
+      const { bodies, errors, events } = await sendLogs([['wide', { context }]])
+      expect(performance.now() - started).toBeLessThan(2000)
+      expect(bodies).toHaveLength(1)
+      const [event] = events
+      expect(bytes(event)).toBeLessThanOrEqual(MAX_LOG_BYTES)
+      const kept = Object.keys(event?.context as object).length
+      const names = event?.logixlysiaTrimmedFields as string[]
+      expect(names).toHaveLength(51)
+      expect(names[0]).toMatch(/^context\.k\d+$/u)
+      expect(names[50]).toBe(`... and ${20_000 - kept - 50} more`)
+      expect(errors[0]?.message).toContain(`${20_000 - kept} field(s)`)
+    }, 5000)
+
     test('a message over 1 MB is cut and marked', async () => {
       const { dropped, errors, events } = await sendLogs([
         ['m'.repeat(1_100_000), {}]
