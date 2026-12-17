@@ -182,12 +182,10 @@ mergeAIMetrics(store.logger, request, {
 
 evlog's middleware option `cost` maps to `prices` on `aiMiddleware(log, { prices })`, and its `ai.estimatedCost` maps to Logixlysia's `ai.costUsd`. evlog uses its own `ai.costUsd` for a cost the runtime reports, which the Logixlysia middleware does not read. evlog prices the request's total tokens at the last model's rate, while Logixlysia prices each call at its own model's rate and uses the cache rates; see [Cost](/docs/integrations/ai#cost).
 
-`ai.toolCalls` lists the names of the tools the model asked for in both; see [Tools](/docs/integrations/ai#tools). These parts of `evlog/ai` have no counterpart:
+`ai.toolCalls` lists the names of the tools the model asked for in both; see [Tools](/docs/integrations/ai#tools). evlog's `createEvlogIntegration` maps to `aiTelemetry(log)`, passed the same way in `telemetry.integrations`: each tool's duration, whether it succeeded and its error land in `ai.tools` in both, which Logixlysia names `durationMs`, `ok` and `error: { name, message }`. evlog's `captureEmbed` has no separate call in Logixlysia: the same integration adds every `embed` and `embedMany` call's tokens to `ai.embeddingTokens`; see [Tool runs and embeddings](/docs/integrations/ai#tool-runs-and-embeddings). These parts of `evlog/ai` have no counterpart:
 
 - The `toolInputs` option, which records each call's input as well.
 - The `prompt` and `output` options, which record the text sent to the model and the text it returned.
-- `createEvlogIntegration`, which records each tool's duration, whether it succeeded and its error in `ai.tools`.
-- `captureEmbed`, which records the tokens of an embedding call.
 
 Both plugins hold the record of a returned SSE, NDJSON or AI SDK UI message stream until the stream ends, so the usage of `toUIMessageStreamResponse()` is on the request's record in both. For a plain-text stream from `toTextStreamResponse()`, the usage is on the `ai call finished` line, which carries the same request context. Point a query that reads both from one record at that line.
 
