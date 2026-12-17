@@ -1,5 +1,54 @@
 # Implementation Plans
 
+## December 2026 twenty-first pass, set B (370–379): Docker, the stop handler, failure lines, dotted `redactKeys`, CI limits, the changeset check, video fonts
+
+Written on 2026-12-17 from a read-only audit at commit `e0fb5114`. The maintainer asked for an audit with [react-doctor](https://github.com/millionco/react-doctor) as the reference and Docker's official documentation as the source for anything about Docker. Two sessions got the request at about the same time. The other one uses 350–369 and the branches `improve/p21-*`, and records itself in its own section. This one uses 370–379 and `improve/p21b-*`. The plans for 371 (more card networks) and 378 (lockfile advisories) were dropped because the other session's #895 and #897 cover them.
+
+### Execution order & status
+
+| Plan | Title | Priority | Effort | Depends on | Status |
+| --- | --- | --- | --- | --- | --- |
+| [370](370-stop-handler-ends-open-connections.md) | The documented stop handler still flushes when a stream or WebSocket is open | P1 | S | — | DONE — [PR #898](https://github.com/PunGrumpy/logixlysia/pull/898) — squash-merged as `b04e40ba` |
+| [372](372-failure-lines-skip-the-minified-source.md) | A failure line on stderr holds the message, not 1 KB of minified source | P2 | S | — | DONE — [PR #899](https://github.com/PunGrumpy/logixlysia/pull/899) — squash-merged as `a570be18` |
+| [373](373-a-dotted-redact-key-says-it-is-not-a-path.md) | A `redactKeys` entry written as a path says so at startup | P2 | S | — | DONE — [PR #900](https://github.com/PunGrumpy/logixlysia/pull/900) — squash-merged as `671014dd` |
+| [374](374-a-docker-page.md) | The docs have a page on running in Docker, checked against a real container | P2 | M | 370 | DONE — [PR #909](https://github.com/PunGrumpy/logixlysia/pull/909) — squash-merged as `d84e8f64` |
+| [375](375-ci-stops-a-real-container.md) | CI installs the packed package in a container and stops it with a stream open | P2 | M | 370, 376 | DONE — [PR #910](https://github.com/PunGrumpy/logixlysia/pull/910) — squash-merged as `e4afa578` |
+| [376](376-every-job-has-a-time-limit.md) | Every CI job has a time limit | P2 | S | — | DONE — [PR #901](https://github.com/PunGrumpy/logixlysia/pull/901) — squash-merged as `53fce398` |
+| [377](377-only-a-release-skips-the-changeset-check.md) | Only a version bump counts as a release in the changeset check | P2 | S | — | DONE — [PR #902](https://github.com/PunGrumpy/logixlysia/pull/902) — squash-merged as `1c92e534` |
+| [379](379-video-fonts-hold-the-render-once.md) | The video's font loader takes its render hold in a layout effect | P3 | S | — | DONE — [PR #903](https://github.com/PunGrumpy/logixlysia/pull/903) — squash-merged as `2e1a0a33` |
+
+Status values: TODO | IN PROGRESS | DONE | BLOCKED (with one-line reason) | REJECTED (with one-line rationale)
+
+The plan files are kept as they were handed out, except 370, 374 and 375, which were corrected after CI showed what Bun 1.3 does.
+
+**Review record.** One executor per plan, each on its own branch and worktree, at most two at a time. The advisor read every diff before pushing it. No independent reviewer ran, and CodeRabbit was out of its free reviews.
+
+- **370.** The first version passed on Bun 1.4.4 and hung on 1.3.14, the version this repository pins. There `app.stop(true)` never resolves while a stream is open, so the forced stop has a limit of its own. Bun 1.3 also writes no access line for a stream that is cut this way. The test then failed on Elysia 2.0.0-beta.32, which reports no route for a static path. It now reads the request's path.
+- **372.** Bun 1.3 names a refused connection `ConnectionRefused` and Bun 1.4 `ECONNREFUSED`. The test accepts both.
+- **373.** Only an entry that starts with `context.`, `request.` or `error.` warns. A flattened key such as `user.email` works and stays quiet. The squash message of `671014dd` is wrong on this: it gives `user.token` as an example and says the warning points to another option. The warning names the key to use.
+- **374.** The sentence that PID 1 ignores a signal with the default action is under `#attach` in Docker's reference, not `#init`. `docs.json` lists every page, so it changed too.
+- **375.** With the handler reduced to a bare `app.stop()` the job fails with exit code 137, and with `pino` removed from the packed `dependencies` it fails to start. Neither change was committed.
+- **379.** The plan's first form, `useState`, broke a lint rule. `useLayoutEffect` is what Remotion's own `Img` uses.
+
+**Merge notes.** Every pull request merged by squash with the admin bypass the maintainer authorised for this run, once every other check was green on its final head. `code/snyk` failed on every head with "Code test limit reached", a quota error, not a finding. `security/snyk` also failed on #910. It scans the whole dependency tree when a `package.json` changes, and that pull request adds one script and no dependency. The preview publish of #901 failed once on pkg.pr.new's server and passed on a rerun.
+
+### Deferred findings (vetted, not planned this round)
+
+- **The OTLP adapters retry statuses the specification does not list**, such as 500. Three requests at most. Left to the other session, which opened #905.
+- **The file sink can overshoot `maxSize` once on first open.** Carried from the twentieth pass; the other session opened #908.
+- **A reused `Request` loses its second line.** Carried from the twentieth pass, still MED risk.
+- **`an onDropped that logs to the same adapter` in `shared.test.ts` failed once on CI** with one entry more than expected. It passed 12 local runs, so there is no cause to plan against yet.
+
+### Findings considered and rejected
+
+- **The file sink's backlog grows without a limit while the disk is slower than the app.** It took 800,000 lines in one burst to show, and the sink drained and released the memory.
+- **react-doctor as a CI check here.** The React code is the docs site's components and the video. A scan by hand is enough.
+- **`js-set-map-lookups` in `apps/docs/scripts/pages.ts`**: a lookup in a list of a few dozen pages, once per build.
+
+### Not audited this run
+
+Real vendor backends, Kubernetes, and base images other than `oven/bun` slim. The Docker timings come from one shared machine.
+
 ## December 2026 twentieth pass, set A (290–297): card numbers, a body that fails to parse, `redactKeys` mistakes, `mergeContext(null)`, a body-less `HttpError`, boxed values, one process per log file, job names
 
 Written on 2026-12-15 from a read-only audit of the plugin core at commit `612274d`. The maintainer sent the same request to three sessions on this machine, and they split the work by area. Set A (this section, plans 290–297, branches `improve/p20a-*`) took the plugin core: the plugin entry, config, context, logger, output, sampling, utils, errors and enrichers. Set B (plans 310–329) took the adapters, `ai.ts`, `desertant.ts`, `testing.ts`, OpenTelemetry and the direction lane. Set C (plans 330–349) took CI, scripts, test infrastructure, dependencies and the docs site. A finding outside a set's area went to the owning session with its evidence. Each set records itself in its own section from its own docs pull request. Nobody pushed to another set's branch, and nothing was force-pushed. The sibling logging library the maintainer named as the reference is named only on the comparison and migration pages, by request.
