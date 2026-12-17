@@ -669,6 +669,8 @@ export const aiTelemetry = (log: AILogSource): AITelemetry => ({
     const target = resolveLog(log)
     try {
       const ok = toolOutput.type !== 'tool-error'
+      // The SDK clears the error when its `recordOutputs` option is false.
+      const hasError = !ok && toolOutput.error !== undefined
       // A late tool writes no line: the model call after it carries it.
       mergeAIMetrics(target, {
         calls: 0,
@@ -677,7 +679,7 @@ export const aiTelemetry = (log: AILogSource): AITelemetry => ({
             durationMs: toolExecutionMs,
             name: toolCall.toolName,
             ok,
-            ...(ok ? {} : { error: toolError(toolOutput.error) })
+            ...(hasError ? { error: toolError(toolOutput.error) } : {})
           }
         ]
       })

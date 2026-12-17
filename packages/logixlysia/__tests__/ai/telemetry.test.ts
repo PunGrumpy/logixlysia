@@ -162,6 +162,29 @@ describe('aiTelemetry', () => {
     expect(line).not.toContain('secret output')
   })
 
+  test('a failed tool has no error when the SDK holds its output back', async () => {
+    const { memory, plugin } = capture()
+    const app = new Elysia().use(plugin).post('/', async ({ log }) => {
+      await generateText({
+        model: agentModel(),
+        prompt: 'x',
+        stopWhen: stepCountIs(3),
+        telemetry: { integrations: [aiTelemetry(log)], recordOutputs: false },
+        tools
+      })
+      return 'ok'
+    })
+
+    await app.handle(post())
+
+    const ai = memory.records[0]?.context.ai as { tools: { name: string }[] }
+    expect(ai.tools.find(run => run.name === 'boom')).toEqual({
+      durationMs: expect.any(Number),
+      name: 'boom',
+      ok: false
+    })
+  })
+
   test('a tool error goes through autoRedact like the rest of the context', async () => {
     const { memory, plugin } = capture({ autoRedact: true })
     const app = new Elysia().use(plugin).post('/', async ({ log }) => {

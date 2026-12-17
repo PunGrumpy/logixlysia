@@ -166,7 +166,7 @@ app.post('/support', async ({ log }) => {
 // }
 ```
 
-`tools` has one entry per tool that ran, in the order they ended, so tools the SDK runs in parallel can appear in another order than `toolCalls`. A tool that threw has `ok: false` and `error: { name, message }`; the error's stack, cause and other fields are not recorded, and its message goes through `autoRedact` like the rest of the context. A failed tool does not raise `errors`, which counts failed model calls. As with `toolCalls`, a tool's input and output are never recorded.
+`tools` has one entry per tool your app ran, in the order they ended, and none for a tool the provider runs itself, such as its web search. Tools the SDK runs in parallel can appear in another order than `toolCalls`. A tool that threw has `ok: false` and `error: { name, message }`; the error's stack, cause and other fields are not recorded, and its message goes through `autoRedact` like the rest of the context. The SDK's own `telemetry` options apply first: with `recordOutputs: false` there is no `error`, and with `recordInputs: false` its message is the SDK's `AI SDK operation failed`. A failed tool does not raise `errors`, which counts failed model calls. As with `toolCalls`, a tool's input and output are never recorded.
 
 `embeddingTokens` adds up every embedding model call: one for `embed`, and one per chunk for `embedMany`. Neither field raises `calls`, so a request that only embeds carries `calls: 0`.
 
