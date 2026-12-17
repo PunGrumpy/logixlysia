@@ -105,6 +105,9 @@ class FileSinkImpl implements FileSink {
   // which on a slow disk can be a long backlog. Writing it in parts keeps the
   // size check after each write rotating where one write per line would.
   private async flushInParts(batch: PendingBatch): Promise<void> {
+    // The size of a file this process continues is known only once it is
+    // open. If opening fails, flushBatch opens again and rejects the lines.
+    await settle(this.ensureOpen(this.latestOptions))
     const count = this.linesInNextWrite(batch.lines)
     if (count >= batch.lines.length) {
       await this.flushBatch(batch)

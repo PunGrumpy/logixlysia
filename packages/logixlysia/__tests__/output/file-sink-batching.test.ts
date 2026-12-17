@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { FileHandle } from 'node:fs/promises'
-import { open, readdir, readFile } from 'node:fs/promises'
+import { mkdir, open, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import type { FileSink, FileSinkOptions } from '../../src/output/file-sink'
 import { getFileSink } from '../../src/output/file-sink'
@@ -177,6 +177,54 @@ test('a backlog that passes maxSize still rotates once the file passes it', asyn
     )
     expect(linesOf(files).toSorted()).toEqual(expected)
   })
+})
+
+test('the first batch counts the bytes already in the file it continues', async () => {
+  const dir = await createTempDir()
+  const filePath = path.join(dir, 'app.log')
+  await writeFile(filePath, 'x'.repeat(1001))
+  const sink = getFileSink(filePath)
+  try {
+    const options = { logRotation: { compress: false, maxSize: '1k' } }
+    await Promise.all(
+      Array.from({ length: 200 }, (_, index) =>
+        sink.write(smallLine(index), options)
+      )
+    )
+    await sink.flush()
+
+    for (const text of await readLogFiles(filePath)) {
+      expect(text.length).toBeLessThanOrEqual(1024 + 100)
+    }
+  } finally {
+    await sink.close()
+    await removeTempDir(dir)
+  }
+})
+
+test('a file that will not open rejects each line and later batches still write', async () => {
+  const dir = await createTempDir()
+  const logsDir = path.join(dir, 'logs')
+  const filePath = path.join(logsDir, 'app.log')
+  await writeFile(logsDir, 'not a directory')
+  const sink = getFileSink(filePath)
+  try {
+    const options = { logRotation: { compress: false, maxSize: '1k' } }
+    const results = await Promise.allSettled(
+      Array.from({ length: 30 }, (_, index) =>
+        sink.write(smallLine(index), options)
+      )
+    )
+    expect(results.every(result => result.status === 'rejected')).toBe(true)
+
+    await rm(logsDir)
+    await mkdir(logsDir)
+    await sink.write(smallLine(30), options)
+    expect(await readFile(filePath, 'utf-8')).toBe(smallLine(30))
+  } finally {
+    await sink.close()
+    await removeTempDir(dir)
+  }
 })
 
 test('a large backlog is written in parts of at most 1 MiB', async () => {
