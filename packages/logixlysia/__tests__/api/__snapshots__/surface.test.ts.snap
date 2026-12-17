@@ -21,6 +21,7 @@ exports[`published API surface every exports subpath resolves and its named expo
   ],
   "./ai": [
     "aiMiddleware",
+    "aiTelemetry",
     "mergeAIMetrics",
   ],
   "./axiom": [
