@@ -1,5 +1,24 @@
 # Changelog
 
+## 6.20.0
+
+### Minor Changes
+
+- 6c8b794: `logixlysia/ai` exports `aiTelemetry(log)`, an AI SDK telemetry integration. Pass it as `telemetry: { integrations: [aiTelemetry(log)] }` and the request's `ai` context gains `tools`, with each tool's name, `durationMs`, `ok` and, when it threw, the error's name and message, and `embeddingTokens`, the tokens of every `embed` and `embedMany` call. Tool inputs and outputs are not recorded. Before, the line named the tools the model asked for but not how long they ran or whether they failed, and embedding calls left no trace.
+- 940a709: `autoRedact`, which the `prod` preset turns on, now masks IBANs in log messages, context values and errors. An IBAN, written compact or in groups of four, is masked when it has its country's length and its two check digits hold, so an uppercase id such as `JP42K9X2M7QZ4H8R` and the words written after an IBAN stay as they are. If you added your own IBAN pattern to `redactPatterns`, you can remove it.
+- 63f1dba: On Vercel the plugin now finds the current request's `waitUntil` by itself, so buffered adapter logs are flushed after each request, `runJob` job and `log.fork()`, within `flushTimeoutMs`, without passing `config.waitUntil` or installing `@vercel/functions`. Before, an app that did not pass it lost whatever was still buffered when the function froze. A `waitUntil` you pass still takes precedence, and nothing changes where Vercel's request context is absent, such as a long-running server.
+
+### Patch Changes
+
+- f46a8f0: `autoRedact` masks Maestro, Mir, RuPay, Verve, Elo and Troy card numbers again. Since 6.19.0 a number had to have the prefix and length of one of seven networks to count as a card, so full card numbers from these debit networks reached the console, log files and transports in clear.
+- 7c236e4: A Datadog log over 1 MB with thousands of fields no longer blocks the process while it is trimmed: the fields to leave out are worked out from their sizes, so the log is serialized a few times instead of once per field. `logixlysiaTrimmedFields` names at most 50 fields, followed by an entry such as `... and 1930 more`; the `onError` report still gives the full count.
+  
+  A Datadog request now holds at most 1000 logs, Datadog's documented limit, even when `maxEntriesPerRequest` is set higher.
+- a570be1: A failed transport, file write or log rotation with no `onError` now prints its message and stack on stderr. Before, Bun printed the line of minified code the error came from first, about 1 KB of it, so the message was hard to find in container logs.
+- da62c17: A file transport with `logRotation.maxSize` now counts the bytes already in the log file it continues from its first write after start. Before, a restart under load could carry that file past `maxSize` by up to another `maxSize` before the first rotation; now every archive ends at most one line past the limit.
+- 49ed31b: The OTLP and HyperDX adapters and the PostHog Logs transport now retry only the statuses the OTLP specification allows: `408`, `429`, `502`, `503` and `504`. A `500`, a `501` from a collector with no logs pipeline, or any other error status fails the batch on the first answer instead of sending it again, so a batch is no longer stored twice after a `500` that followed a partial write.
+- 671014d: A `redactKeys` entry that starts with `context.`, `request.` or `error.` now prints a warning that it is a key name, not a path, and names the key to use. Before, an entry such as `'context.userId'` was accepted and masked nothing.
+
 ## 6.19.0
 
 ### Minor Changes
