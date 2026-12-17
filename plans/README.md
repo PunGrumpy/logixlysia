@@ -1,5 +1,62 @@
 # Implementation Plans
 
+## December 2026 twenty-first pass, set A (350–361): card networks, Datadog trimming, OTLP retries, exit tests, advisories, the first write's `maxSize`, streamed responses in tests, `waitUntil` on Vercel, AI tool runs, IBANs
+
+Written on 2026-12-17 from a read-only audit at commit `e0fb5114`. The maintainer asked for an audit against a sibling logging library, which by request is named only on the comparison and migration pages. This set uses the branches `improve/p21-*`. Set B, below, ran at the same time.
+
+### Execution order & status
+
+| Plan | Title | Priority | Effort | Depends on | Status |
+| --- | --- | --- | --- | --- | --- |
+| [350](350-cards-from-more-networks-are-masked.md) | `autoRedact` masks Maestro, Mir, RuPay, Verve, Elo and Troy cards again | P1 | S | — | DONE — [PR #895](https://github.com/PunGrumpy/logixlysia/pull/895) — squash-merged as `f46a8f03` |
+| [351](351-datadog-trims-a-wide-record-in-one-pass.md) | A wide Datadog record is trimmed in one pass, not one field at a time | P1 | S | — | DONE — [PR #896](https://github.com/PunGrumpy/logixlysia/pull/896) — squash-merged as `7c236e45` |
+| [352](352-otlp-retries-what-its-spec-allows.md) | The OTLP adapters retry only the statuses the OTLP specification allows | P2 | S | — | DONE — [PR #905](https://github.com/PunGrumpy/logixlysia/pull/905) — squash-merged as `49ed31b6` |
+| [353](353-exit-tests-assert-the-bound-they-document.md) | The exit tests assert the documented bound, not an exact number of rounds | P2 | S | — | DONE — [PR #906](https://github.com/PunGrumpy/logixlysia/pull/906) — squash-merged as `9a13e30a` |
+| [354](354-lockfile-takes-the-new-advisory-fixes.md) | The lockfile takes the advisory fixes that need no major upgrade | P1 | S | — | DONE — [PR #897](https://github.com/PunGrumpy/logixlysia/pull/897) — squash-merged as `f4edd51f` |
+| [355](355-only-a-release-skips-the-changeset-check.md) | Only a release commit skips the changeset check | P2 | S | — | REJECTED — superseded by set B's [PR #902](https://github.com/PunGrumpy/logixlysia/pull/902); this set's own #907 was closed |
+| [356](356-a-dotted-redact-key-says-what-it-does.md) | A dotted `redactKeys` entry warns that it does not mask the plugin's lines | P2 | S | — | REJECTED — superseded by set B's [PR #900](https://github.com/PunGrumpy/logixlysia/pull/900); never executed |
+| [357](357-first-write-respects-max-size.md) | The first write to an existing log file respects `maxSize` | P3 | S | — | DONE — [PR #908](https://github.com/PunGrumpy/logixlysia/pull/908) — squash-merged as `da62c175` |
+| [358](358-docs-cover-the-stream-hold-in-tests.md) | The testing docs say a streamed response logs when its body is read, and the skill covers 6.19 | P2 | S | — | DONE — [PR #912](https://github.com/PunGrumpy/logixlysia/pull/912) — squash-merged as `e13b63a8` |
+| [359](359-vercel-wait-until-is-found-on-its-own.md) | On Vercel the plugin finds the request's `waitUntil` by itself | P2 | S | — | DONE — [PR #913](https://github.com/PunGrumpy/logixlysia/pull/913) — squash-merged as `63f1dba9` |
+| [360](360-ai-lines-carry-tool-timing-and-embeddings.md) | AI lines carry each tool's duration and outcome, and embedding tokens | P3 | M | — | DONE — [PR #914](https://github.com/PunGrumpy/logixlysia/pull/914) — squash-merged as `6c8b7945` |
+| [361](361-ibans-are-masked-when-their-check-digits-hold.md) | `autoRedact` masks an IBAN whose length and check digits are right | P3 | S | 350 (same file) | DONE — [PR #915](https://github.com/PunGrumpy/logixlysia/pull/915) — squash-merged as `940a709c` |
+
+Status values: TODO | IN PROGRESS | DONE | BLOCKED (with one-line reason) | REJECTED (with one-line rationale)
+
+**Review record.** One executor per plan, each on its own branch and worktree. An independent reviewer read every code change except 354, and the advisor read every diff. Executors and reviewers were all Claude models, so their agreement is weaker evidence than a second vendor's.
+
+- **350.** CodeRabbit found the Maestro and Elo ranges too narrow. Maestro now covers `50`, `56`–`59`, `63` and `67`. Wider ranges mask a few more 18-digit ids that pass the Luhn check, and that is the safer way to be wrong.
+- **351.** A reviewer reported that fields set to `undefined` made the trim drop too much. A fix went in and came out again: the snapshot drops such fields before the adapter sees them, so the test could not fail without the fix.
+- **354.** 37 advisories became 26, none critical. The rest need a major version or a nested override, which Bun 1.3.14 does not support.
+- **359.** The plan offered `waitUntil: () => {}` as a way to keep large batches. It does not work, because the flush starts before the call, so the docs offer no opt-out. The tests stub Vercel's request context; nobody ran this on a real deployment. Each request's flush also sends during a `Retry-After` hold, as it does with a `waitUntil` you pass: waiting for a later timer would lose the lines when the function freezes.
+- **360.** With the AI SDK's `recordOutputs: false`, a failed tool was logged with the error message `undefined`. Such a tool now has no `error`. CodeRabbit found that a thrown value with no text form lost the whole tool record; it is kept now.
+- **361.** SWIFT's site refuses automated downloads, so the country lengths come from a copy generated from release 101 of its registry, checked against a second table. An IBAN split by hyphens, tabs or line breaks is not masked.
+
+**Merge notes.** Every pull request merged by squash with the admin bypass the maintainer authorised for this run, once every other check was green on its final head. `code/snyk` failed on every head with "Code test limit reached", a quota error, not a finding. `security/snyk` also failed on #897. It scans the whole dependency tree, where 26 advisories remain. The preview publish of #895 failed once on pkg.pr.new's server and passed on a rerun. GitHub's merge endpoint answered 500 for #915 for about ten minutes; the same head merged later.
+
+### For the maintainer
+
+- **The release pull request, #904, is open.** Merging it publishes to npm, so it was left alone.
+- **Its workflows wait for an approval** because `GITHUB_TOKEN` opens it. A GitHub App token would remove that step.
+
+### Deferred findings (vetted, not planned this round)
+
+- **A reused `Request` loses its second line.** Carried from the twentieth pass, still MED risk.
+- **The 26 advisories left in the lockfile.** Look again when the pinned Bun supports nested overrides.
+- **A flush can miss an entry that a custom transport buffers late.** `flushTransports` calls `flush()` while an async `log()` is still running, then waits for the `log()` without flushing again. CodeRabbit raised it on #913; the code is older than that change. The built-in adapters buffer at once.
+- **`docs-redeploy.yml` does the same work as the `deploy-docs` job in `release.yml`**, and never runs for a release made with `GITHUB_TOKEN`.
+- **Three statements on the comparison page go stale** when the compared library releases what is on its main branch: its number of adapters, its `getLogger()` outside a request, and 5xx responses kept on discard.
+- **`a wrapped hook that returns a string replies` in `wrap-ws-results.test.ts` failed once** in a full local run, with no reply received. It passed alone and in the rerun.
+
+### Findings considered and rejected
+
+- **A `data` field on `HttpError`.** Nobody has asked for it.
+- **A built-in phone number pattern.** A run of digits cannot be told from an id.
+
+### Not audited this run
+
+Real vendor backends and a real Vercel deployment.
+
 ## December 2026 twenty-first pass, set B (370–379): Docker, the stop handler, failure lines, dotted `redactKeys`, CI limits, the changeset check, video fonts
 
 Written on 2026-12-17 from a read-only audit at commit `e0fb5114`. The maintainer asked for an audit with [react-doctor](https://github.com/millionco/react-doctor) as the reference and Docker's official documentation as the source for anything about Docker. Two sessions got the request at about the same time. The other one uses 350–369 and the branches `improve/p21-*`, and records itself in its own section. This one uses 370–379 and `improve/p21b-*`. The plans for 371 (more card networks) and 378 (lockfile advisories) were dropped because the other session's #895 and #897 cover them.
