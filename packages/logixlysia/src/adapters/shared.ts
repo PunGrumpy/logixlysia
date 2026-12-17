@@ -2,6 +2,7 @@ import { LOG_LEVELS, levelRank } from '../helpers/level'
 import type { LogLevel, Transport } from '../interfaces'
 import { stringifyForLog } from '../utils/json'
 import { REDACTED_TEXT } from '../utils/redact'
+import { describeFailure } from '../utils/report'
 import { sanitizeLogText } from '../utils/sanitize'
 import { settle } from '../utils/settle'
 import { jobPathOfRecord } from '../utils/synthetic-request'
@@ -727,7 +728,9 @@ export const createQueueReporter = (
       return false
     }
     lastReportedAt = now
-    console.error(`[logixlysia] ${name} transport failed:`, error)
+    console.error(
+      `[logixlysia] ${name} transport failed: ${describeFailure(error)}`
+    )
     return true
   }
 }

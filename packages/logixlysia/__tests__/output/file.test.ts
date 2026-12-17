@@ -465,8 +465,8 @@ describe('logToFile', () => {
       await writeAndFail()
 
       expect(console.spies.error).toHaveBeenCalledTimes(1)
-      expect(console.spies.error.mock.calls[0]?.[0]).toBe(
-        '[logixlysia] failed to write to log file:'
+      expect(console.spies.error.mock.calls[0]?.[0]).toStartWith(
+        '[logixlysia] failed to write to log file: '
       )
     } finally {
       console.restore()
