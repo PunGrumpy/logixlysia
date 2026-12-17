@@ -172,6 +172,8 @@ app.post('/support', async ({ log }) => {
 
 `aiTelemetry` takes what `aiMiddleware` takes: the handler's `log`, or a function such as `useLogger` that returns the request's logger. It changes nothing the SDK returns, and a failure while recording never fails the tool or the call.
 
+The SDK uses a call's own `integrations` instead of the ones you registered with `registerTelemetry`, not next to them. If you registered one, such as a tracer, list it in the same array.
+
 ## Which line carries them
 
 | Route | Lines |
