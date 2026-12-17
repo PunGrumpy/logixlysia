@@ -576,6 +576,171 @@ const redactCreditCardCandidates = (text: string): string => {
   return `${result}${redactCardsIn(text.slice(copiedTo))}`
 }
 
+/**
+ * Each country's IBAN length, from the SWIFT IBAN Registry (release 101). A
+ * country left out of the registry has no IBAN.
+ */
+const IBAN_LENGTHS: Readonly<Record<string, number>> = {
+  AD: 24,
+  AE: 23,
+  AL: 28,
+  AT: 20,
+  AZ: 28,
+  BA: 20,
+  BE: 16,
+  BG: 22,
+  BH: 22,
+  BI: 27,
+  BR: 29,
+  BY: 28,
+  CH: 21,
+  CR: 22,
+  CY: 28,
+  CZ: 24,
+  DE: 22,
+  DJ: 27,
+  DK: 18,
+  DO: 28,
+  EE: 20,
+  EG: 29,
+  ES: 24,
+  FI: 18,
+  FK: 18,
+  FO: 18,
+  FR: 27,
+  GB: 22,
+  GE: 22,
+  GI: 23,
+  GL: 18,
+  GR: 27,
+  GT: 28,
+  HN: 28,
+  HR: 21,
+  HU: 28,
+  IE: 22,
+  IL: 23,
+  IQ: 23,
+  IS: 26,
+  IT: 27,
+  JO: 30,
+  KW: 30,
+  KZ: 20,
+  LB: 28,
+  LC: 32,
+  LI: 21,
+  LT: 20,
+  LU: 20,
+  LV: 21,
+  LY: 25,
+  MC: 27,
+  MD: 24,
+  ME: 22,
+  MK: 19,
+  MN: 20,
+  MR: 27,
+  MT: 31,
+  MU: 30,
+  NI: 28,
+  NL: 18,
+  NO: 15,
+  OM: 23,
+  PK: 24,
+  PL: 28,
+  PS: 29,
+  PT: 25,
+  QA: 29,
+  RO: 24,
+  RS: 22,
+  RU: 33,
+  SA: 24,
+  SC: 31,
+  SD: 18,
+  SE: 24,
+  SI: 19,
+  SK: 24,
+  SM: 27,
+  SO: 23,
+  ST: 25,
+  SV: 28,
+  TL: 23,
+  TN: 24,
+  TR: 26,
+  UA: 29,
+  VA: 22,
+  VG: 24,
+  XK: 20,
+  YE: 30
+}
+
+/**
+ * Two capitals and two check digits at a word start, then capitals and
+ * digits, compact or in groups of four split by single spaces, as an IBAN is
+ * printed. The country's length ends the IBAN, not the end of this match,
+ * which may take in a word written after it (`DE89 … 00 EUR`).
+ */
+const IBAN_CANDIDATE_REGEX =
+  /\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,3})?/gu
+const IBAN_CHECK_MIN = 2
+const IBAN_CHECK_MAX = 98
+
+/**
+ * ISO 7064 MOD 97-10 over `iban` with its first four characters moved to the
+ * end, a letter read as 10 to 35. A valid IBAN leaves 1.
+ */
+const ibanRemainder = (iban: string): number => {
+  let remainder = 0
+  for (const char of `${iban.slice(4)}${iban.slice(0, 4)}`) {
+    const value = Number.parseInt(char, 36)
+    remainder = (remainder * (value < 10 ? 10 : 100) + value) % 97
+  }
+  return remainder
+}
+
+/** Where the IBAN that starts `candidate`, found at `start`, ends, or -1. */
+const ibanEnd = (text: string, start: number, candidate: string): number => {
+  const length = IBAN_LENGTHS[candidate.slice(0, 2)]
+  if (length === undefined) {
+    return -1
+  }
+  let iban = ''
+  let end = 0
+  while (iban.length < length && end < candidate.length) {
+    const char = candidate.charAt(end)
+    if (char !== ' ') {
+      iban += char
+    }
+    end += 1
+  }
+  const check = Number(iban.slice(2, 4))
+  return iban.length === length &&
+    !WORD_CHAR_REGEX.test(text.charAt(start + end)) &&
+    check >= IBAN_CHECK_MIN &&
+    check <= IBAN_CHECK_MAX &&
+    ibanRemainder(iban) === 1
+    ? start + end
+    : -1
+}
+
+const redactIbans = (text: string): string => {
+  let result = ''
+  let copiedTo = 0
+  IBAN_CANDIDATE_REGEX.lastIndex = 0
+  let match = IBAN_CANDIDATE_REGEX.exec(text)
+  while (match !== null) {
+    const end = ibanEnd(text, match.index, match[0])
+    if (end === -1) {
+      // An IBAN can start at a later group of a candidate that is not one.
+      IBAN_CANDIDATE_REGEX.lastIndex = match.index + 1
+    } else {
+      result += `${text.slice(copiedTo, match.index)}${REDACTED_TEXT}`
+      copiedTo = end
+      IBAN_CANDIDATE_REGEX.lastIndex = end
+    }
+    match = IBAN_CANDIDATE_REGEX.exec(text)
+  }
+  return copiedTo === 0 ? text : `${result}${text.slice(copiedTo)}`
+}
+
 const endsWithUrlScheme = (text: string, end: number): boolean => {
   for (let i = end - 1; i >= 0; i -= 1) {
     const char = text.charAt(i)
@@ -592,10 +757,11 @@ const endsWithUrlScheme = (text: string, end: number): boolean => {
 /**
  * Text with none of these cannot hold what a rule below matches: each needs a
  * `:`, `@`, `.` or whitespace (a private key header has a space), or, for a
- * card, a digit run (see `DIGIT_RUN_REGEX`) with 13 digits. Request ids,
- * methods and path segments rarely have any.
+ * card, a digit run (see `DIGIT_RUN_REGEX`) with 13 digits, or, for an IBAN,
+ * two capitals and two digits at a word start. Request ids, methods and path
+ * segments rarely have any.
  */
-const MAY_HOLD_SECRET_REGEX = /[:@.\s]|\b(?:\d[ -]*){13}/u
+const MAY_HOLD_SECRET_REGEX = /[:@.\s]|\b(?:\d[ -]*){13}|\b[A-Z]{2}\d\d/u
 /** The test is linear but not free, so only short text takes it. */
 const MAY_HOLD_SECRET_MAX_LENGTH = 256
 
@@ -942,6 +1108,10 @@ export const redactString = (
   if (result.includes(':')) {
     result = result.replaceAll(IPV6_REGEX, REDACTED_TEXT)
   }
+  // Every match starts with two capitals and two digits. Before the card scan:
+  // an IBAN's digit groups can make a card number, and masking those alone
+  // would leave the rest of the IBAN.
+  result = redactIbans(result)
   // Every candidate holds at least PAN_MIN_LEN digits.
   if (result.length >= PAN_MIN_LEN) {
     result = redactCreditCardCandidates(result)

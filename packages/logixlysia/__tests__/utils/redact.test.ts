@@ -567,6 +567,89 @@ describe('redactString: card numbers', () => {
   })
 })
 
+/** `DE89370400440532013000` as printed: groups of four split by spaces. */
+const inGroups = (iban: string): string => iban.replaceAll(/.{4}(?!$)/gu, '$& ')
+
+describe('redactString: IBANs', () => {
+  // The SWIFT registry's examples: Norway's is the shortest, Malta's the longest here.
+  const examples = [
+    'DE89370400440532013000',
+    'GB29NWBK60161331926819',
+    'FR1420041010050500013M02606',
+    'NL91ABNA0417164300',
+    'NO9386011117947',
+    'MT84MALT011000012345MTLCAST001S',
+    'BE68539007547034'
+  ]
+
+  test('masks an IBAN, compact or in groups, wherever it stands', () => {
+    for (const iban of examples.flatMap(e => [e, inGroups(e)])) {
+      expect(redactString(iban)).toBe('[REDACTED]')
+      expect(redactString(`refund to ${iban} sent`)).toBe(
+        'refund to [REDACTED] sent'
+      )
+      expect(redactString(`(iban:${iban}),`)).toBe('(iban:[REDACTED]),')
+    }
+  })
+
+  test('masks an IBAN in a nested context value', () => {
+    expect(
+      redact({ context: { payout: { account: inGroups(examples[1] ?? '') } } })
+    ).toEqual({ context: { payout: { account: '[REDACTED]' } } })
+  })
+
+  test('ends the mask where the country length ends the IBAN', () => {
+    expect(redactString('to DE89 3704 0044 0532 0130 00 EUR 20')).toBe(
+      'to [REDACTED] EUR 20'
+    )
+    expect(redactString('to BE68 5390 0754 7034 EUR 20')).toBe(
+      'to [REDACTED] EUR 20'
+    )
+    expect(redactString('ref AB12 DE89 3704 0044 0532 0130 00')).toBe(
+      'ref AB12 [REDACTED]'
+    )
+  })
+
+  test('masks a whole IBAN whose digit groups make a card number', () => {
+    // 4111 1111 1111 1111 is a Luhn-valid Visa number.
+    expect(redactString('to DE95 4111 1111 1111 1111 00 today')).toBe(
+      'to [REDACTED] today'
+    )
+  })
+
+  test('keeps text that only looks like an IBAN', () => {
+    for (const text of [
+      // Wrong check digits.
+      'DE88370400440532013000',
+      'DE88 3704 0044 0532 0130 00',
+      // Passes the mod 97 check as DE97… does, but 00 is never a check number.
+      'DE00370400440532013050',
+      // Right check digits, one character too many for Germany.
+      'DE543704004405320130001',
+      // Right check digits, no such country.
+      'ZZ22370400440532013000',
+      'de89370400440532013000',
+      'xDE89370400440532013000',
+      'DE89370400440532013000abc',
+      'JP42K9X2M7QZ4H8R',
+      'C2B432A3-1D2C-415A-9013-486465219787',
+      `DE89370400440532013000${'ABCDEF0123456789'.repeat(3)}`,
+      Buffer.from('DE89370400440532013000 any bytes at all').toString('base64')
+    ]) {
+      expect(redactString(text)).toBe(text)
+      expect(redactString(`id ${text} done`)).toBe(`id ${text} done`)
+    }
+  })
+
+  test('stays linear on long runs of IBAN-shaped text', () => {
+    for (const input of ['AA00 '.repeat(80_000), 'DE89'.repeat(100_000)]) {
+      const start = performance.now()
+      redactString(input)
+      expect(performance.now() - start).toBeLessThan(500)
+    }
+  })
+})
+
 describe('redactString: query values by name', () => {
   test('masks a signature and a token in a URL quoted in an error message', () => {
     const signature = 'ab'.repeat(32)
