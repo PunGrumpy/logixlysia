@@ -151,6 +151,45 @@ const done = await memory.waitFor(record => record.message === 'job done', {
   INFO GET /orders/42 200
 ```
 
+## Streamed Responses
+
+A streamed response writes its access line when its body ends, so its duration covers the whole stream. Until the test reads the body, `memory.last()` finds no access line. Read it with `await response.text()` before you assert:
+
+```ts
+import { expect, test } from 'bun:test'
+import { Elysia } from 'elysia'
+import logixlysia from 'logixlysia'
+import { createMemoryTransport } from 'logixlysia/testing'
+
+test('logs the stream when it ends', async () => {
+  const memory = createMemoryTransport()
+  const app = new Elysia()
+    .use(
+      logixlysia({
+        config: {
+          showStartupMessage: false,
+          transports: [memory],
+          useTransportsOnly: true
+        }
+      })
+    )
+    .get('/events', ({ log }) => {
+      log.info('stream opened')
+      return new Response('data: hello\n\n', {
+        headers: { 'content-type': 'text/event-stream' }
+      })
+    })
+
+  const response = await app.handle(new Request('http://localhost/events'))
+  expect(memory.last()?.message).toBe('stream opened')
+
+  await response.text()
+  expect(memory.last()).toMatchObject({ path: '/events', status: 200 })
+})
+```
+
+These responses are held: a `Response` whose `content-type` is `text/event-stream` or `application/x-ndjson`, one with the `x-vercel-ai-ui-message-stream` header that the AI SDK's `toUIMessageStreamResponse()` sets, and a generator handler that `yield`s. A response with a `content-encoding` header is not held, and neither is a file, JSON, HTML or plain-text response. A handler's own `log.info` lines are written at once, as the sample shows.
+
 ## Filtered Requests
 
 A request that [`logFilter`](/docs/features/filtering) hides never reaches the transport, so `memory.records` stays empty for it:
