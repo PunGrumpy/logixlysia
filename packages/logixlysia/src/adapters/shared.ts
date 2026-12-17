@@ -306,6 +306,8 @@ export interface PostWithRetryInput {
   /** Reads a successful response; see `HttpTransportInput.rejected`. */
   rejected?: (response: unknown) => RejectedEntries | undefined
   retries: number
+  /** Which error statuses get another try; 408, 429 and 5xx without it. */
+  retryableStatus?: (status: number) => boolean
   /** Aborts the request in flight and ends the retries; an abort is not retried. */
   signal?: AbortSignal
   /**
@@ -579,7 +581,7 @@ const attemptPost = async (
     body = await readErrorPreview(response)
   }
   const httpError = httpErrorOf(input.name, response.status, body, debugging)
-  if (!isRetryableStatus(response.status)) {
+  if (!(input.retryableStatus ?? isRetryableStatus)(response.status)) {
     throw httpError
   }
   const retryAfterMs = retryAfterOf(response)
@@ -1541,6 +1543,7 @@ export const createAdapterTransport = (
     /** A 2xx status that means the backend stored none of the batch. */
     failureStatus?: number
     partial?: PostWithRetryInput['partial']
+    retryableStatus?: PostWithRetryInput['retryableStatus']
   } = {}
 ): AdapterTransport => {
   const { authorization, url } = splitCredentials(
@@ -1673,6 +1676,7 @@ export const createAdapterTransport = (
             partial: backend.partial,
             rejected: input.rejected,
             retries,
+            retryableStatus: backend.retryableStatus,
             signal,
             sleep,
             timeout,
