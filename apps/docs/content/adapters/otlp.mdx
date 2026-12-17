@@ -76,6 +76,8 @@ Plus the shared options in the [overview table](/docs/adapters/overview#shared-b
 
 Only the JSON encoding (`http/json`) is supported; `OTEL_EXPORTER_OTLP_PROTOCOL` is not read.
 
+As the [OTLP specification](https://opentelemetry.io/docs/specs/otlp/#retryable-response-codes) asks, only network errors and `408`, `429`, `502`, `503` and `504` are retried; any other error status, a `500` or `501` included, fails the batch on the first answer.
+
 ## Payload
 
 Logs post to `{endpoint}/v1/logs`; the adapter appends `/v1/logs` unless the URL already ends with it. Levels map to OpenTelemetry severity numbers (`DEBUG` → 5, `INFO` → 9, `WARNING` → 13, `ERROR` → 17), and meta fields flatten into dot-notation attributes (`request.method`, `status`, `durationMs`, `context.requestId`, …).

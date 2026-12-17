@@ -707,4 +707,23 @@ describe('logixlysia/axiom', () => {
       restoreEnv()
     }
   })
+
+  test('retries a 500', async () => {
+    const restoreEnv = stubEnv(CLEAR_ENV)
+    const stub = stubFetch([{ status: 500 }, { status: 200 }])
+    try {
+      const transport = createAxiomTransport({
+        apiKey: 'xaat-test',
+        dataset: 'my-logs',
+        retries: 1
+      })
+      transport.log('INFO', 'hello')
+      await transport.flush()
+
+      expect(stub.calls).toHaveLength(2)
+    } finally {
+      stub.restore()
+      restoreEnv()
+    }
+  })
 })

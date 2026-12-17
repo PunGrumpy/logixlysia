@@ -38,7 +38,7 @@ logixlysia({
 
 Rotation and retention work per path, so a file named after the PID is never pruned once that process is gone. A worker id that stays the same across restarts, such as `cluster.worker?.id` or PM2's `NODE_APP_INSTANCE`, keeps retention working.
 
-On a platform that collects stdout, such as Docker, Kubernetes or a managed host, write JSON to the console with `consoleFormat: 'json'` or the [`prod` preset](/docs/features/presets) and leave `logFilePath` unset.
+On a platform that collects stdout, such as Docker, Kubernetes or a managed host, write JSON to the console with `consoleFormat: 'json'` or the [`prod` preset](/docs/features/presets) and leave `logFilePath` unset. [Docker](/docs/features/docker) covers the image, stopping and log rotation.
 
 ## File Format
 
