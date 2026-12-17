@@ -1,4 +1,4 @@
-import { describe, expect, mock, test } from 'bun:test'
+import { afterEach, describe, expect, mock, test } from 'bun:test'
 import { Elysia } from 'elysia'
 import { logixlysia } from '../../src'
 import type {
@@ -209,5 +209,128 @@ describe('waitUntil', () => {
       .get('/x', () => 'ok')
     await app.handle(new Request('http://localhost/x'))
     expect(sent).toHaveLength(0)
+  })
+})
+
+const VERCEL_REQUEST_CONTEXT = Symbol.for('@vercel/request-context')
+
+const stubRequestContext = (holder: unknown): void => {
+  Reflect.set(globalThis, VERCEL_REQUEST_CONTEXT, holder)
+}
+
+const stubPlatformWaitUntil = () => {
+  const promises: Promise<void>[] = []
+  const context = {
+    promises,
+    waitUntil(promise: Promise<void>) {
+      this.promises.push(promise)
+    }
+  }
+  stubRequestContext({ get: () => context })
+  return promises
+}
+
+describe('waitUntil from the request context', () => {
+  afterEach(() => {
+    Reflect.deleteProperty(globalThis, VERCEL_REQUEST_CONTEXT)
+  })
+
+  test("hands a flush that delivers the request's lines to the context's waitUntil", async () => {
+    const promises = stubPlatformWaitUntil()
+    const gate: PromiseWithResolvers<void> = Promise.withResolvers()
+    const { sent, transport } = batchingTransport(gate.promise)
+    const app = new Elysia()
+      .use(logixlysia({ config: { ...baseConfig, transports: [transport] } }))
+      .get('/x', ({ log }) => {
+        log.info('inside')
+        return 'ok'
+      })
+
+    await app.handle(new Request('http://localhost/x'))
+    expect(promises).toHaveLength(1)
+    expect(sent).toHaveLength(0)
+    gate.resolve()
+    await promises[0]
+    expect(sent.filter(record => record.message === 'inside')).toHaveLength(1)
+  })
+
+  test('hands over a flush after a job', async () => {
+    const promises = stubPlatformWaitUntil()
+    const { sent, transport } = batchingTransport()
+    const plugin = logixlysia({
+      config: { ...baseConfig, transports: [transport] }
+    })
+    await plugin.runJob('job', log => log.info('in job'))
+    expect(promises).toHaveLength(1)
+    await promises[0]
+    expect(sent.filter(record => record.message === 'in job')).toHaveLength(1)
+  })
+
+  test('hands over a flush that settles after a fork', async () => {
+    const promises = stubPlatformWaitUntil()
+    const { sent, transport } = batchingTransport()
+    const app = new Elysia()
+      .use(logixlysia({ config: { ...baseConfig, transports: [transport] } }))
+      .get('/x', ({ log }) => {
+        void log.fork('detached', child => child.info('in fork'))
+        return 'ok'
+      })
+
+    await app.handle(new Request('http://localhost/x'))
+    expect(promises).toHaveLength(2)
+    await Promise.all(promises)
+    expect(sent.filter(record => record.message === 'in fork')).toHaveLength(1)
+  })
+
+  test('a configured waitUntil wins over the context', async () => {
+    const platform = stubPlatformWaitUntil()
+    const { transport } = batchingTransport()
+    const promises: Promise<void>[] = []
+    const app = new Elysia()
+      .use(
+        logixlysia({
+          config: {
+            ...baseConfig,
+            transports: [transport],
+            waitUntil: promise => promises.push(promise)
+          }
+        })
+      )
+      .get('/x', () => 'ok')
+    await app.handle(new Request('http://localhost/x'))
+    expect(promises).toHaveLength(1)
+    expect(platform).toHaveLength(0)
+    await Promise.all(promises)
+  })
+
+  test.each([
+    [
+      'get throws',
+      {
+        get: () => {
+          throw new Error('no context')
+        }
+      }
+    ],
+    ['get is not a function', { get: 'nope' }],
+    ['get returns a string', { get: () => 'junk' }],
+    ['waitUntil is not a function', { get: () => ({ waitUntil: 1 }) }],
+    ['the holder is a number', 42]
+  ])('a context where %s never fails the request', async (_name, holder) => {
+    stubRequestContext(holder)
+    const { sent, transport } = batchingTransport()
+    const onError = mock((_context: SinkErrorContext) => {})
+    const app = new Elysia()
+      .use(
+        logixlysia({
+          config: { ...baseConfig, onError, transports: [transport] }
+        })
+      )
+      .get('/x', () => 'ok')
+    const response = await app.handle(new Request('http://localhost/x'))
+    expect(response.status).toBe(200)
+    expect(await response.text()).toBe('ok')
+    expect(sent).toHaveLength(0)
+    expect(onError).not.toHaveBeenCalled()
   })
 })
