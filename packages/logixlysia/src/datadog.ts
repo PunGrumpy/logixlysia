@@ -81,15 +81,17 @@ const isRecord = (value: unknown): value is Record<string, unknown> => {
 const trimCandidates = (event: Record<string, unknown>): TrimCandidate[] => {
   const candidates: TrimCandidate[] = []
   const add = (owner: Record<string, unknown>, key: string, path: string) => {
+    const value = stringifyForLog(owner[key])
     candidates.push({
       key,
       owner,
       path,
-      // The key, its colon, the value and one comma.
+      // The key, its colon, the value and one comma. A field JSON leaves out,
+      // such as an undefined one, frees nothing.
       size:
-        byteLength(JSON.stringify(key)) +
-        2 +
-        byteLength(stringifyForLog(owner[key]))
+        value === ''
+          ? 0
+          : byteLength(JSON.stringify(key)) + 2 + byteLength(value)
     })
   }
   for (const [key, value] of Object.entries(event)) {
