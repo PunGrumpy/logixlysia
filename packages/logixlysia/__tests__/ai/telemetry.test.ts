@@ -186,6 +186,25 @@ describe('aiTelemetry', () => {
     })
   })
 
+  test('keeps a failed tool whose thrown value has no text form', async () => {
+    const { memory, plugin } = capture()
+    const app = new Elysia().use(plugin).post('/', ({ log }) => {
+      aiTelemetry(log).onToolExecutionEnd({
+        toolCall: { toolName: 'odd' },
+        toolExecutionMs: 1,
+        toolOutput: { error: Object.create(null), type: 'tool-error' }
+      })
+      return 'ok'
+    })
+
+    await app.handle(post())
+
+    expect(memory.records[0]?.context.ai).toEqual({
+      calls: 0,
+      tools: [{ durationMs: 1, name: 'odd', ok: false }]
+    })
+  })
+
   test('a tool error goes through autoRedact like the rest of the context', async () => {
     const { memory, plugin } = capture({ autoRedact: true })
     const app = new Elysia().use(plugin).post('/', async ({ log }) => {

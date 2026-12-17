@@ -635,10 +635,19 @@ export interface AITelemetry {
   onToolExecutionEnd: (event: AIToolExecutionEnd) => void
 }
 
-const toolError = (error: unknown): NonNullable<AIToolRun['error']> =>
-  error instanceof Error
-    ? { message: error.message, name: error.name }
-    : { message: String(error), name: 'Error' }
+const toolError = (error: unknown): AIToolRun['error'] => {
+  // The SDK clears the error when its `recordOutputs` option is false.
+  if (error === undefined) {
+    return
+  }
+  try {
+    return error instanceof Error
+      ? { message: error.message, name: error.name }
+      : { message: String(error), name: 'Error' }
+  } catch {
+    // A thrown value with no text form, such as `Object.create(null)`.
+  }
+}
 
 /**
  * Records each tool execution's duration and outcome under `ai.tools`, and
@@ -669,8 +678,7 @@ export const aiTelemetry = (log: AILogSource): AITelemetry => ({
     const target = resolveLog(log)
     try {
       const ok = toolOutput.type !== 'tool-error'
-      // The SDK clears the error when its `recordOutputs` option is false.
-      const hasError = !ok && toolOutput.error !== undefined
+      const error = ok ? undefined : toolError(toolOutput.error)
       // A late tool writes no line: the model call after it carries it.
       mergeAIMetrics(target, {
         calls: 0,
@@ -679,7 +687,7 @@ export const aiTelemetry = (log: AILogSource): AITelemetry => ({
             durationMs: toolExecutionMs,
             name: toolCall.toolName,
             ok,
-            ...(hasError ? { error: toolError(toolOutput.error) } : {})
+            ...(error ? { error } : {})
           }
         ]
       })
