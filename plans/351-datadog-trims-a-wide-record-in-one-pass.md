@@ -20,7 +20,8 @@ A Datadog log over 1 MB is trimmed by removing its largest field, serializing th
 for (const { key, owner, path } of trimCandidates(event)) {
   Reflect.deleteProperty(owner, key)
   removed.push(path)
-  if (fits()) {        // stringifyForLog + encode of the whole event
+  if (fits()) {
+    // stringifyForLog + encode of the whole event
     return { size, text, trimmed: removed.length }
   }
 }

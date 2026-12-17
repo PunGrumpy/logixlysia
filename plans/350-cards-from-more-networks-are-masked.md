@@ -31,8 +31,7 @@ In: `src/utils/redact.ts` (the table only), its test, that docs sentence, a chan
    - RuPay: `60`, `81`, `82`, `508`; length 16 (`65` is already Discover's).
    - Verve: `506099`-`506198`, `507865`-`507964`; lengths 16, 18, 19 (`650002`-`650027` falls under `65`).
    - Elo: `506699`-`506778`, `509000`-`509999`, `627780`, `636297`, `636368`; length 16 (its `4...` and `65...` ranges are covered).
-   - Troy: `9792`; length 16.
-   Check that the sample numbers above are masked. If one is not, report it instead of widening a range beyond a published one.
+   - Troy: `9792`; length 16. Check that the sample numbers above are masked. If one is not, report it instead of widening a range beyond a published one.
 3. Guard what 290 protected: the existing tests for snowflake ids, millisecond timestamps and UUIDs stay green untouched.
 4. Update the docs sentence.
 
