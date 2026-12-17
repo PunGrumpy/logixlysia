@@ -193,6 +193,35 @@ jobs:
       - name: 🧪 Serve requests on Node
         run: node packages/logixlysia/scripts/node-smoke.mjs
 
+  container:
+    name: Stop the packed package in a container
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: 🛫 Checkout Code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: 🍞 Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+      - name: 🌵 Cache Bun
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('**/bun.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-bun-
+      - name: 🔽 Install Dependencies
+        run: bun install --frozen-lockfile
+      - name: 🦊 Build Logixlysia
+        run: bun run build --filter logixlysia
+      - name: 🐳 Stop a container with a stream open
+        working-directory: packages/logixlysia
+        run: bun run test:container
+
   demo-smoke:
     name: Playground smoke
     runs-on: ubuntu-latest
