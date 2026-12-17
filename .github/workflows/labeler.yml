@@ -11,6 +11,7 @@ jobs:
   labeler:
     name: 🔖 Label Issues and Pull Requests
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: 🔖 Add Labels
         uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # v7.0.0

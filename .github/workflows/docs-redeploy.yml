@@ -10,6 +10,7 @@ jobs:
   redeploy:
     name: Trigger Vercel deploy hook
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Trigger deploy hook
         env:
