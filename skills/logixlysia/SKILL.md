@@ -648,15 +648,21 @@ With `waitUntil` (section 7, Serverless delivery), the same `flushTimeoutMs` bou
 
 `flushLogixlysia(options)` is for processes that stop without Elysia's `onStop`: scripts, workers and custom signal handlers. Await it before the process exits, as in section 15.
 
-The plugin installs no signal handler. `app.stop()` waits for every open request, and an open event stream or WebSocket keeps it from returning. This handler closes them with `app.stop(true)` after 3 s and gives the flush 5 s, 8 s in all, below Docker's 10 s grace period:
+The plugin installs no signal handler. `app.stop()` waits for every open request, and an open event stream or WebSocket keeps it from returning. This handler closes them with `app.stop(true)` after 3 s, waits at most 1 s for that because Bun 1.3 never answers it while a stream is open, and gives the flush 4 s, 8 s in all, below Docker's 10 s grace period:
 
 ```typescript
+import { setTimeout as sleep } from 'node:timers/promises'
+import { flushLogixlysia } from 'logixlysia'
+
 process.once('SIGTERM', async () => {
   // An open stream or WebSocket keeps `stop()` waiting, so close it after 3 s.
-  const closeOpen = setTimeout(() => app.stop(true), 3000)
-  await app.stop()
-  clearTimeout(closeOpen)
-  await flushLogixlysia(options, { close: true, timeoutMs: 5000 })
+  const closeOpen = async () => {
+    await sleep(3000)
+    // Bun 1.3 never answers this call while a stream is open.
+    await Promise.race([app.stop(true), sleep(1000)])
+  }
+  await Promise.race([app.stop(), closeOpen()])
+  await flushLogixlysia(options, { close: true, timeoutMs: 4000 })
   process.exit(0)
 })
 ```
