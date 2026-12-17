@@ -30,6 +30,7 @@ jobs:
   code-quality:
     name: ${{ matrix.name }}
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -83,6 +84,7 @@ jobs:
   elysia-2:
     name: Test on Elysia ${{ matrix.tag }}
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -158,6 +160,7 @@ jobs:
   node:
     name: Serve requests on Node 22
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: 🛫 Checkout Code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -193,6 +196,7 @@ jobs:
   demo-smoke:
     name: Playground smoke
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     needs:
       - code-quality
     steps:
