@@ -253,6 +253,34 @@ describe('logixlysia/datadog', () => {
     }
   })
 
+  test('a request holds at most 1000 logs', async () => {
+    const restoreEnv = stubEnv(CLEAR_ENV)
+    const stub = stubFetch()
+    try {
+      expect(() =>
+        createDatadogTransport({
+          apiKey: 'dd-key',
+          maxEntriesPerRequest: Number.POSITIVE_INFINITY
+        })
+      ).toThrow('maxEntriesPerRequest must be a positive integer')
+      const transport = createDatadogTransport({
+        apiKey: 'dd-key',
+        maxBatchSize: 1001,
+        maxEntriesPerRequest: 5000
+      })
+      for (let i = 0; i < 1001; i += 1) {
+        transport.log('INFO', `log ${i}`)
+      }
+      await transport.flush()
+      expect(
+        stub.calls.map(call => (JSON.parse(call.body) as unknown[]).length)
+      ).toEqual([1000, 1])
+    } finally {
+      stub.restore()
+      restoreEnv()
+    }
+  })
+
   test('throws for a site that produces an invalid URL', () => {
     const restoreEnv = stubEnv(CLEAR_ENV)
     try {

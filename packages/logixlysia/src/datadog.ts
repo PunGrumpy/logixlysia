@@ -21,6 +21,8 @@ import { stringifyForLog } from './utils/json'
 const DEFAULT_SITE = 'datadoghq.com'
 const DEFAULT_SOURCE = 'logixlysia'
 
+/** Datadog's documented limit on logs per request. */
+const MAX_ENTRIES_PER_REQUEST = 1000
 /** Datadog accepts a larger log with a 2xx, then truncates or drops it. */
 const MAX_LOG_BYTES = 1_000_000
 const TRIMMED_FIELDS_KEY = 'logixlysiaTrimmedFields'
@@ -308,6 +310,7 @@ export const createDatadogTransport = (
   const hostname = options.hostname ?? envString('DD_HOSTNAME')
   const source = options.source ?? DEFAULT_SOURCE
   const ddtags = renderTags(options.tags)
+  const { maxEntriesPerRequest } = options
 
   const toEvent = (entry: LogEntry): Record<string, unknown> => {
     const event: Record<string, unknown> = {
@@ -371,7 +374,16 @@ export const createDatadogTransport = (
       'DD-API-KEY': apiKey
     },
     name: 'Datadog',
-    options,
+    options: {
+      ...options,
+      // Anything but a large integer is left for the shared check to reject.
+      maxEntriesPerRequest:
+        maxEntriesPerRequest !== undefined &&
+        Number.isInteger(maxEntriesPerRequest) &&
+        maxEntriesPerRequest > MAX_ENTRIES_PER_REQUEST
+          ? MAX_ENTRIES_PER_REQUEST
+          : maxEntriesPerRequest
+    },
     url: `https://http-intake.logs.${site}/api/v2/logs`
   })
 }
