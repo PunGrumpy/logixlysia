@@ -295,6 +295,8 @@ logixlysia({
 
 Destinations send in batches, so a serverless function that freezes after its response loses the batch. Pass the platform's `waitUntil` function, such as the one from `@vercel/functions`, as `config.waitUntil`. After each request or `runJob` job, the plugin flushes every transport and the file sink, bounded by `flushTimeoutMs`, and hands the promise to `waitUntil`, so the function stays alive until that request's logs are delivered. A `log.fork()` hands `waitUntil` its promise as soon as it starts. Leave it unset on a long-running server.
 
+On Vercel it is optional: with it unset, the plugin finds the request's `waitUntil` by itself (the one `@vercel/functions` exports), so each request's lines are flushed on their own. It looks it up when the request's line is written, after the response or when a streamed body ends; if Vercel has no context for the request by then, the lines go out with a later batch. A `waitUntil` you pass, as below, takes precedence.
+
 ```typescript
 import { waitUntil } from '@vercel/functions'
 import logixlysia from 'logixlysia'

@@ -55,10 +55,9 @@ logixlysia({
 
 A bare local number without `+`, such as `0812345678`, is not matched. Patterns run on strings only, so put a field that always holds a phone number or an account number in `redactKeys`. See [`redactPatterns`](/docs/configuration#redactpatterns).
 
-evlog's `waitUntil` maps to `config.waitUntil`, which takes the same function. On Vercel, evlog's Elysia plugin finds the request's `waitUntil` by itself when you pass none. Logixlysia does not, so pass `waitUntil` from `@vercel/functions` yourself, as below. See [`waitUntil`](/docs/configuration#waituntil).
+evlog's `waitUntil` maps to `config.waitUntil`, which takes the same function. On Vercel neither needs it: both find the request's `waitUntil` by themselves when you pass none. On another platform, pass its function. See [`waitUntil`](/docs/configuration#waituntil).
 
 ```ts
-import { waitUntil } from '@vercel/functions'
 import logixlysia from 'logixlysia'
 
 logixlysia({
@@ -67,8 +66,7 @@ logixlysia({
     logFilter: {
       include: ['/api/**'],
       exclude: ['/api/internal/**']
-    },
-    waitUntil
+    }
   }
 })
 ```

@@ -421,10 +421,12 @@ flushTimeoutMs: 2000
 
 After each request or `runJob` job finishes, the plugin flushes every transport and the file sink, bounded by `flushTimeoutMs`, and passes the promise to `waitUntil`. Pass the platform's function to keep a serverless invocation alive while the flush completes. With `flushTimeoutMs: 0`, the promise settles at once, so the platform does not wait for delivery. Leave it unset on a long-running server, where batches are sent on their interval and at shutdown.
 
+On Vercel you do not need to pass it: when `waitUntil` is unset, the plugin finds the current request's `waitUntil` by itself, the same one `@vercel/functions` exports, so each request's lines are flushed on their own instead of in larger batches. It looks the function up when the request's line is written: just after the response for an ordinary body, and when the body ends for a streamed one. If Vercel has no context for the request by then, nothing is handed over and the lines go out with a later batch. A `waitUntil` you pass takes precedence. On other platforms, pass theirs.
+
 A [`log.fork()`](/docs/features/background-jobs#from-a-request) hands `waitUntil` a promise as soon as it starts, which settles once the fork's line is flushed.
 
 - **Type:** `(promise: Promise<void>) => void`
-- **Default:** unset
+- **Default:** unset; on Vercel, the request's own `waitUntil`
 
 A value that is not a function throws at startup.
 
