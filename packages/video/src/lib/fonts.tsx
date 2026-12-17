@@ -1,5 +1,5 @@
-import { useEffect, useRef } from 'react'
-import { continueRender, delayRender, staticFile } from 'remotion'
+import { useLayoutEffect } from 'react'
+import { staticFile, useDelayRender } from 'remotion'
 
 const css = `
 @font-face {
@@ -24,23 +24,17 @@ const css = `
 
 const waitForFonts = async (
   loads: Promise<unknown>[],
-  handle: number
+  release: () => void
 ): Promise<void> => {
   await Promise.allSettled(loads)
-  continueRender(handle)
+  release()
 }
 
 export const Fonts = () => {
-  const handleRef = useRef<number | null>(null)
-  if (handleRef.current === null) {
-    handleRef.current = delayRender('fonts')
-  }
+  const { delayRender, continueRender } = useDelayRender()
 
-  useEffect(() => {
-    const handle = handleRef.current
-    if (handle === null) {
-      return
-    }
+  useLayoutEffect(() => {
+    const handle = delayRender('fonts')
     const style = document.createElement('style')
     style.textContent = css
     document.head.append(style)
@@ -50,11 +44,12 @@ export const Fonts = () => {
       document.fonts.load("500 20px 'JetBrains Mono'"),
       document.fonts.load("700 20px 'JetBrains Mono'")
     ]
-    waitForFonts(loads, handle)
+    waitForFonts(loads, () => continueRender(handle))
     return () => {
       style.remove()
+      continueRender(handle)
     }
-  }, [])
+  }, [continueRender, delayRender])
 
   return null
 }
