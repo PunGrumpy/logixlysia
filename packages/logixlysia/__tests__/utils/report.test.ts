@@ -32,8 +32,9 @@ describe('a failure report without onError', () => {
     `
       const proc = await runScript(script, { cwd: packageRoot })
 
-      expect(proc.stderr).toContain(
-        '[logixlysia] Axiom transport failed: Error: [logixlysia] Axiom transport: request failed (ECONNREFUSED)'
+      // Bun 1.3 names the code `ConnectionRefused`.
+      expect(proc.stderr).toMatch(
+        /^\[logixlysia\] Axiom transport failed: Error: \[logixlysia\] Axiom transport: request failed \((?:ECONNREFUSED|ConnectionRefused)\)$/mu
       )
       expect(proc.stderr).toMatch(/^\s+at /mu)
       expect(proc.stderr).not.toMatch(SOURCE_EXCERPT)
