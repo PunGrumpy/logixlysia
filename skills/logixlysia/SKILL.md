@@ -638,6 +638,8 @@ test('logs the order id', async () => {
 
 Each record has `level`, `message`, `method`, `path` (no query string), `route` (the pattern Elysia matched, `undefined` when none did), `status`, `durationMs`, `requestId`, `context`, `error`, `meta` (everything the transport received) and `timestamp`.
 
+A streamed response (`text/event-stream`, `application/x-ndjson`, the AI SDK's `x-vercel-ai-ui-message-stream` header, or a generator handler, never one with `content-encoding`) writes its access line when its body ends, so read the body with `await response.text()` before asserting on it. A handler's own `log.info` lines are written at once.
+
 ---
 
 ## 17. Shutdown and the flush timeout
