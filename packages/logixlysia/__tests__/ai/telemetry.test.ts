@@ -18,6 +18,7 @@ import {
 import { Elysia } from 'elysia'
 import { logixlysia, useLogger } from '../../src'
 import { aiMiddleware, aiTelemetry } from '../../src/ai'
+import type { AIToolRun } from '../../src/ai'
 import type { Options } from '../../src/interfaces'
 import { createMemoryTransport } from '../../src/testing'
 
@@ -177,7 +178,7 @@ describe('aiTelemetry', () => {
 
     await app.handle(post())
 
-    const ai = memory.records[0]?.context.ai as { tools: { name: string }[] }
+    const ai = memory.records[0]?.context.ai as { tools: AIToolRun[] }
     expect(ai.tools.find(run => run.name === 'boom')).toEqual({
       durationMs: expect.any(Number),
       name: 'boom',
