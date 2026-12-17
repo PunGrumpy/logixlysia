@@ -56,7 +56,8 @@
           "features/file-logging",
           "features/transports",
           "features/testing",
-          "features/log-rotation"
+          "features/log-rotation",
+          "features/docker"
         ]
       },
       {
