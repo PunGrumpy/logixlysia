@@ -1,5 +1,85 @@
 # Implementation Plans
 
+## December 2026 twenty-second pass, set A (362–368, 380–389): Sentry queues and issue fields, Datadog `error.kind`, an invalid entry time, five `autoRedact` changes, a late flush, retention ties, startup messages, Android tablets, the docs for 6.20
+
+Written on 2026-12-18 from a read-only audit at commit `ccd2e160`, run in four lanes: redaction, the adapters, the plugin core and output, and CI and docs. The maintainer asked for an audit against a sibling logging library, which by request is named only on the comparison and migration pages. This set uses the branches `improve/p22-*`. Set B, below, ran at the same time on `improve/p22b-*`. The plans 362–368 were first numbered 390–396 and were renumbered when set B's first pull request used 393.
+
+### Execution order & status
+
+| Plan | Title | Priority | Effort | Depends on | Status |
+| --- | --- | --- | --- | --- | --- |
+| [380](380-sentry-flush-waits-for-both-queues.md) | The Sentry transport with `issues: true` waits for both of its queues | P1 | S | — | DONE — [PR #918](https://github.com/PunGrumpy/logixlysia/pull/918) — squash-merged as `985e16cd` |
+| [385](385-redact-names-outside-a-query.md) | `autoRedact` masks `name=value` secrets in a path parameter, a fragment and a form body | P1 | M | — | DONE — [PR #930](https://github.com/PunGrumpy/logixlysia/pull/930) — squash-merged as `3b0a9c4c` |
+| [386](386-redact-reads-keys-joined-by-dots-and-brackets.md) | `autoRedact` checks the last part of a key joined by `.`, `[ ]` or `:` | P1 | S | — | DONE — [PR #934](https://github.com/PunGrumpy/logixlysia/pull/934) — squash-merged as `2073a1f3`; the plan's flat split, spaces included, was replaced after review |
+| [362](362-retention-breaks-ties-by-rotation-order.md) | `maxFiles` keeps the newest archives when two were rotated in the same millisecond | P2 | S | — | DONE — [PR #920](https://github.com/PunGrumpy/logixlysia/pull/920) — squash-merged as `98fa2ba9` |
+| [365](365-docs-catch-up-with-6-20.md) | The README, the AI page and the adapter option docs say what 6.20 does | P2 | S | — | DONE — [PR #929](https://github.com/PunGrumpy/logixlysia/pull/929) — squash-merged as `d27cfa99` |
+| [367](367-flush-sends-what-a-slow-transport-logged.md) | `flushLogixlysia()` flushes again after a transport's pending `log()` settles | P2 | S | — | DONE — [PR #928](https://github.com/PunGrumpy/logixlysia/pull/928) — squash-merged as `77ebeacd` |
+| [381](381-sentry-issues-carry-route-and-mechanism.md) | A Sentry issue carries the route as its transaction and says the error was handled | P2 | S | — | DONE — [PR #923](https://github.com/PunGrumpy/logixlysia/pull/923) — squash-merged as `a85d7285` |
+| [382](382-datadog-errors-carry-error-kind.md) | A Datadog error record carries `error.kind` | P2 | S | — | DONE — [PR #922](https://github.com/PunGrumpy/logixlysia/pull/922) — squash-merged as `93c27254` |
+| [383](383-redact-keeps-booleans-and-null.md) | `autoRedact` keeps a boolean or `null` under a sensitive key | P2 | S | — | DONE — [PR #919](https://github.com/PunGrumpy/logixlysia/pull/919) — squash-merged as `af54f541` |
+| [384](384-redact-leaves-trace-ids-alone.md) | `autoRedact` does not mask a trace or span id that looks like a card number | P2 | S | — | REJECTED — superseded by set B's [PR #925](https://github.com/PunGrumpy/logixlysia/pull/925); the executor was stopped before it committed |
+| [387](387-redact-survives-odd-errors-and-boxed-strings.md) | Redaction keeps the line when an error has an odd `message`, and reads a boxed string | P2 | S | 383 (same file) | DONE — [PR #937](https://github.com/PunGrumpy/logixlysia/pull/937) — squash-merged as `5a57f2b3` |
+| [388](388-redact-knows-more-credential-names.md) | `autoRedact` masks `passphrase`, `cvc` and six more key names | P2 | S | 383 (same file) | DONE — [PR #935](https://github.com/PunGrumpy/logixlysia/pull/935) — squash-merged as `3d0cdf19`; `pwd`, `credentials` and `subscription_key` were dropped after review |
+| [363](363-ws-test-waits-for-its-replies.md) | The WebSocket result tests wait for the replies they expect | P3 | S | — | DONE — [PR #927](https://github.com/PunGrumpy/logixlysia/pull/927) — squash-merged as `0d2e9bd4` |
+| [364](364-remove-the-docs-redeploy-workflow.md) | The workflow that never redeploys the docs is removed | P3 | S | — | DONE — [PR #926](https://github.com/PunGrumpy/logixlysia/pull/926) — squash-merged as `425f5d1c` |
+| [366](366-startup-errors-say-what-is-accepted.md) | A startup error about `logRotation` or `preset` names the option and what it accepts | P3 | S | — | DONE — [PR #931](https://github.com/PunGrumpy/logixlysia/pull/931) — squash-merged as `f8187802` |
+| [368](368-android-tablets-are-tablets.md) | `userAgentEnricher` reports an Android tablet as a tablet | P3 | S | — | DONE — [PR #932](https://github.com/PunGrumpy/logixlysia/pull/932) — squash-merged as `554cd144` |
+| [389](389-adapters-survive-an-invalid-time.md) | An entry with an invalid time does not fail the batch it shares | P3 | S | — | DONE — [PR #924](https://github.com/PunGrumpy/logixlysia/pull/924) — squash-merged as `0be0e2fa` |
+
+Status values: TODO | IN PROGRESS | DONE | BLOCKED (with one-line reason) | REJECTED (with one-line rationale)
+
+**Review record.** One executor per plan, each on its own branch and worktree, all Claude models. The advisor read every diff. A reviewer from a second vendor, Gemini 4 Neon run through Antigravity, read thirteen of the sixteen pull requests and ran inputs against each; the three with no change to `src/` (363, 364, 365) had only the advisor's read. It returned a defect on twelve of the thirteen, and every one was fixed in a new commit before the merge. Its quota ran out before the last round, so a separate Claude reviewer read the final heads of 385 and 387. That is weaker evidence than a second vendor's. CodeRabbit was over its review limit until the last pull request, #937, which it reviewed twice.
+
+- **362.** The first test passed or failed by the order `readdir` returned. It now runs both creation orders.
+- **366.** The first messages gave the wrong accepted values for `compression`, and suggested `maxFiles: '0'`.
+- **367.** The second flush ran on every transport when any one had a `log()` pending. Pending calls are now tracked per transport, and only that transport is flushed again.
+- **368.** An app's `Dalvik` user agent became a tablet. The rule now needs a `Mozilla/` user agent.
+- **381.** With no matched route the transaction came from splitting the URL at `?`, which kept a fragment and userinfo. It is now the parsed pathname, and a URL that does not parse sends no transaction.
+- **382.** A thrown value with no name got no `error.kind`. It is sent as `Error`.
+- **383.** A getter under a sensitive key that returned `null` and then a secret leaked the secret, because an unchanged record is handed on uncopied and read again. A getter under a built-in sensitive name is now always masked.
+- **385.** Four rounds. A path parameter value leaked past an encoded delimiter; the first-pair rule read a URL as a field name; path parameters were masked on one URL route out of four; and a value ended at `&`, which a path parameter may hold. The last round found that barring `/` from every name let `?config/db.password=…` through, which `main` masked; only a name after `#` or `;` is barred now. In plain text a path parameter's value still runs through a following `?`, so `/a;jsessionid=X?x=1` loses its query: an existing test expects that, and it masks more, not less.
+- **386.** The plan's rule was wrong. Splitting on `.`, `[ ]`, `:` and spaces into one list of parts masked `k8s.secret.name`, `jwt.alg`, `cache.api.key` and keys written as sentences, and still missed `http.request.header.cookie`, `payment[cvv]` and `token[0]`. The merged rule checks the whole key as before, then the last part alone, ignoring a trailing index. `password.length` and `session.id` are kept.
+- **387.** Three rounds. A boxed string with its own `Symbol.toStringTag` was written unmasked; a revoked Proxy and a Proxy with a throwing trap made `redact()` throw, as they do on the commit this set was planned at; a non-string `message` came out with extra quotes. The tag probe then made 20,000 tagged class instances take 357 ms where `main` took 22 ms, so a string box is now found by its own `length` property and no tag is read. A boxed number or boolean is walked as a record again, and JSON writes its value. CodeRabbit, back under its limit for this one pull request, then found that the text JSON writes for a non-string `message` was not scanned, that a Proxy around a string box was written one character per key, that the rebuild of such a box had no length cap, and that a string `name` was copied without a scan, as on `main`. All four are fixed.
+- **388.** `pwd` is the working directory in process logs, `credentials` is Fetch's `include` or `same-origin`, and `subscriptionKey` is an ordinary pub/sub id, so all three were taken out. `Ocp-Apim-Subscription-Key` is masked as a whole name.
+- **389.** The first version trusted `instanceof Date` and `getTime()`, so a Date from another realm lost its time, a `getTime` override could still fail the batch, and a Date changed after the call was read late. The time is now read with `Date.prototype.getTime.call` and copied.
+
+**Merge notes.** Every pull request merged by squash with the admin bypass the maintainer authorised for this run, once every other check was green on its final head. No human reviewed any of them before they merged. `code/snyk` failed on every head with "Code test limit reached", a quota error, not a finding. From #930 on, the Vercel preview failed on the account's build rate limit; the docs build ran in `bun run check`. Branches that fell behind were updated by merging `main`, never by force push; three merges had a conflict in one paragraph of `configuration.mdx`, where both sides had added a sentence, and both sentences were kept. `redactString: card numbers > keeps every UUID in a seeded sample` timed out on the shared machine at a load average above 20, on branches that do not touch it and on `main`'s source; it passed in CI each time.
+
+### For the maintainer
+
+- **The release pull request, #921, is open.** Merging it publishes to npm, so it was left alone.
+- **`autoRedact` masks more than it did**: joined keys by their last part, eight more key names, and pairs outside a query string. A dashboard that reads `user.token` or `/page;jsessionid=…` from logs will see `[REDACTED]` after the next release.
+
+### Deferred findings (vetted, not planned this round)
+
+- **An object `message` thrown from a handler is written unmasked at the top level.** `normalizeLoggedError` in `utils/error.ts` turns `{ code: 1, password: '…' }` into a JSON string before redaction, and no value pattern reads a key inside a string. The nested `error.message.password` is masked. Found by the executor of 387.
+- **A getter that changes between reads** is read again without redaction when an earlier key of the same record was the one that changed. On `main` before this set too.
+- **A `Date` with its own `toJSON` is handed on unwalked**, so what that method returns is not masked by key. On `main` before this set too.
+- **A literal `#` inside a fragment value** ends the masked value: `#access_token=abc#def` keeps `#def`.
+- **A single `name=value` with no separator** in plain text is not masked; only text that holds a `&` has its first pair read.
+- **A URL with 10,000 path segments that hold `;`** takes about 390 ms to redact where `main` took 14 ms. The scan is linear.
+- **One Sentry envelope item can pass the 1 MiB limit**, since the adapter bounds the batch by count.
+- **A short outage costs the batch its retries.** The adapters have no hold between attempts beyond `Retry-After`.
+- **The Sentry stack parser reads every line of a very long stack** before it stops at its frame limit.
+- **A URL password that holds a raw `/`, `#` or `?`** is masked only up to that character.
+- **`release.yml` runs the suite twice** before a publish, and a flaky test in the second run skips the publish.
+- **Stackless errors of one type group into one Sentry issue.** A `fingerprint` from the route would split them.
+- **`testing.ts` and the test transport read `details?.time ?? new Date()` unchecked.** 389 fixed the adapters only.
+- **`pendingTransportWork` is one set for every plugin instance** in the process, so one app's flush waits for another's pending calls.
+- **`toUnixNanos` for a date before 1970** was not checked.
+- **An Android TV is reported as a tablet.**
+- **A reused `Request` loses its second line**, and **the 26 advisories left in the lockfile**: both carried again.
+
+### Findings considered and rejected
+
+- **`auth`, `otp`, `pass` and `card` as sensitive key names.** Each is an ordinary field name far more often than a secret; an earlier pass decided the same.
+- **`pwd` and `credentials` as sensitive key names.** See 388.
+- **Splitting a key on spaces.** A key written as a sentence, such as `Invalid password`, is a counter's name, not a secret.
+
+### Not audited this run
+
+Real vendor backends, a real Vercel deployment, and `packages/video`. Local runs used Bun 1.4.4 on a loaded four-core machine while the pin is 1.3.14, so CI was the gate.
+
 ## December 2026 twenty-second pass, set B (390–401): trace ids, acronym key names, AI totals, the tail buffer, `waitUntil` on cut streams, redirects, timing tests, Datadog git tags, the bug report, the Bun pin
 
 Written on 2026-12-18 from a read-only audit at commit `ccd2e160`, run in four lanes: the plugin core, the adapters and `ai.ts`, a comparison with the sibling logging library the maintainer named as the reference, and CI, dependencies and docs. That library is named only on the comparison and migration pages, by request. Other sessions got the same request at about the same time and took the numbers 362–368 and 380–389 on the branches `improve/p22-*`; they record themselves in their own sections. This set uses 390–401 and `improve/p22b-*`. Nobody pushed to another set's branch, and nothing was force-pushed.
