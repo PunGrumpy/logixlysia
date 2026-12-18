@@ -152,8 +152,16 @@ const opensIssue = (
   return typeof status !== 'number' || status >= SERVER_ERROR_MIN
 }
 
+// Settles only once every queue has, so a failed event send cannot end a
+// flush while the logs batch is still on the wire.
 const waitAll = async (work: (Promise<void> | void)[]): Promise<void> => {
-  await Promise.all(work)
+  const results = await Promise.allSettled(work)
+  const failed = results.find(
+    (result): result is PromiseRejectedResult => result.status === 'rejected'
+  )
+  if (failed) {
+    throw failed.reason
+  }
 }
 
 const stringAt = (
