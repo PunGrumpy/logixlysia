@@ -49,7 +49,7 @@ const app = new Elysia()
 | `DD_VERSION` | No | Sent in `ddtags` as `version:<value>` |
 | `DD_TAGS` | No | Extra `ddtags`, as `key:value` pairs separated by commas or spaces. `DD_ENV`, `DD_VERSION` and the `DD_GIT_*` variables win over the same entry here |
 | `DD_GIT_COMMIT_SHA` | No | Sent in `ddtags` as `git.commit.sha:<value>`. See [Source code links](#source-code-links) |
-| `DD_GIT_REPOSITORY_URL` | No | Sent in `ddtags` as `git.repository_url:<value>`, without any credentials in the URL |
+| `DD_GIT_REPOSITORY_URL` | No | Sent in `ddtags` as `git.repository_url:<value>`. See [Source code links](#source-code-links) |
 
 ## Options
 
@@ -92,10 +92,10 @@ When the record carries `context.trace_id`, from an active OpenTelemetry span or
 
 Datadog links a stack trace in a log to the lines of your repository when the log carries the `git.commit.sha` and `git.repository_url` tags and the [source code integration](https://docs.datadoghq.com/source_code/) is set up. The adapter sends both in `ddtags`:
 
-- **`git.commit.sha`** comes from `DD_GIT_COMMIT_SHA`. Without it, a record that carries `context.deployment.commit` from [`deploymentEnricher()`](/docs/features/enrichers#deploymentenricher) is tagged with that commit.
-- **`git.repository_url`** comes from `DD_GIT_REPOSITORY_URL`. Without it, the adapter builds the URL from GitHub Actions' `GITHUB_SERVER_URL` and `GITHUB_REPOSITORY`, and then from Vercel's `VERCEL_GIT_REPO_OWNER` and `VERCEL_GIT_REPO_SLUG` when `VERCEL_GIT_PROVIDER` is `github`, `gitlab` or `bitbucket`. A `git.repository_url` entry in `DD_TAGS` wins over these guesses. A user name or token in the URL, as in `https://ci:token@github.com/acme/api`, is left out.
+- **`git.commit.sha`** comes from `DD_GIT_COMMIT_SHA`. Without it, a record that carries `context.deployment.commit` from [`deploymentEnricher()`](/docs/features/enrichers#deploymentenricher) is tagged with that commit, unless `DD_TAGS` names one. When the transport has no tags of its own, that commit is added to a `ddtags` string the record already carries.
+- **`git.repository_url`** comes from `DD_GIT_REPOSITORY_URL`. Without it, the adapter builds the URL from GitHub Actions' `GITHUB_SERVER_URL` and `GITHUB_REPOSITORY`, and then from Vercel's `VERCEL_GIT_REPO_OWNER` and `VERCEL_GIT_REPO_SLUG` when `VERCEL_GIT_PROVIDER` is `github`, `gitlab` or `bitbucket`. A `git.repository_url` entry in `DD_TAGS` wins over these guesses.
 
-A `git.commit.sha` or `git.repository_url` key in the `tags` option wins over every source.
+`DD_GIT_COMMIT_SHA` and `DD_GIT_REPOSITORY_URL` win over the same keys in `DD_TAGS`, and a key in the `tags` option wins over every source. Whatever the source, a user name or token in the repository URL, as in `https://ci:token@github.com/acme/api`, is removed, and a commit or repository URL that holds a comma or whitespace is left out so it cannot add tags of its own.
 
 ## Troubleshooting
 
