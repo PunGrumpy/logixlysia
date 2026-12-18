@@ -1176,13 +1176,42 @@ const redactSearchParams = (
   return result
 }
 
+/**
+ * Masks the value of each sensitive `;name=value` parameter up to the next
+ * literal `;`. Read on the raw segment: decoding first turns an escaped
+ * delimiter in the value (`%23`, `%20`, `%26`) into one that ends it early.
+ */
+const maskPathParameters = (
+  segment: string,
+  keys?: readonly string[]
+): string => {
+  const parts = segment.split(';')
+  let changed = false
+  for (let index = 1; index < parts.length; index++) {
+    const part = parts[index] ?? ''
+    const equals = part.indexOf('=')
+    if (
+      equals > 0 &&
+      equals < part.length - 1 &&
+      isSensitiveQueryName(part.slice(0, equals), keys)
+    ) {
+      parts[index] = `${part.slice(0, equals + 1)}${REDACTED_TEXT}`
+      changed = true
+    }
+  }
+  return changed ? parts.join(';') : segment
+}
+
 const redactPathSegment = (segment: string, rules?: RedactRules): string => {
-  const decoded = decodeOrRaw(segment)
+  const raw = segment.includes(';')
+    ? maskPathParameters(segment, rules?.keys)
+    : segment
+  const decoded = decodeOrRaw(raw)
   const redacted = redactText(decoded, rules)
-  if (decoded === segment) {
+  if (decoded === raw) {
     return redacted
   }
-  return redacted === decoded ? segment : encodeURIComponent(redacted)
+  return redacted === decoded ? raw : encodeURIComponent(redacted)
 }
 
 const redactRequestUrl = (urlString: string, rules?: RedactRules): string => {

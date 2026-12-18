@@ -78,6 +78,45 @@ describe('redact: a sensitive name=value outside a query', () => {
   })
 })
 
+describe('redact: a path parameter value with an encoded delimiter', () => {
+  test.each([
+    ['page;password=my%23secret', 'secret'],
+    ['page;jsessionid=1A2B%203C4D', '3C4D'],
+    ['page;token=abc%26def', 'def']
+  ])('masks all of %s in a request URL', (segment, tail) => {
+    const { url } = redactRequest(
+      new Request(`http://h.example/app/${segment}`)
+    )
+    expect(url).toContain('[REDACTED]')
+    expect(url).not.toContain(tail)
+  })
+
+  test('masks all of the value in a URL value', () => {
+    const { href } = redact(
+      new URL('http://h.example/app/page;password=my%23secret')
+    )
+    expect(href).toContain('[REDACTED]')
+    expect(href).not.toContain('secret')
+  })
+
+  test('keeps a harmless parameter after the masked one', () => {
+    const { url } = redactRequest(
+      new Request('http://h.example/app/page;jsessionid=A%20B;v=1/next')
+    )
+    expect(url).toBe('http://h.example/app/page;jsessionid=[REDACTED];v=1/next')
+  })
+
+  test.each([
+    ['http://h.example/users/42/orders', 'http://h.example/users/42/orders'],
+    [
+      'http://h.example/users/a%40b.example/x',
+      'http://h.example/users/%5BREDACTED%5D/x'
+    ]
+  ])('redacts %s with no parameter as before', (input, expected) => {
+    expect(redactRequest(new Request(input)).url).toBe(expected)
+  })
+})
+
 describe('plugin: a session id in a path parameter', () => {
   test('autoRedact logs no part of the id', async () => {
     const transport = mock<
