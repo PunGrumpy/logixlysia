@@ -213,6 +213,7 @@ const requestIdHeaderKey = (
 
 interface RequestRecord {
   error?: unknown
+  lateFlushQueued: boolean
   phase: 'open' | 'streaming' | 'closed'
   scopeOpen: boolean
   seenByWrap: boolean
@@ -220,6 +221,7 @@ interface RequestRecord {
   startedAt: bigint
   streamPulled: boolean
   streamStatus?: number
+  waitUntil?: (promise: Promise<void>) => void
 }
 
 /**
@@ -582,12 +584,17 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       startedAt = process.hrtime.bigint()
       requestStarts.set(request, startedAt)
     }
+    // Read here, while the request's async context is live: an abort
+    // listener, a stream's cancel or a late line runs outside it, where a
+    // platform's context has no `waitUntil` to give.
     const record: RequestRecord = {
+      lateFlushQueued: false,
       phase: 'open',
       scopeOpen: false,
       seenByWrap: false,
       startedAt,
-      streamPulled: false
+      streamPulled: false,
+      waitUntil: options.config?.waitUntil ?? platformWaitUntil()
     }
     records.set(request, record)
     return record
@@ -615,13 +622,12 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       deadline.dispose()
     }
   }
-  const handOffFlush = (): void => {
-    const waitUntil = options.config?.waitUntil ?? platformWaitUntil()
-    if (!waitUntil) {
+  const handOffFlush = (record: RequestRecord): void => {
+    if (!record.waitUntil) {
       return
     }
     try {
-      waitUntil(
+      record.waitUntil(
         flushWithinDeadline(
           options.config?.flushTimeoutMs ?? DEFAULT_FLUSH_TIMEOUT_MS
         )
@@ -629,6 +635,24 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     } catch (error) {
       reportWaitUntilError(error, onSinkError)
     }
+  }
+  /**
+   * A line written after the request's final one, from a body still being
+   * sent, misses that line's flush. Lines written in the same tick share one.
+   */
+  const handOffLateFlush = (record: RequestRecord): void => {
+    if (
+      !record.waitUntil ||
+      record.phase !== 'closed' ||
+      record.lateFlushQueued
+    ) {
+      return
+    }
+    record.lateFlushQueued = true
+    queueMicrotask(() => {
+      record.lateFlushQueued = false
+      handOffFlush(record)
+    })
   }
   const logFilter = options.config?.logFilter
   const hidesAccessLinePath = resolveAccessLineFilter(logFilter?.accessLine)
@@ -657,12 +681,14 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       return
     }
 
+    const record = openRecord(request)
     baseLogger.log(
       level,
       request,
       error === undefined ? { context, message } : { context, error, message },
-      { beforeTime: openRecord(request).startedAt }
+      { beforeTime: record.startedAt }
     )
+    handOffLateFlush(record)
   }
 
   const logger = {
@@ -915,7 +941,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     } catch (failure) {
       reportFormatError(failure, onSinkError)
     }
-    handOffFlush()
+    handOffFlush(record)
   }
 
   /**
@@ -1046,7 +1072,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       reportFormatError(failure, onSinkError)
     }
     if (handOff) {
-      handOffFlush()
+      handOffFlush(record)
     }
   }
 
@@ -1136,10 +1162,9 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     }
     contextStore.pinContext(request, parentLink(parent))
     const lifetime = runForked(request, record, fn)
-    const waitUntil = options.config?.waitUntil ?? platformWaitUntil()
-    if (waitUntil) {
+    if (record.waitUntil) {
       try {
-        waitUntil(flushAfter(lifetime))
+        record.waitUntil(flushAfter(lifetime))
       } catch (error) {
         reportWaitUntilError(error, onSinkError)
       }
