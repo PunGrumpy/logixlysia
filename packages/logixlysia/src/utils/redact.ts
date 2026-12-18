@@ -49,11 +49,19 @@ const JWT_REGEX = new RegExp(
   'gu'
 )
 /**
- * `name=` after `?`, `&` or `;`. The value is left out of the match: a
- * harmless value can hold a whole URL with its own query
- * (`?next=/cb?token=…`), so the scan goes on right after `=`.
+ * `name=` after `?`, `&`, `;` or `#`, so a path parameter
+ * (`/page;jsessionid=…`) and a fragment (`#access_token=…`) are read like a
+ * query. The value is left out of the match: a harmless value can hold a
+ * whole URL with its own query (`?next=/cb?token=…`), so the scan goes on
+ * right after `=`.
  */
-const QUERY_NAME_REGEX = /[?&;](?<name>[^\s=&;#?"'<>]+)=/gu
+const QUERY_NAME_REGEX = /[?&;#](?<name>[^\s=&;#?"'<>]+)=/gu
+/**
+ * The first name of form pairs (`grant_type=…&client_secret=…`), which has
+ * no separator before it. Only checked in text that holds a `&`.
+ */
+const FORM_FIRST_NAME_REGEX = /^[^\s=&;#?"'<>]+=/u
+const PAIR_SEPARATOR_REGEX = /[?&;#]/u
 /**
  * A sensitive value, read from right after its `=` up to the next separator.
  * It keeps `?`, so `?token=abc?def` is masked whole, and `'`, which a URL may
@@ -1025,30 +1033,38 @@ const replaceSensitiveQueryValues = (
 ): string => {
   let result = ''
   let copied = 0
+  const maskValueFrom = (valueStart: number): void => {
+    QUERY_VALUE_REGEX.lastIndex = valueStart
+    QUERY_VALUE_REGEX.test(text)
+    if (QUERY_VALUE_REGEX.lastIndex > valueStart) {
+      result += `${text.slice(copied, valueStart)}${REDACTED_TEXT}`
+      copied = QUERY_VALUE_REGEX.lastIndex
+    }
+  }
+  const [first] = text.includes('&')
+    ? (FORM_FIRST_NAME_REGEX.exec(text) ?? [])
+    : []
+  if (first !== undefined && isSensitiveQueryName(first.slice(0, -1), keys)) {
+    maskValueFrom(first.length)
+  }
   for (const match of text.matchAll(QUERY_NAME_REGEX)) {
     // A match that starts before `copied` lies inside a value already masked.
     if (
       match.index >= copied &&
       isSensitiveQueryName(match.groups?.name ?? '', keys)
     ) {
-      const valueStart = match.index + match[0].length
-      QUERY_VALUE_REGEX.lastIndex = valueStart
-      QUERY_VALUE_REGEX.test(text)
-      if (QUERY_VALUE_REGEX.lastIndex > valueStart) {
-        result += `${text.slice(copied, valueStart)}${REDACTED_TEXT}`
-        copied = QUERY_VALUE_REGEX.lastIndex
-      }
+      maskValueFrom(match.index + match[0].length)
     }
   }
   return copied === 0 ? text : `${result}${text.slice(copied)}`
 }
 
-// Only text with a `?` and an `=` holds a query.
+// Only text with an `=` and a character a name can follow holds a pair.
 const maskSensitiveQueryValues = (
   text: string,
   keys?: readonly string[]
 ): string =>
-  text.includes('?') && text.includes('=')
+  text.includes('=') && PAIR_SEPARATOR_REGEX.test(text)
     ? replaceSensitiveQueryValues(text, keys)
     : text
 
