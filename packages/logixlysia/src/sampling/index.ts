@@ -217,7 +217,12 @@ export const resolveSampling = (
         return 'keep'
       }
 
-      return tail && inFlight.has(key) ? 'buffer' : 'drop'
+      // A full bucket answers 'drop' so the caller never copies a record that
+      // `buffer` would throw away.
+      const buffered = buffers.get(key)?.length ?? 0
+      return tail && inFlight.has(key) && buffered < maxBuffered
+        ? 'buffer'
+        : 'drop'
     },
 
     finalize(key, outcome) {
