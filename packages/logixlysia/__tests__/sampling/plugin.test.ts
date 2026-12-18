@@ -228,6 +228,72 @@ describe('sampling through the plugin', () => {
   })
 })
 
+describe('a full tail buffer', () => {
+  const LINES_LOGGED = 5
+
+  // The getter runs each time a line's context is copied for the buffer.
+  const buildCappedApp = (
+    maxBufferedPerRequest: number,
+    transport: ReturnType<typeof createCaptureTransport>['transport']
+  ) => {
+    const copies = { duringHandler: 0, total: 0 }
+    const probe = {
+      get reads() {
+        copies.total += 1
+        return copies.total
+      }
+    }
+    const app = new Elysia()
+      .use(
+        logixlysia({
+          config: {
+            disableFileLogging: true,
+            disableInternalLogger: true,
+            sampling: {
+              head: { INFO: 0 },
+              maxBufferedPerRequest,
+              tail: { status: 500 }
+            },
+            transports: [{ log: transport }]
+          }
+        })
+      )
+      .get('/many', ({ log }) => {
+        log.mergeContext({ probe })
+        for (let line = 0; line < LINES_LOGGED; line += 1) {
+          log.info(`line ${line}`)
+        }
+        copies.duringHandler = copies.total
+        throw new HttpError(503, 'downstream')
+      })
+    return { app, copies }
+  }
+
+  test('copies no line past the cap and replays the first ones', async () => {
+    const { events, transport } = createCaptureTransport()
+    const { app, copies } = buildCappedApp(2, transport)
+
+    await app.handle(new Request('http://localhost/many'))
+
+    expect(copies.duringHandler).toBe(2)
+    expect(events.map(event => event.message)).toEqual([
+      'line 0',
+      'line 1',
+      'downstream'
+    ])
+  })
+
+  test('copies nothing when the cap is 0', async () => {
+    const { events, transport } = createCaptureTransport()
+    const { app, copies } = buildCappedApp(0, transport)
+
+    await app.handle(new Request('http://localhost/many'))
+
+    expect(copies.duringHandler).toBe(0)
+    expect(events.map(event => event.message)).toEqual(['downstream'])
+  })
+})
+
 describe('tail status and a request that ends in a logged error', () => {
   test('keeps the trail of a stream that fails after its first chunk', async () => {
     const { events, transport } = createCaptureTransport()

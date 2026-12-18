@@ -1,5 +1,6 @@
 import { LINE_SETTLED } from './context/line-settled'
 import { REQUEST_LOGGER } from './context/request-logger'
+import { WRITES_NOTHING } from './context/writes-nothing'
 import type { Logger, RequestScopedLogger } from './interfaces'
 
 /** One tool execution, as `aiTelemetry` records it. */
@@ -133,7 +134,10 @@ const foldInto = (
   }
   const total: Totals = totals.get(scope) ?? new Map()
   foldMetrics(total, metrics)
-  totals.set(scope, total)
+  // Such a logger lives as long as the process, and so would its totals.
+  if (!(WRITES_NOTHING in scope)) {
+    totals.set(scope, total)
+  }
   return Object.fromEntries(total)
 }
 
@@ -226,6 +230,10 @@ const NO_LOG: AILog = {
   mergeContext: recordNothing,
   warn: recordNothing
 }
+Object.defineProperty(NO_LOG, WRITES_NOTHING, {
+  enumerable: false,
+  value: true
+})
 
 const resolveLog = (source: AILogSource): AILog => {
   if (typeof source !== 'function') {
@@ -654,6 +662,8 @@ const toolError = (error: unknown): AIToolRun['error'] => {
  * each embedding call's tokens under `ai.embeddingTokens`:
  * `generateText({ ..., telemetry: { integrations: [aiTelemetry(log)] } })`.
  * Takes the same logger, or function that returns one, as `aiMiddleware`.
+ * Needs AI SDK 7: it implements that major's `onToolExecutionEnd` and
+ * `onEmbedEnd` hooks, and older majors name them differently.
  *
  * An embedding call that finishes after the request's line was written writes
  * its own line. A tool that does is carried by the next model call's line.
