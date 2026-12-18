@@ -369,6 +369,36 @@ describe('waitUntil', () => {
     expect(sent).toContain('from timer')
   })
 
+  test('a flush that re-arms a logging timer each time hands off only once more', async () => {
+    const promises: Promise<void>[] = []
+    let jobLog: RequestScopedLogger | undefined
+    // Caps the chain so the test ends even when it is not bounded.
+    let timersLeft = 5
+    const transport: Transport = {
+      flush: () => {
+        if (timersLeft > 0) {
+          timersLeft -= 1
+          setTimeout(() => jobLog?.info('from timer'), 2)
+        }
+      },
+      log: () => {}
+    }
+    const plugin = logixlysia({
+      config: {
+        ...baseConfig,
+        transports: [transport],
+        waitUntil: promise => promises.push(promise)
+      }
+    })
+    await plugin.runJob('job', log => {
+      jobLog = log
+    })
+    await sleep(100)
+
+    expect(promises).toHaveLength(2)
+    await Promise.all(promises)
+  })
+
   test('hands off a late line written while an earlier late flush runs', async () => {
     const gate: PromiseWithResolvers<void> = Promise.withResolvers()
     const { sent, transport } = batchingTransport(gate.promise)

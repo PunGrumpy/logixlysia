@@ -216,9 +216,16 @@ type WaitUntil = (promise: Promise<void>) => void
 
 /**
  * Inside a flush handed to `waitUntil`, and in anything it starts, holds that
- * flush, `running` until it settles.
+ * flush, `running` until it settles. `generation` is 0 for a flush started
+ * outside any such flush, and one more for a flush started from inside one.
  */
-const handOffFlushes = new AsyncLocalStorage<{ running: boolean }>()
+const handOffFlushes = new AsyncLocalStorage<{
+  generation: number
+  running: boolean
+}>()
+
+/** Lines a flush's own descendants write past this generation get no flush. */
+const LAST_LATE_FLUSH_GENERATION = 1
 
 interface RequestRecord {
   /**
@@ -658,12 +665,12 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       deadline.dispose()
     }
   }
-  const handOffFlush = (record: RequestRecord): void => {
+  const handOffFlush = (record: RequestRecord, generation = 0): void => {
     const waitUntil = record.waitUntil ?? findWaitUntil()
     if (!waitUntil) {
       return
     }
-    const flush = { running: true }
+    const flush = { generation, running: true }
     try {
       waitUntil(
         handOffFlushes.run(flush, async () => {
@@ -683,21 +690,26 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
   /**
    * A line written after the request's final one, from a body still being
    * sent, misses that line's flush. Lines written in the same tick share one.
-   * A line a transport writes while a handed-off flush runs gets none, or
-   * such a transport would be flushed without end.
+   * A line a transport writes while a handed-off flush runs gets none, and
+   * one written later by something that flush started gets one more flush
+   * at most, or a transport that logs from its flush, at once or from a
+   * timer, would be flushed without end.
    */
   const handOffLateFlush = (record: RequestRecord): void => {
+    const parent = handOffFlushes.getStore()
     if (
       !record.finalFlushHandedOff ||
       record.lateFlushQueued ||
-      handOffFlushes.getStore()?.running === true
+      parent?.running === true ||
+      (parent?.generation ?? -1) >= LAST_LATE_FLUSH_GENERATION
     ) {
       return
     }
+    const generation = parent === undefined ? 0 : parent.generation + 1
     record.lateFlushQueued = true
     queueMicrotask(() => {
       record.lateFlushQueued = false
-      handOffFlush(record)
+      handOffFlush(record, generation)
     })
   }
   const logFilter = options.config?.logFilter
