@@ -82,16 +82,11 @@ describe.each(INVALID_TIMES)('an entry logged with %s', (_name, badTime) => {
 
 const REAL_TIME_MS = 1_700_000_000_000
 
-class FractionalDate extends Date {
-  override getTime(): number {
-    return 1.5
-  }
-}
-
-class NumberForInvalidDate extends Date {
-  override getTime(): number {
-    return 1_700_000_000_000
-  }
+/** A Date whose own `getTime` lies, as a subclass override would. */
+const lyingDate = (ms: number, reported: number): Date => {
+  const date = new Date(ms)
+  Object.defineProperty(date, 'getTime', { value: () => reported })
+  return date
 }
 
 /** Sends one entry through Datadog and returns its time and any error. */
@@ -138,15 +133,30 @@ describe('an entry time that looks like a Date', () => {
     expect(Math.abs((times[0] ?? 0) - Date.now())).toBeLessThan(MAX_SKEW_MS)
   })
 
-  test('a subclass that overrides getTime still sends the batch', async () => {
-    for (const make of [
-      () => new FractionalDate(REAL_TIME_MS),
-      () => new NumberForInvalidDate(Number.NaN)
-    ]) {
-      const { errors, times } = await sendOne(make)
+  test('a getTime override that returns a fraction still sends the OTLP batch', async () => {
+    const stub = stubFetch()
+    const errors: unknown[] = []
+    try {
+      const transport = createOtlpTransport({
+        endpoint: 'https://otlp.example',
+        onError: error => errors.push(error)
+      })
+      transport.log('INFO', 'a', {}, { time: lyingDate(REAL_TIME_MS, 1.5) })
+      await transport.flush()
       expect(errors).toEqual([])
-      expect(times).toHaveLength(2)
+      expect(stub.calls).toHaveLength(1)
+      expect(stub.calls[0]?.body).toContain(`${REAL_TIME_MS}000000`)
+    } finally {
+      stub.restore()
     }
+  })
+
+  test('a getTime override that hides an invalid date still sends the batch', async () => {
+    const { errors, times } = await sendOne(() =>
+      lyingDate(Number.NaN, REAL_TIME_MS)
+    )
+    expect(errors).toEqual([])
+    expect(Math.abs((times[0] ?? 0) - Date.now())).toBeLessThan(MAX_SKEW_MS)
   })
 
   test('a Date changed to invalid before the flush keeps its original time', async () => {
