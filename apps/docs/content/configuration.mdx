@@ -88,9 +88,11 @@ These headers are typically set by reverse proxies (nginx, Caddy, Cloudflare, et
 
 Automatically redacts sensitive data from log messages, context objects, errors, and request headers before they are outputted. Redaction runs in three ways:
 
-1. **By key/header name** — a built-in, case-insensitive denylist (`authorization`, `cookie`, `x-api-key`, `password`, `secret`, `token`, `signature`, `sig`, `session`, the session cookie names `sessionid`, `jsessionid` and `phpsessid`, and more) wholly redacts the value of any matching object key or request header, regardless of what the value looks like. `-`, `_`, and camelCase variants (`x-api-key`, `x_api_key`, `xApiKey`) all match.
+1. **By key/header name** — a built-in, case-insensitive denylist (`authorization`, `cookie`, `x-api-key`, `password`, `secret`, `token`, `signature`, `sig`, `session`, the session cookie names `sessionid`, `jsessionid` and `phpsessid`, `passphrase`, `ocp-apim-subscription-key`, the card codes `cvc`, `cvv` and `cvv2`, and more) wholly redacts the value of any matching object key or request header, regardless of what the value looks like. `-`, `_`, and camelCase variants (`x-api-key`, `x_api_key`, `xApiKey`) all match.
 
-   Keys ending in `api-key`, `access-key`, `private-key`, or `signing-key` under any prefix are always masked. For example, `x-goog-api-key`, `stripeApiKey`, and `accessKey` match. Keys containing an `authorization` or `jwt` part are also always masked. In a key joined by `.`, `[ ]` or `:`, the last part is checked as a key of its own, ignoring a trailing index, so `user.password`, `payment[cvv]`, `http.request.header.cookie` and `token[0]` are masked while `k8s.secret.name` and `jwt.alg` are not. A bare `key` part is not sensitive, so `cache-key` and `idempotency-key` keep their values.
+   Keys ending in `api-key`, `access-key`, `private-key`, `signing-key`, `auth-key`, `encryption-key`, `master-key`, or `functions-key` under any prefix are always masked. For example, `x-goog-api-key`, `stripeApiKey`, `accessKey`, `X-Auth-Key` and `Ocp-Apim-Subscription-Key` match. Keys containing an `authorization` or `jwt` part are also always masked. In a key joined by `.`, `[ ]` or `:`, the last part is checked as a key of its own, ignoring a trailing index, so `user.password`, `payment[cvv]`, `http.request.header.cookie` and `token[0]` are masked while `k8s.secret.name` and `jwt.alg` are not. A bare `key` part is not sensitive, so `cache-key` and `idempotency-key` keep their values.
+
+   A name is split into words at `-`, `_` and a change from lower to upper case, and a run of capitals before a word is a word of its own. So `DBPassword`, `XSRFToken` and `myAPIKey` read as `db-password`, `xsrf-token` and `my-api-key` and are masked.
 
    A boolean, `null` or `undefined` under a built-in sensitive name is kept as it is, so `hasPassword: true` and `mfaToken: null` stay readable and keep their type. A name listed in `redactKeys` is always masked, whatever its value.
 
@@ -118,11 +120,11 @@ autoRedact: true
 
 Needs `autoRedact: true`. Without it the list masks nothing, and the plugin prints `logixlysia: redactKeys has no effect without autoRedact: true` once when you construct it.
 
-Additional key/header names to redact, extending the built-in denylist. Matching is case-insensitive and normalizes `-`, `_`, and camelCase variants. The same key-name matching also applies to query-string parameter names. Transports receive the request URL without its query string unless [`logQueryParams`](#logqueryparams) is `true`. When it is, sensitive query parameters in `request.url` are masked by name.
+Additional key/header names to redact, extending the built-in denylist. Matching is case-insensitive and splits a name into words as the built-in names are, so `db_host` also matches `DBHost`. The same key-name matching also applies to query-string parameter names. Transports receive the request URL without its query string unless [`logQueryParams`](#logqueryparams) is `true`. When it is, sensitive query parameters in `request.url` are masked by name.
 
 Each entry is one key name, matched at any depth of the record. A path is not followed: `'userId'` masks `context.userId`, and `'context.userId'` masks nothing in the plugin's records, because no key has that name. A key that holds a dot, such as a flattened `user.email`, matches as written. An entry that starts with `context.`, `request.` or `error.` makes the plugin print `logixlysia: redactKeys[0] "context.userId" is a key name, not a path; use "userId"` when you construct it.
 
-Keys containing the whole word `password`, `passwd`, or `secret`, or ending in `token` or `signature`, are always sensitive, whether written in camelCase, `snake_case`, or `kebab-case`. For example, `newPassword`, `X-CSRF-Token` and `X-Amz-Signature` match. `tokenizer` and `maxTokens` don't.
+Keys containing the whole word `password`, `passwd`, `passphrase`, or `secret`, or ending in `token` or `signature`, are always sensitive, whether written in camelCase, `snake_case`, or `kebab-case`. For example, `newPassword`, `X-CSRF-Token` and `X-Amz-Signature` match. `tokenizer` and `maxTokens` don't.
 
 - **Type:** `string[]`
 - **Default:** `undefined`
@@ -423,7 +425,11 @@ flushTimeoutMs: 2000
 
 After each request or `runJob` job finishes, the plugin flushes every transport and the file sink, bounded by `flushTimeoutMs`, and passes the promise to `waitUntil`. Pass the platform's function to keep a serverless invocation alive while the flush completes. With `flushTimeoutMs: 0`, the promise settles at once, so the platform does not wait for delivery. Leave it unset on a long-running server, where batches are sent on their interval and at shutdown.
 
-On Vercel you do not need to pass it: when `waitUntil` is unset, the plugin finds the current request's `waitUntil` by itself, the same one `@vercel/functions` exports, so each request's lines are flushed on their own instead of in larger batches. It looks the function up when the request's line is written: just after the response for an ordinary body, and when the body ends for a streamed one. If Vercel has no context for the request by then, nothing is handed over: the lines wait for a later flush, and are lost if the function freezes for good before one. A `waitUntil` you pass takes precedence. On other platforms, pass theirs.
+A line the request writes after its final one, such as `ai call finished` from a text stream still being sent, gets a flush of its own, handed to `waitUntil` the same way. Lines written in the same tick share one, and a line sampling drops hands nothing over. A line a transport writes while one of these flushes runs gets no flush of its own and waits for the batch interval; otherwise such a transport would be flushed without end. A line written after that flush settles, from a timer it started, say, gets one more flush. Lines written by what that second flush starts wait for the batch interval.
+
+On Vercel, leave `waitUntil` unset. The plugin then finds the request's `waitUntil` by itself, the one `@vercel/functions` exports, so each request's lines are flushed on their own instead of in larger batches. It hands each flush to the function it saw when the request entered the plugin, and looks one up at the hand-off only when it saw none then. That is what lets a streamed response the client cuts still hand its flush over, because the cut is seen outside the request's context. Passing the `waitUntil` exported by `@vercel/functions` loses this: that function reads the request's context at the moment it is called, and outside it registers nothing. If Vercel has no context at either moment, nothing is handed over: the lines wait for a later flush, and are lost if the function freezes for good before one. This was checked against a stub of Vercel's request context, not on a deployment.
+
+A `waitUntil` you pass takes precedence over the lookup. On other platforms, pass theirs.
 
 A [`log.fork()`](/docs/features/background-jobs#from-a-request) hands `waitUntil` a promise as soon as it starts, which settles once the fork's line is flushed or that flush reaches `flushTimeoutMs`.
 
@@ -433,9 +439,11 @@ A [`log.fork()`](/docs/features/background-jobs#from-a-request) hands `waitUntil
 A value that is not a function throws at startup.
 
 ```ts
-import { waitUntil } from '@vercel/functions'
 import logixlysia from 'logixlysia'
 import { createAxiomTransport } from 'logixlysia/axiom'
+
+// Your platform's function. Not on Vercel: leave `waitUntil` unset there.
+declare function waitUntil(promise: Promise<void>): void
 
 logixlysia({ config: { transports: [createAxiomTransport()], waitUntil } })
 ```

@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { Elysia } from 'elysia'
 import { resolveOptions, validateTimeoutMs } from './config/resolve-options'
 import {
@@ -211,8 +212,32 @@ const requestIdHeaderKey = (
   chosenRequestIds.get(setHeaders)?.get(config.header.toLowerCase())?.header ??
   config.header
 
+type WaitUntil = (promise: Promise<void>) => void
+
+/**
+ * Inside a flush handed to `waitUntil`, and in anything it starts, holds that
+ * flush, `running` until it settles. `generation` is 0 for a flush started
+ * outside any such flush, and one more for a flush started from inside one.
+ */
+const handOffFlushes = new AsyncLocalStorage<{
+  generation: number
+  running: boolean
+}>()
+
+/** Lines a flush's own descendants write past this generation get no flush. */
+const LAST_LATE_FLUSH_GENERATION = 1
+
 interface RequestRecord {
+  /**
+   * Set where the dispatch first enters the plugin and cleared when it
+   * finishes, so a later hook of the same dispatch is told from a new
+   * dispatch of the same `Request`.
+   */
+  entered: boolean
   error?: unknown
+  /** The final line is written and its flush handed over, so a later line needs its own. */
+  finalFlushHandedOff: boolean
+  lateFlushQueued: boolean
   phase: 'open' | 'streaming' | 'closed'
   scopeOpen: boolean
   seenByWrap: boolean
@@ -220,6 +245,7 @@ interface RequestRecord {
   startedAt: bigint
   streamPulled: boolean
   streamStatus?: number
+  waitUntil?: WaitUntil
 }
 
 /**
@@ -583,6 +609,9 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       requestStarts.set(request, startedAt)
     }
     const record: RequestRecord = {
+      entered: false,
+      finalFlushHandedOff: false,
+      lateFlushQueued: false,
       phase: 'open',
       scopeOpen: false,
       seenByWrap: false,
@@ -590,6 +619,27 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       streamPulled: false
     }
     records.set(request, record)
+    return record
+  }
+  const findWaitUntil = (): WaitUntil | undefined =>
+    options.config?.waitUntil ?? platformWaitUntil()
+  /**
+   * Opens the record where a request enters the plugin, and keeps the
+   * `waitUntil` seen there for its hand-offs: one may run in no request's
+   * async context, such as an abort listener, or in another's. A later hook
+   * of the same dispatch keeps a function an earlier one found.
+   */
+  const openDispatch = (request: Request): RequestRecord => {
+    const record = openRecord(request)
+    if (record.entered) {
+      record.waitUntil ??= findWaitUntil()
+      return record
+    }
+    record.entered = true
+    record.waitUntil = findWaitUntil()
+    // A `Request` handled again keeps its closed record and writes no line,
+    // so its lines are not late ones either.
+    record.finalFlushHandedOff = false
     return record
   }
   const contextStore = createRequestContextStore()
@@ -615,20 +665,52 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       deadline.dispose()
     }
   }
-  const handOffFlush = (): void => {
-    const waitUntil = options.config?.waitUntil ?? platformWaitUntil()
+  const handOffFlush = (record: RequestRecord, generation = 0): void => {
+    const waitUntil = record.waitUntil ?? findWaitUntil()
     if (!waitUntil) {
       return
     }
+    const flush = { generation, running: true }
     try {
       waitUntil(
-        flushWithinDeadline(
-          options.config?.flushTimeoutMs ?? DEFAULT_FLUSH_TIMEOUT_MS
-        )
+        handOffFlushes.run(flush, async () => {
+          try {
+            await flushWithinDeadline(
+              options.config?.flushTimeoutMs ?? DEFAULT_FLUSH_TIMEOUT_MS
+            )
+          } finally {
+            flush.running = false
+          }
+        })
       )
     } catch (error) {
       reportWaitUntilError(error, onSinkError)
     }
+  }
+  /**
+   * A line written after the request's final one, from a body still being
+   * sent, misses that line's flush. Lines written in the same tick share one.
+   * A line a transport writes while a handed-off flush runs gets none, and
+   * one written later by something that flush started gets one more flush
+   * at most, or a transport that logs from its flush, at once or from a
+   * timer, would be flushed without end.
+   */
+  const handOffLateFlush = (record: RequestRecord): void => {
+    const parent = handOffFlushes.getStore()
+    if (
+      !record.finalFlushHandedOff ||
+      record.lateFlushQueued ||
+      parent?.running === true ||
+      (parent?.generation ?? -1) >= LAST_LATE_FLUSH_GENERATION
+    ) {
+      return
+    }
+    const generation = parent === undefined ? 0 : parent.generation + 1
+    record.lateFlushQueued = true
+    queueMicrotask(() => {
+      record.lateFlushQueued = false
+      handOffFlush(record, generation)
+    })
   }
   const logFilter = options.config?.logFilter
   const hidesAccessLinePath = resolveAccessLineFilter(logFilter?.accessLine)
@@ -657,12 +739,16 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       return
     }
 
-    baseLogger.log(
+    const record = openRecord(request)
+    const outcome = baseLogger.log(
       level,
       request,
       error === undefined ? { context, message } : { context, error, message },
-      { beforeTime: openRecord(request).startedAt }
+      { beforeTime: record.startedAt }
     )
+    if (outcome === 'written') {
+      handOffLateFlush(record)
+    }
   }
 
   const logger = {
@@ -864,6 +950,8 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     givenStatus: number,
     responseHeaders?: Headers
   ): void => {
+    // Also the end of a reused Request's later dispatch, which returns below.
+    record.entered = false
     if (record.phase === 'closed') {
       return
     }
@@ -915,7 +1003,8 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     } catch (failure) {
       reportFormatError(failure, onSinkError)
     }
-    handOffFlush()
+    handOffFlush(record)
+    record.finalFlushHandedOff = true
   }
 
   /**
@@ -1046,8 +1135,10 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       reportFormatError(failure, onSinkError)
     }
     if (handOff) {
-      handOffFlush()
+      handOffFlush(record)
     }
+    // A fork's flush was handed over when it started and runs after this.
+    record.finalFlushHandedOff = true
   }
 
   const runJob = async <T>(
@@ -1067,7 +1158,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       )
     }
     const request = syntheticRequest('JOB', name)
-    const record = openRecord(request)
+    const record = openDispatch(request)
     try {
       openRequestScope(request, record, {})
     } catch (failure) {
@@ -1128,7 +1219,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
   ): Promise<void> => {
     assertForkArguments(label, fn)
     const request = syntheticRequest('JOB', label)
-    const record = openRecord(request)
+    const record = openDispatch(request)
     try {
       openRequestScope(request, record, {})
     } catch (failure) {
@@ -1136,10 +1227,9 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     }
     contextStore.pinContext(request, parentLink(parent))
     const lifetime = runForked(request, record, fn)
-    const waitUntil = options.config?.waitUntil ?? platformWaitUntil()
-    if (waitUntil) {
+    if (record.waitUntil) {
       try {
-        waitUntil(flushAfter(lifetime))
+        record.waitUntil(flushAfter(lifetime))
       } catch (error) {
         reportWaitUntilError(error, onSinkError)
       }
@@ -1179,7 +1269,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
   const wrapFetch =
     (fetch: (request: Request, server: unknown) => unknown) =>
     (request: Request, server: unknown): unknown => {
-      const record = openRecord(request)
+      const record = openDispatch(request)
       record.seenByWrap = true
       const settle = async (): Promise<unknown> => {
         let response: unknown
@@ -1251,7 +1341,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
         .as('global')
     )
     .derive(({ request, set }) => {
-      const record = openRecord(request)
+      const record = openDispatch(request)
       record.setHeaders ??= set.headers
       openRequestScope(request, record, set.headers)
       return { log: getRequestScopedLogger(request) }
@@ -1268,7 +1358,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       )
     })
     .onRequest(({ request, set, store }) => {
-      const record = openRecord(request)
+      const record = openDispatch(request)
       record.setHeaders = set.headers
       store.beforeTime = record.startedAt
       openRequestScope(request, record, set.headers)

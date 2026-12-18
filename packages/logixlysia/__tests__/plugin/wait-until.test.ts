@@ -1,13 +1,19 @@
 import { afterEach, describe, expect, mock, test } from 'bun:test'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { Elysia } from 'elysia'
 import { logixlysia } from '../../src'
 import type {
   LogLevel,
+  RequestScopedLogger,
   SinkErrorContext,
   Transport
 } from '../../src/interfaces'
 import { spyConsole } from '../_helpers/console'
 import { neverSettles } from '../_helpers/never-settles'
+import { sleep } from '../_helpers/sleep'
+import { waitFor } from '../_helpers/wait-for'
+
+const encoder = new TextEncoder()
 
 interface Delivered {
   level: LogLevel
@@ -34,6 +40,37 @@ const baseConfig = {
   disableInternalLogger: true,
   showStartupMessage: false
 } as const
+
+/** An event stream that sends one event, then waits until the client leaves. */
+const waitingEventStream = (): Response =>
+  new Response(
+    new ReadableStream<Uint8Array>({
+      pull: async controller => {
+        controller.enqueue(encoder.encode('data: a\n\n'))
+        await neverSettles()
+      }
+    }),
+    { headers: { 'content-type': 'text/event-stream' } }
+  )
+
+const loggingEnricherPlugin = (promises: Promise<void>[]) => {
+  const { transport } = batchingTransport()
+  const plugin = logixlysia({
+    config: {
+      ...baseConfig,
+      enrichers: [
+        {
+          response: ({ request }) => {
+            plugin.store.logger.info(request, 'from enricher')
+          }
+        }
+      ],
+      transports: [transport],
+      waitUntil: promise => promises.push(promise)
+    }
+  })
+  return plugin
+}
 
 describe('waitUntil', () => {
   test("hands a flush that delivers the request's lines to waitUntil", async () => {
@@ -202,6 +239,231 @@ describe('waitUntil', () => {
     }
   })
 
+  test('flushes a line written after the access line', async () => {
+    const { sent, transport } = batchingTransport()
+    const promises: Promise<void>[] = []
+    const app = new Elysia()
+      .use(
+        logixlysia({
+          config: {
+            ...baseConfig,
+            transports: [transport],
+            waitUntil: promise => promises.push(promise)
+          }
+        })
+      )
+      .get('/x', ({ log }) => {
+        let pulls = 0
+        const body = new ReadableStream<Uint8Array>({
+          pull: controller => {
+            pulls += 1
+            if (pulls === 1) {
+              controller.enqueue(encoder.encode('a'))
+              return
+            }
+            log.info('late line')
+            controller.close()
+          }
+        })
+        return new Response(body, { headers: { 'content-type': 'text/plain' } })
+      })
+
+    const response = await app.handle(new Request('http://localhost/x'))
+    expect(promises).toHaveLength(1)
+    await promises[0]
+    expect(await response.text()).toBe('a')
+    await Promise.all(promises)
+    expect(sent.filter(record => record.message === 'late line')).toHaveLength(
+      1
+    )
+  })
+
+  test('hands off once for several late lines written together', async () => {
+    const { sent, transport } = batchingTransport()
+    const promises: Promise<void>[] = []
+    const plugin = logixlysia({
+      config: {
+        ...baseConfig,
+        transports: [transport],
+        waitUntil: promise => promises.push(promise)
+      }
+    })
+    let late: (() => void) | undefined
+    await plugin.runJob('job', log => {
+      late = () => {
+        log.info('late one')
+        log.info('late two')
+      }
+    })
+    expect(promises).toHaveLength(1)
+    await promises[0]
+    late?.()
+    await sleep(0)
+    expect(promises).toHaveLength(2)
+    await Promise.all(promises)
+    expect(
+      sent.filter(record => record.message.startsWith('late'))
+    ).toHaveLength(2)
+  })
+
+  test('a flush that logs does not hand off again and again', async () => {
+    const promises: Promise<void>[] = []
+    let jobLog: RequestScopedLogger | undefined
+    const transport: Transport = {
+      flush: async () => {
+        await sleep(1)
+        jobLog?.info('from flush')
+      },
+      log: () => {}
+    }
+    const plugin = logixlysia({
+      config: {
+        ...baseConfig,
+        transports: [transport],
+        waitUntil: promise => promises.push(promise)
+      }
+    })
+    await plugin.runJob('job', log => {
+      jobLog = log
+    })
+    jobLog?.info('late')
+    await sleep(100)
+    expect(promises).toHaveLength(2)
+    await Promise.all(promises)
+  })
+
+  test('hands off a late line a timer started by a flush writes after it settles', async () => {
+    const promises: Promise<void>[] = []
+    const buffered: string[] = []
+    const sent: string[] = []
+    let jobLog: RequestScopedLogger | undefined
+    let timerStarted = false
+    const transport: Transport = {
+      flush: () => {
+        sent.push(...buffered.splice(0))
+        if (!timerStarted) {
+          timerStarted = true
+          setTimeout(() => jobLog?.info('from timer'), 5)
+        }
+      },
+      log: (_level, message) => {
+        buffered.push(message)
+      }
+    }
+    const plugin = logixlysia({
+      config: {
+        ...baseConfig,
+        transports: [transport],
+        waitUntil: promise => promises.push(promise)
+      }
+    })
+    await plugin.runJob('job', log => {
+      jobLog = log
+    })
+    await promises[0]
+    await waitFor(() => buffered.includes('from timer'))
+    await sleep(0)
+
+    expect(promises).toHaveLength(2)
+    await Promise.all(promises)
+    expect(sent).toContain('from timer')
+  })
+
+  test('a flush that re-arms a logging timer each time hands off only once more', async () => {
+    const promises: Promise<void>[] = []
+    let jobLog: RequestScopedLogger | undefined
+    // Caps the chain so the test ends even when it is not bounded.
+    let timersLeft = 5
+    const transport: Transport = {
+      flush: () => {
+        if (timersLeft > 0) {
+          timersLeft -= 1
+          setTimeout(() => jobLog?.info('from timer'), 2)
+        }
+      },
+      log: () => {}
+    }
+    const plugin = logixlysia({
+      config: {
+        ...baseConfig,
+        transports: [transport],
+        waitUntil: promise => promises.push(promise)
+      }
+    })
+    await plugin.runJob('job', log => {
+      jobLog = log
+    })
+    await sleep(100)
+
+    expect(promises).toHaveLength(2)
+    await Promise.all(promises)
+  })
+
+  test('hands off a late line written while an earlier late flush runs', async () => {
+    const gate: PromiseWithResolvers<void> = Promise.withResolvers()
+    const { sent, transport } = batchingTransport(gate.promise)
+    const promises: Promise<void>[] = []
+    const plugin = logixlysia({
+      config: {
+        ...baseConfig,
+        transports: [transport],
+        waitUntil: promise => promises.push(promise)
+      }
+    })
+    let jobLog: RequestScopedLogger | undefined
+    await plugin.runJob('job', log => {
+      jobLog = log
+    })
+    jobLog?.info('late one')
+    await sleep(0)
+    jobLog?.info('late two')
+    await sleep(0)
+    expect(promises).toHaveLength(3)
+    gate.resolve()
+    await Promise.all(promises)
+    expect(sent.filter(record => record.message === 'late two')).toHaveLength(1)
+  })
+
+  test('a line a response enricher writes adds no hand-off to a request', async () => {
+    const promises: Promise<void>[] = []
+    const app = new Elysia()
+      .use(loggingEnricherPlugin(promises))
+      .get('/x', () => 'ok')
+    await app.handle(new Request('http://localhost/x'))
+    await sleep(0)
+    expect(promises).toHaveLength(1)
+    await Promise.all(promises)
+  })
+
+  test('a line a response enricher writes adds no hand-off to a job', async () => {
+    const promises: Promise<void>[] = []
+    await loggingEnricherPlugin(promises).runJob('job', () => {})
+    await sleep(0)
+    expect(promises).toHaveLength(1)
+    await Promise.all(promises)
+  })
+
+  test('a late line that sampling drops hands off nothing', async () => {
+    const { transport } = batchingTransport()
+    const promises: Promise<void>[] = []
+    const plugin = logixlysia({
+      config: {
+        ...baseConfig,
+        sampling: { head: { INFO: 0 } },
+        transports: [transport],
+        waitUntil: promise => promises.push(promise)
+      }
+    })
+    let jobLog: RequestScopedLogger | undefined
+    await plugin.runJob('job', log => {
+      jobLog = log
+    })
+    jobLog?.info('dropped')
+    await sleep(0)
+    expect(promises).toHaveLength(1)
+    await Promise.all(promises)
+  })
+
   test('without waitUntil nothing is flushed per request', async () => {
     const { sent, transport } = batchingTransport(Promise.resolve())
     const app = new Elysia()
@@ -228,6 +490,34 @@ const stubPlatformWaitUntil = () => {
   }
   stubRequestContext({ get: () => context })
   return promises
+}
+
+/**
+ * Like the real one, the context belongs to the request's async context: code
+ * that runs outside it, such as an abort listener, gets no `waitUntil`.
+ */
+const stubScopedPlatformWaitUntil = () => {
+  const storage = new AsyncLocalStorage<{
+    waitUntil: (promise: Promise<void>) => void
+  }>()
+  stubRequestContext({ get: () => storage.getStore() })
+  const promises: Promise<void>[] = []
+  const handedTo: string[] = []
+  const inInvocation = <T>(invocation: string, run: () => T): T =>
+    storage.run(
+      {
+        waitUntil: promise => {
+          promises.push(promise)
+          handedTo.push(invocation)
+        }
+      },
+      run
+    )
+  const handle =
+    (app: { handle: (request: Request) => Promise<Response> }) =>
+    (request: Request): Promise<Response> =>
+      inInvocation('request', () => app.handle(request))
+  return { handedTo, handle, inInvocation, promises }
 }
 
 describe('waitUntil from the request context', () => {
@@ -280,6 +570,148 @@ describe('waitUntil from the request context', () => {
     expect(promises).toHaveLength(2)
     await Promise.all(promises)
     expect(sent.filter(record => record.message === 'in fork')).toHaveLength(1)
+  })
+
+  test('hands over a flush when the client cuts an event stream', async () => {
+    const { handle, promises } = stubScopedPlatformWaitUntil()
+    const { sent, transport } = batchingTransport()
+    const app = new Elysia()
+      .use(logixlysia({ config: { ...baseConfig, transports: [transport] } }))
+      .get(
+        '/s',
+        () =>
+          new Response(
+            new ReadableStream<Uint8Array>({
+              pull: async controller => {
+                controller.enqueue(encoder.encode('data: a\n\n'))
+                await neverSettles()
+              }
+            }),
+            { headers: { 'content-type': 'text/event-stream' } }
+          )
+      )
+    const controller = new AbortController()
+    const response = await handle(app)(
+      new Request('http://localhost/s', { signal: controller.signal })
+    )
+    await response.body?.getReader().read()
+    expect(promises).toHaveLength(0)
+    controller.abort()
+    await waitFor(() => promises.length > 0)
+
+    expect(promises).toHaveLength(1)
+    await Promise.all(promises)
+    expect(sent).toHaveLength(1)
+  })
+
+  test('hands over a flush when the client cuts a generator', async () => {
+    const { handle, promises } = stubScopedPlatformWaitUntil()
+    const { sent, transport } = batchingTransport()
+    const app = new Elysia()
+      .use(logixlysia({ config: { ...baseConfig, transports: [transport] } }))
+      .get('/s', async function* waitForever() {
+        yield 'a'
+        await neverSettles()
+      })
+    const controller = new AbortController()
+    const response = await handle(app)(
+      new Request('http://localhost/s', { signal: controller.signal })
+    )
+    await response.body?.getReader().read()
+    expect(promises).toHaveLength(0)
+    controller.abort()
+    await waitFor(() => promises.length > 0)
+
+    expect(promises).toHaveLength(1)
+    await Promise.all(promises)
+    expect(sent).toHaveLength(1)
+  })
+
+  test('a request logged to before its invocation hands over to that invocation', async () => {
+    const { handle, promises } = stubScopedPlatformWaitUntil()
+    const { sent, transport } = batchingTransport()
+    const plugin = logixlysia({
+      config: { ...baseConfig, transports: [transport] }
+    })
+    const app = new Elysia().use(plugin).get('/x', () => 'ok')
+    const request = new Request('http://localhost/x')
+    plugin.store.logger.info(request, 'before')
+
+    await handle(app)(request)
+    expect(promises).toHaveLength(1)
+    await Promise.all(promises)
+    expect(sent).toHaveLength(2)
+  })
+
+  // A reused Request gets no line of its own the second time; its lines must
+  // not reach the first invocation, nor add hand-offs.
+  test('a Request handled again hands nothing to the earlier invocation', async () => {
+    const { handedTo, inInvocation, promises } = stubScopedPlatformWaitUntil()
+    const { transport } = batchingTransport()
+    const app = new Elysia()
+      .use(logixlysia({ config: { ...baseConfig, transports: [transport] } }))
+      .get('/x', async ({ log }) => {
+        log.info('in route')
+        await sleep(0)
+        log.info('a tick later')
+        return 'ok'
+      })
+    const request = new Request('http://localhost/x')
+
+    await inInvocation('A', () => app.handle(request))
+    await inInvocation('B', () => app.handle(request))
+    await sleep(0)
+    expect(handedTo).toEqual(['A'])
+    await Promise.all(promises)
+  })
+
+  test("a cut seen in another request's context hands over to its own request", async () => {
+    const { handedTo, inInvocation, promises } = stubScopedPlatformWaitUntil()
+    const { transport } = batchingTransport()
+    const app = new Elysia()
+      .use(logixlysia({ config: { ...baseConfig, transports: [transport] } }))
+      .get('/s', () => waitingEventStream())
+    const controller = new AbortController()
+    const response = await inInvocation('A', () =>
+      app.handle(
+        new Request('http://localhost/s', { signal: controller.signal })
+      )
+    )
+    await response.body?.getReader().read()
+    inInvocation('B', () => controller.abort())
+    await waitFor(() => promises.length > 0)
+
+    expect(handedTo).toEqual(['A'])
+    await Promise.all(promises)
+  })
+
+  test('a context seen only as the request enters still gets a cut stream its flush', async () => {
+    const promises: Promise<void>[] = []
+    const context = {
+      waitUntil: (promise: Promise<void>) => promises.push(promise)
+    }
+    let lookups = 0
+    stubRequestContext({
+      get: () => {
+        lookups += 1
+        return lookups === 1 ? context : undefined
+      }
+    })
+    const { sent, transport } = batchingTransport()
+    const app = new Elysia()
+      .use(logixlysia({ config: { ...baseConfig, transports: [transport] } }))
+      .get('/s', () => waitingEventStream())
+    const controller = new AbortController()
+    const response = await app.handle(
+      new Request('http://localhost/s', { signal: controller.signal })
+    )
+    await response.body?.getReader().read()
+    controller.abort()
+    await waitFor(() => promises.length > 0)
+
+    expect(promises).toHaveLength(1)
+    await Promise.all(promises)
+    expect(sent).toHaveLength(1)
   })
 
   test('a configured waitUntil wins over the context', async () => {
