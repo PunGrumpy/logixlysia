@@ -47,7 +47,9 @@ const app = new Elysia()
 | `DD_HOSTNAME` | No | `hostname` on each log; omitted when unset |
 | `DD_ENV` | No | Sent in `ddtags` as `env:<value>` |
 | `DD_VERSION` | No | Sent in `ddtags` as `version:<value>` |
-| `DD_TAGS` | No | Extra `ddtags`, as `key:value` pairs separated by commas or spaces. `DD_ENV` and `DD_VERSION` win over an `env` or `version` entry here |
+| `DD_TAGS` | No | Extra `ddtags`, as `key:value` pairs separated by commas or spaces. `DD_ENV`, `DD_VERSION` and the `DD_GIT_*` variables win over the same entry here |
+| `DD_GIT_COMMIT_SHA` | No | Sent in `ddtags` as `git.commit.sha:<value>`. See [Source code links](#source-code-links) |
+| `DD_GIT_REPOSITORY_URL` | No | Sent in `ddtags` as `git.repository_url:<value>`, without any credentials in the URL |
 
 ## Options
 
@@ -65,7 +67,7 @@ const datadog = createDatadogTransport({
 | `service` | `string` | `logixlysia` | `service` facet. Falls back to `DD_SERVICE`, then the plugin's `service`, then `logixlysia` |
 | `source` | `string` | `logixlysia` | `ddsource` facet |
 | `hostname` | `string` | `DD_HOSTNAME` | Reported hostname |
-| `tags` | `Record<string, string>` | — | Rendered into `ddtags` as `key:value` pairs, merged over the tags from `DD_TAGS`, `DD_ENV` and `DD_VERSION`. The option wins per key |
+| `tags` | `Record<string, string>` | — | Rendered into `ddtags` as `key:value` pairs, merged over the tags from `DD_TAGS`, `DD_ENV`, `DD_VERSION` and the git variables. The option wins per key |
 
 Plus the shared options in the [overview table](/docs/adapters/overview#shared-behavior).
 
@@ -85,6 +87,15 @@ Logs post to `https://http-intake.logs.{site}/api/v2/logs`:
 ## Trace correlation
 
 When the record carries `context.trace_id`, from an active OpenTelemetry span or the `traceparent` enricher (see [OpenTelemetry](/docs/integrations/otel)), the adapter sends it as top-level `trace_id`. With an active span it also sends `context.span_id` as top-level `span_id`. Datadog uses these two attributes to link the log to its trace. With the enricher alone the request has no span of its own, so only `trace_id` is sent. An id that is not a valid W3C trace or span id is left out. A sent `trace_id` overwrites a `trace_id` meta field, and it replaces a `span_id` meta field with the span id from the context, or drops that field when the context has no valid span id, so the two ids always come from the same place.
+
+## Source code links
+
+Datadog links a stack trace in a log to the lines of your repository when the log carries the `git.commit.sha` and `git.repository_url` tags and the [source code integration](https://docs.datadoghq.com/source_code/) is set up. The adapter sends both in `ddtags`:
+
+- **`git.commit.sha`** comes from `DD_GIT_COMMIT_SHA`. Without it, a record that carries `context.deployment.commit` from [`deploymentEnricher()`](/docs/features/enrichers#deploymentenricher) is tagged with that commit.
+- **`git.repository_url`** comes from `DD_GIT_REPOSITORY_URL`. Without it, the adapter builds the URL from GitHub Actions' `GITHUB_SERVER_URL` and `GITHUB_REPOSITORY`, and then from Vercel's `VERCEL_GIT_REPO_OWNER` and `VERCEL_GIT_REPO_SLUG` when `VERCEL_GIT_PROVIDER` is `github`, `gitlab` or `bitbucket`. A `git.repository_url` entry in `DD_TAGS` wins over these guesses. A user name or token in the URL, as in `https://ci:token@github.com/acme/api`, is left out.
+
+A `git.commit.sha` or `git.repository_url` key in the `tags` option wins over every source.
 
 ## Troubleshooting
 
