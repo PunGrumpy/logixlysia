@@ -4,8 +4,6 @@ import { redact } from '../../src/utils/redact'
 const MASKED = [
   'passphrase',
   'ssh_passphrase',
-  'pwd',
-  'credentials',
   'cvc',
   'cvv2',
   'encryption_key',
@@ -30,7 +28,12 @@ const KEPT = [
   'idempotency_key',
   'master',
   'subscription',
-  'functions'
+  'functions',
+  'pwd',
+  'PWD',
+  'credentials',
+  'subscriptionKey',
+  'subscription_key'
 ]
 
 const asRecord = (keys: readonly string[]): Record<string, string> =>
@@ -45,5 +48,30 @@ describe('credential names', () => {
   test.each(KEPT)('%s keeps its value', key => {
     const result = redact(asRecord([key])) as Record<string, unknown>
     expect(result[key]).toBe('value-1234')
+  })
+
+  test('credentials keeps a Fetch mode and masks only the secret inside an object', () => {
+    expect(redact({ credentials: 'include' })).toEqual({
+      credentials: 'include'
+    })
+    expect(
+      redact({ credentials: { provider: 'oauth', accessToken: 'abc12345' } })
+    ).toEqual({
+      credentials: { provider: 'oauth', accessToken: '[REDACTED]' }
+    })
+  })
+
+  test('pwd keeps a working directory', () => {
+    expect(redact({ pwd: '/srv/app', PWD: '/srv/app' })).toEqual({
+      pwd: '/srv/app',
+      PWD: '/srv/app'
+    })
+  })
+
+  test('Ocp-Apim-Subscription-Key is masked in Headers', () => {
+    const headers = redact(
+      new Headers({ 'Ocp-Apim-Subscription-Key': 'value-1234' })
+    ) as Headers
+    expect(headers.get('ocp-apim-subscription-key')).not.toBe('value-1234')
   })
 })
