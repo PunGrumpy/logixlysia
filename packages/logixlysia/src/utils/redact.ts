@@ -1813,10 +1813,7 @@ const walker = {
       })
     }
     defineOwn('message', toText(message))
-    defineOwn(
-      'name',
-      typeof name === 'string' || name === undefined ? name : toText(name)
-    )
+    defineOwn('name', name === undefined ? name : toText(name))
     if (stack !== undefined) {
       defineOwn('stack', toText(stack))
     }

@@ -410,3 +410,35 @@ describe('redact with a Proxy whose hidden length is huge', () => {
     expect(out).toBe('[Unserializable]')
   })
 })
+
+describe('redact with an error name', () => {
+  test('masks a secret in a string name', () => {
+    const error = new Error('x')
+    error.name = 'Bearer abcdefgh12345678'
+
+    expect(redact(error).name).toBe(redact('Bearer abcdefgh12345678'))
+  })
+
+  test('masks an email in a string name', () => {
+    const error = new Error('x')
+    error.name = 'alice@example.com'
+
+    expect(redact(error).name).not.toContain('alice@example.com')
+  })
+
+  test.each([
+    ['a TypeError', () => new TypeError('x'), 'TypeError'],
+    [
+      'a subclass name',
+      () => new ThrowingMessageError(),
+      'ThrowingMessageError'
+    ],
+    [
+      'ValidationError',
+      () => Object.assign(new Error('x'), { name: 'ValidationError' }),
+      'ValidationError'
+    ]
+  ])('keeps %s', (_, make, name) => {
+    expect(redact(make()).name).toBe(name)
+  })
+})
