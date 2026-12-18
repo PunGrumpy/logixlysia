@@ -1503,10 +1503,10 @@ const walker = {
     rules?: RedactRules
   ): Error & Record<string, unknown> => {
     // Libraries set `message` to an object; sinks expect text.
-    const toText = (raw: unknown): string =>
-      typeof raw === 'string'
-        ? redactText(raw, rules)
-        : stringifyForLog(walker.value(raw, inProgress, rules))
+    const toText = (raw: unknown): string => {
+      const walked = walker.value(raw, inProgress, rules)
+      return typeof walked === 'string' ? walked : stringifyForLog(walked)
+    }
     // Each read once: a getter may throw, or return something else next time.
     const message = readOrUnserializable(() => originalError.message)
     const name = readOrUnserializable(() => originalError.name)

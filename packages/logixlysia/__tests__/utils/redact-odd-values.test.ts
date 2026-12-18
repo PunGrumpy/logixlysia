@@ -285,3 +285,29 @@ describe('redact with an error whose own fields cannot be read', () => {
     expect(redact(errorProxy('ownKeys')).message).toBe('boom')
   })
 })
+
+describe('redact with an error message that walks to a string', () => {
+  test('writes a message that is the error itself as [Circular]', () => {
+    const error = new Error('placeholder')
+    ;(error as { message: unknown }).message = error
+    expect(redact(error).message).toBe('[Circular]')
+  })
+
+  test('writes a message whose toJSON throws as [Unserializable]', () => {
+    const error = new Error('placeholder')
+    ;(error as { message: unknown }).message = {
+      toJSON() {
+        throw new Error('no json')
+      }
+    }
+    expect(redact(error).message).toBe('[Unserializable]')
+  })
+
+  test('writes a boxed string message without quotes', () => {
+    const error = new Error('placeholder')
+    ;(error as { message: unknown }).message = new Object(
+      'mail alice@example.com'
+    )
+    expect(redact(error).message).toBe('mail [REDACTED]')
+  })
+})
