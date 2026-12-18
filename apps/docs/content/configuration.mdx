@@ -439,8 +439,9 @@ A value that is not a function throws at startup.
 ```ts
 import logixlysia from 'logixlysia'
 import { createAxiomTransport } from 'logixlysia/axiom'
+
 // Your platform's function. Not on Vercel: leave `waitUntil` unset there.
-import { waitUntil } from './platform'
+declare function waitUntil(promise: Promise<void>): void
 
 logixlysia({ config: { transports: [createAxiomTransport()], waitUntil } })
 ```

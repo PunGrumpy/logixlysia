@@ -551,11 +551,12 @@ describe('waitUntil from the request context', () => {
   test('a request logged to before its invocation hands over to that invocation', async () => {
     const { handle, promises } = stubScopedPlatformWaitUntil()
     const { sent, transport } = batchingTransport()
-    const app = new Elysia()
-      .use(logixlysia({ config: { ...baseConfig, transports: [transport] } }))
-      .get('/x', () => 'ok')
+    const plugin = logixlysia({
+      config: { ...baseConfig, transports: [transport] }
+    })
+    const app = new Elysia().use(plugin).get('/x', () => 'ok')
     const request = new Request('http://localhost/x')
-    app.store.logger.info(request, 'before')
+    plugin.store.logger.info(request, 'before')
 
     await handle(app)(request)
     expect(promises).toHaveLength(1)
