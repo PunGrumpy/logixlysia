@@ -218,6 +218,12 @@ type WaitUntil = (promise: Promise<void>) => void
 const handOffFlushes = new AsyncLocalStorage<true>()
 
 interface RequestRecord {
+  /**
+   * Set where the dispatch first enters the plugin and cleared when it
+   * finishes, so a later hook of the same dispatch is told from a new
+   * dispatch of the same `Request`.
+   */
+  entered: boolean
   error?: unknown
   /** The final line is written and its flush handed over, so a later line needs its own. */
   finalFlushHandedOff: boolean
@@ -593,6 +599,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       requestStarts.set(request, startedAt)
     }
     const record: RequestRecord = {
+      entered: false,
       finalFlushHandedOff: false,
       lateFlushQueued: false,
       phase: 'open',
@@ -607,14 +614,22 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
   const findWaitUntil = (): WaitUntil | undefined =>
     options.config?.waitUntil ?? platformWaitUntil()
   /**
-   * Opens the record where a request enters the plugin. The `waitUntil` seen
-   * here is kept for a hand-off that runs outside the request's async
-   * context, such as an abort listener, where the platform gives none. A
-   * `Request` handled again gets the new invocation's.
+   * Opens the record where a request enters the plugin, and keeps the
+   * `waitUntil` seen there for its hand-offs: one may run in no request's
+   * async context, such as an abort listener, or in another's. A later hook
+   * of the same dispatch keeps a function an earlier one found.
    */
   const openDispatch = (request: Request): RequestRecord => {
     const record = openRecord(request)
+    if (record.entered) {
+      record.waitUntil ??= findWaitUntil()
+      return record
+    }
+    record.entered = true
     record.waitUntil = findWaitUntil()
+    // A `Request` handled again keeps its closed record and writes no line,
+    // so its lines are not late ones either.
+    record.finalFlushHandedOff = false
     return record
   }
   const contextStore = createRequestContextStore()
@@ -641,7 +656,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     }
   }
   const handOffFlush = (record: RequestRecord): void => {
-    const waitUntil = findWaitUntil() ?? record.waitUntil
+    const waitUntil = record.waitUntil ?? findWaitUntil()
     if (!waitUntil) {
       return
     }
@@ -915,6 +930,8 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     givenStatus: number,
     responseHeaders?: Headers
   ): void => {
+    // Also the end of a reused Request's later dispatch, which returns below.
+    record.entered = false
     if (record.phase === 'closed') {
       return
     }

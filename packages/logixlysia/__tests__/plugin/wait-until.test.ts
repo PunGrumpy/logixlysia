@@ -41,6 +41,18 @@ const baseConfig = {
   showStartupMessage: false
 } as const
 
+/** An event stream that sends one event, then waits until the client leaves. */
+const waitingEventStream = (): Response =>
+  new Response(
+    new ReadableStream<Uint8Array>({
+      pull: async controller => {
+        controller.enqueue(encoder.encode('data: a\n\n'))
+        await neverSettles()
+      }
+    }),
+    { headers: { 'content-type': 'text/event-stream' } }
+  )
+
 const loggingEnricherPlugin = (promises: Promise<void>[]) => {
   const { transport } = batchingTransport()
   const plugin = logixlysia({
@@ -564,13 +576,17 @@ describe('waitUntil from the request context', () => {
     expect(sent).toHaveLength(2)
   })
 
-  test('a Request handled again hands over to the new invocation', async () => {
+  // A reused Request gets no line of its own the second time; its lines must
+  // not reach the first invocation, nor add hand-offs.
+  test('a Request handled again hands nothing to the earlier invocation', async () => {
     const { handedTo, inInvocation, promises } = stubScopedPlatformWaitUntil()
     const { transport } = batchingTransport()
     const app = new Elysia()
       .use(logixlysia({ config: { ...baseConfig, transports: [transport] } }))
-      .get('/x', ({ log }) => {
+      .get('/x', async ({ log }) => {
         log.info('in route')
+        await sleep(0)
+        log.info('a tick later')
         return 'ok'
       })
     const request = new Request('http://localhost/x')
@@ -578,8 +594,57 @@ describe('waitUntil from the request context', () => {
     await inInvocation('A', () => app.handle(request))
     await inInvocation('B', () => app.handle(request))
     await sleep(0)
-    expect(handedTo).toEqual(['A', 'B'])
+    expect(handedTo).toEqual(['A'])
     await Promise.all(promises)
+  })
+
+  test("a cut seen in another request's context hands over to its own request", async () => {
+    const { handedTo, inInvocation, promises } = stubScopedPlatformWaitUntil()
+    const { transport } = batchingTransport()
+    const app = new Elysia()
+      .use(logixlysia({ config: { ...baseConfig, transports: [transport] } }))
+      .get('/s', () => waitingEventStream())
+    const controller = new AbortController()
+    const response = await inInvocation('A', () =>
+      app.handle(
+        new Request('http://localhost/s', { signal: controller.signal })
+      )
+    )
+    await response.body?.getReader().read()
+    inInvocation('B', () => controller.abort())
+    await waitFor(() => promises.length > 0)
+
+    expect(handedTo).toEqual(['A'])
+    await Promise.all(promises)
+  })
+
+  test('a context seen only as the request enters still gets a cut stream its flush', async () => {
+    const promises: Promise<void>[] = []
+    const context = {
+      waitUntil: (promise: Promise<void>) => promises.push(promise)
+    }
+    let lookups = 0
+    stubRequestContext({
+      get: () => {
+        lookups += 1
+        return lookups === 1 ? context : undefined
+      }
+    })
+    const { sent, transport } = batchingTransport()
+    const app = new Elysia()
+      .use(logixlysia({ config: { ...baseConfig, transports: [transport] } }))
+      .get('/s', () => waitingEventStream())
+    const controller = new AbortController()
+    const response = await app.handle(
+      new Request('http://localhost/s', { signal: controller.signal })
+    )
+    await response.body?.getReader().read()
+    controller.abort()
+    await waitFor(() => promises.length > 0)
+
+    expect(promises).toHaveLength(1)
+    await Promise.all(promises)
+    expect(sent).toHaveLength(1)
   })
 
   test('a configured waitUntil wins over the context', async () => {
