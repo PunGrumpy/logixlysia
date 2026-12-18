@@ -617,6 +617,79 @@ describe('logixlysia/datadog', () => {
         'git.repository_url:https://github.com/acme/api'
       )
     })
+
+    test.each<
+      [
+        string,
+        Record<string, string>,
+        Record<string, string> | undefined,
+        string
+      ]
+    >([
+      [
+        'a URL with no scheme',
+        { DD_GIT_REPOSITORY_URL: 'ci:s3cret@github.com/acme/api' },
+        undefined,
+        'github.com/acme/api'
+      ],
+      [
+        'a password with a raw @',
+        { DD_GIT_REPOSITORY_URL: 'https://ci:s3cret@part@github.com/acme/api' },
+        undefined,
+        'https://github.com/acme/api'
+      ],
+      [
+        'a GITHUB_SERVER_URL with no scheme',
+        {
+          GITHUB_REPOSITORY: 'acme/api',
+          GITHUB_SERVER_URL: 'ci:s3cret@github.com'
+        },
+        undefined,
+        'github.com/acme/api'
+      ],
+      [
+        'DD_TAGS',
+        { DD_TAGS: 'git.repository_url:https://ci:s3cret@github.com/acme/api' },
+        undefined,
+        'https://github.com/acme/api'
+      ],
+      [
+        'the tags option',
+        {},
+        { 'git.repository_url': 'https://ci:s3cret@github.com/acme/api' },
+        'https://github.com/acme/api'
+      ]
+    ])('credentials are left out of %s', async (_name, env, tags, url) => {
+      const event = await sentEvent(env, tags)
+      expect(event?.ddtags).toBe(`git.repository_url:${url}`)
+    })
+
+    test.each([
+      ['a comma', 'abc,env:staging'],
+      ['whitespace', 'abc env:staging']
+    ])('a commit with %s is left out', async (_name, commit) => {
+      const fromEnv = await sentEvent({
+        DD_ENV: 'prod',
+        DD_GIT_COMMIT_SHA: commit
+      })
+      expect(fromEnv?.ddtags).toBe('env:prod')
+      const fromRecord = await sentEvent({ DD_ENV: 'prod' }, undefined, {
+        context: { deployment: { commit } }
+      })
+      expect(fromRecord?.ddtags).toBe('env:prod')
+    })
+
+    test('a repository URL with a comma is left out and adds no tag', async () => {
+      const event = await sentEvent(
+        {
+          DD_GIT_REPOSITORY_URL:
+            'https://github.com/acme/api,git.commit.sha:pinned'
+        },
+        undefined,
+        DEPLOYED
+      )
+      expect(event?.ddtags).toBe(`git.commit.sha:${COMMIT}`)
+    })
   })
 
   describe('trace correlation', () => {

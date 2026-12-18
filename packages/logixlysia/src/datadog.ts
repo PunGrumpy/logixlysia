@@ -229,7 +229,22 @@ const VERCEL_GIT_HOSTS: Record<string, string> = {
   github: 'https://github.com',
   gitlab: 'https://gitlab.com'
 }
-const URL_USERINFO = /^(?<scheme>[a-z][a-z0-9+.-]*:\/\/)[^/?#@]*@/iu
+const URL_SCHEME = /^[a-z][a-z0-9+.-]*:\/\//iu
+const PATH_START = /[/?#]/u
+const TAG_SEPARATOR = /[\s,]/u
+
+// A value with a separator in it would add tags of its own.
+const isTagValue = (value: unknown): value is string =>
+  typeof value === 'string' && value !== '' && !TAG_SEPARATOR.test(value)
+
+// Cut at the last `@` before the path, as a password can hold a raw `@`.
+const withoutUserinfo = (url: string): string => {
+  const scheme = URL_SCHEME.exec(url)?.[0] ?? ''
+  const rest = url.slice(scheme.length)
+  const pathStart = rest.search(PATH_START)
+  const at = rest.lastIndexOf('@', pathStart === -1 ? undefined : pathStart)
+  return at === -1 ? url : `${scheme}${rest.slice(at + 1)}`
+}
 
 const platformRepositoryUrl = (): string | undefined => {
   const githubServer = envString('GITHUB_SERVER_URL')
@@ -245,7 +260,9 @@ const platformRepositoryUrl = (): string | undefined => {
     : undefined
 }
 
-const renderTags = (tags: Record<string, string> = {}): string => {
+const renderTags = (
+  tags: Record<string, string> = {}
+): { ddtags: string; hasCommit: boolean } => {
   // Keyed by tag key so each later source wins per key and keeps the
   // first source's position.
   const merged = new Map<string, string>()
@@ -272,14 +289,34 @@ const renderTags = (tags: Record<string, string> = {}): string => {
     envString('DD_GIT_REPOSITORY_URL') ??
     (merged.has(GIT_REPOSITORY_TAG) ? undefined : platformRepositoryUrl())
   if (repository) {
-    // A clone URL can hold a token, and ddtags go out on every log.
-    const url = repository.replace(URL_USERINFO, '$<scheme>')
-    merged.set(GIT_REPOSITORY_TAG, `${GIT_REPOSITORY_TAG}:${url}`)
+    merged.set(GIT_REPOSITORY_TAG, `${GIT_REPOSITORY_TAG}:${repository}`)
   }
   for (const [key, value] of Object.entries(tags)) {
     merged.set(key, `${key}:${value}`)
   }
-  return [...merged.values()].join(',')
+  // Checked once every source is merged, so a hand-written tag is covered.
+  const sentCommit = merged
+    .get(GIT_COMMIT_TAG)
+    ?.slice(GIT_COMMIT_TAG.length + 1)
+  if (sentCommit !== undefined && !isTagValue(sentCommit)) {
+    merged.delete(GIT_COMMIT_TAG)
+  }
+  const sentUrl = merged
+    .get(GIT_REPOSITORY_TAG)
+    ?.slice(GIT_REPOSITORY_TAG.length + 1)
+  if (isTagValue(sentUrl)) {
+    // A clone URL can hold a token, and ddtags go out on every log.
+    merged.set(
+      GIT_REPOSITORY_TAG,
+      `${GIT_REPOSITORY_TAG}:${withoutUserinfo(sentUrl)}`
+    )
+  } else {
+    merged.delete(GIT_REPOSITORY_TAG)
+  }
+  return {
+    ddtags: [...merged.values()].join(','),
+    hasCommit: merged.has(GIT_COMMIT_TAG)
+  }
 }
 
 export interface DatadogTransportOptions extends BatchTransportOptions {
@@ -318,7 +355,9 @@ export interface DatadogTransportOptions extends BatchTransportOptions {
    * `context.deployment.commit` is sent as `git.commit.sha`. Without
    * `DD_GIT_REPOSITORY_URL`, the repository comes from GitHub Actions'
    * `GITHUB_SERVER_URL` and `GITHUB_REPOSITORY`, then Vercel's `VERCEL_GIT_*`
-   * variables, unless `DD_TAGS` names one.
+   * variables, unless `DD_TAGS` names one. Whatever the source, credentials
+   * are removed from `git.repository_url`, and a commit or repository URL
+   * with a comma or whitespace in it is left out.
    */
   tags?: Record<string, string>
 }
@@ -352,17 +391,14 @@ export const createDatadogTransport = (
   const configuredService = options.service ?? envString('DD_SERVICE')
   const hostname = options.hostname ?? envString('DD_HOSTNAME')
   const source = options.source ?? DEFAULT_SOURCE
-  const ddtags = renderTags(options.tags)
-  const hasCommit = ddtags
-    .split(',')
-    .some(tag => tag.startsWith(`${GIT_COMMIT_TAG}:`))
+  const { ddtags, hasCommit } = renderTags(options.tags)
   const { maxEntriesPerRequest } = options
 
   const recordTags = (entry: LogEntry): string => {
     const commit = hasCommit
       ? undefined
       : getPath(entry.meta, DEPLOYMENT_COMMIT_PATH)
-    if (typeof commit !== 'string' || commit === '') {
+    if (!isTagValue(commit)) {
       return ddtags
     }
     const tag = `${GIT_COMMIT_TAG}:${commit}`
