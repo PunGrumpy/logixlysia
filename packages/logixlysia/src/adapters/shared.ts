@@ -1528,6 +1528,10 @@ const assertSendableHeaders = (
   }
 }
 
+/** A caller can pass anything as `time`; encoding a bad one would fail every entry in its batch. */
+const entryTime = (time: unknown): Date =>
+  time instanceof Date && Number.isFinite(time.getTime()) ? time : new Date()
+
 /**
  * `createHttpTransport` for a built-in adapter whose backend may answer
  * `failureStatus`, a 2xx status, when it stored none of the batch (that
@@ -1694,7 +1698,7 @@ export const createAdapterTransport = (
         level,
         message,
         meta: snapshotMeta(meta ?? {}),
-        timestamp: details?.time ?? new Date()
+        timestamp: entryTime(details?.time)
       }),
     minLevel
   }
