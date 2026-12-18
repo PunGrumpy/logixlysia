@@ -1,6 +1,15 @@
 import { CHILD_PROCESS_TIMEOUT_MS } from './child-process'
 
 const STARTED = 'started\n'
+const ELAPSED = /run-script elapsed (?<ms>[\d.]+)\n/u
+// Synchronous writes, so the markers leave no handle open in the child. One
+// line in a block, so the script keeps its line numbers and its names.
+const PREFIX = `{ ${[
+  "const { writeSync } = process.getBuiltinModule('node:fs')",
+  `writeSync(1, ${JSON.stringify(STARTED)})`,
+  'const startedAt = performance.now()',
+  "process.on('exit', () => writeSync(1, 'run-script elapsed ' + (performance.now() - startedAt) + '\\n'))"
+].join('; ')} }`
 
 interface ScriptResult {
   /** From the script's first statement to the process's exit. */
@@ -12,16 +21,15 @@ interface ScriptResult {
 
 /**
  * Runs `script` in a `bun` child without blocking the test runner, so
- * concurrent tests overlap. Process startup is left out of `elapsedMs`: it
- * grows with the load on the machine, not with what the script does.
+ * concurrent tests overlap. The child times itself: on a busy machine the
+ * parent reads its output late, which would move both ends of the clock.
+ * A child killed before its `exit` event is timed by the parent instead.
  */
 export const runScript = async (
   script: string,
   options: { cwd: string; env?: Record<string, string>; timeout?: number }
 ): Promise<ScriptResult> => {
-  // A synchronous write, so the marker leaves no handle open in the child.
-  const marked = `process.getBuiltinModule('node:fs').writeSync(1, ${JSON.stringify(STARTED)})\n${script}`
-  const proc = Bun.spawn(['bun', '-e', marked], {
+  const proc = Bun.spawn(['bun', '-e', `${PREFIX}\n${script}`], {
     timeout: CHILD_PROCESS_TIMEOUT_MS,
     ...options,
     stderr: 'pipe',
@@ -48,10 +56,11 @@ export const runScript = async (
     throw new Error(`the script did not start: ${stderr}`)
   }
 
+  const reported = ELAPSED.exec(stdout)?.groups?.ms
   return {
-    elapsedMs: endedAt - startedAt,
+    elapsedMs: reported === undefined ? endedAt - startedAt : Number(reported),
     exitCode: await proc.exited,
     stderr,
-    stdout: stdout.slice(STARTED.length)
+    stdout: stdout.slice(STARTED.length).replace(ELAPSED, '')
   }
 }
