@@ -103,8 +103,14 @@ export const parseRetention = (
     return { type: 'count', value }
   }
   if (DIGITS_REGEX.test(value.trim())) {
+    const count = Number(value.trim())
+    if (Number.isSafeInteger(count) && count > 0) {
+      throw new Error(
+        `logRotation.maxFiles got the string '${value}', which is read as a duration: use a string like '7d' to keep files for a time, or the number ${count} to keep that many files`
+      )
+    }
     throw new Error(
-      `logRotation.maxFiles got the string '${value}', which is read as a duration: use a string like '7d' to keep files for a time, or the number ${value.trim()} to keep that many files`
+      `logRotation.maxFiles got the string '${value}', which is read as a duration: a count must be a positive integer such as 10, and a duration is a string such as '7d'`
     )
   }
   return { type: 'time', value: parseInterval(value, 'logRotation.maxFiles') }

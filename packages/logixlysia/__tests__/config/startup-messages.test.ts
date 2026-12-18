@@ -36,6 +36,21 @@ describe('startup error messages name the option and what it accepts', () => {
     expect(message).toContain('the number 10')
   })
 
+  test('maxFiles given a zero string does not suggest the number 0', () => {
+    const message = messageFor({ config: { logRotation: { maxFiles: '0' } } })
+    expect(message).toContain("'0'")
+    expect(message).not.toContain('the number')
+    expect(message).toContain('positive integer such as 10')
+    expect(message).toContain("'7d'")
+  })
+
+  test('maxFiles given a zero-padded string suggests the normalised number', () => {
+    const message = messageFor({ config: { logRotation: { maxFiles: '010' } } })
+    expect(message).toContain("'010'")
+    expect(message).toContain('the number 10 ')
+    expect(message).not.toContain('the number 010')
+  })
+
   test('maxFiles given a bad number', () => {
     const message = messageFor({ config: { logRotation: { maxFiles: 2.5 } } })
     expect(message).toContain('logRotation.maxFiles')
@@ -57,6 +72,9 @@ describe('startup error messages name the option and what it accepts', () => {
     expect(message).toContain('logRotation.compression')
     expect(message).toContain("'zip'")
     expect(message).toContain("'gzip'")
+    expect(message).toContain('default')
+    expect(message).toContain('compress to false')
+    expect(message).not.toContain('left out')
   })
 
   test('preset lists every accepted name', () => {

@@ -33,7 +33,7 @@ const validateLogRotation = (config: Options['config']): void => {
       logRotation.compression !== 'gzip'
     ) {
       throw new Error(
-        `logRotation.compression must be 'gzip' (or left out for no compression), got '${String(logRotation.compression)}'`
+        `logRotation.compression must be 'gzip', which is also the default when compress is true; set compress to false to turn compression off, got '${String(logRotation.compression)}'`
       )
     }
   } catch (error) {
