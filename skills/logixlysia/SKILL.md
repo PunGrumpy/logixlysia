@@ -515,7 +515,7 @@ app.post('/chat', ({ request, store }) => {
 
 `aiMiddleware(log)` from `logixlysia/ai` records every AI SDK call on the request's line. `aiMiddleware(useLogger)` lets a model wrapped once at module level record each call on the request that made it (needs `useAsyncLocalStorage: true`). `ai.toolCalls` lists the tools the model asked for, one name per call, in order. `aiMiddleware(log, { prices })` also adds `ai.costUsd` from a table of US dollars per million tokens keyed by model id (`{ input, output, cacheRead?, cacheWrite? }`), each call at its own model's rate, summed per request. A model missing from the table adds nothing.
 
-`aiTelemetry(log)`, passed as `telemetry: { integrations: [aiTelemetry(log)] }`, adds `ai.tools` (each tool that ran: `name`, `durationMs`, `ok`, and `error: { name, message }` when it threw) and `ai.embeddingTokens` (every `embed` and `embedMany` call). Neither raises `ai.calls`, and tool inputs and outputs are never recorded.
+`aiTelemetry(log)`, passed as `telemetry: { integrations: [aiTelemetry(log)] }`, adds `ai.tools` (each tool that ran: `name`, `durationMs`, `ok`, and `error: { name, message }` when it threw) and `ai.embeddingTokens` (every `embed` and `embedMany` call). Neither raises `ai.calls`, and tool inputs and outputs are never recorded. It needs AI SDK 7: older majors name the telemetry hooks differently, so it records nothing there.
 
 ```typescript
 import { gateway, generateText, wrapLanguageModel } from 'ai'

@@ -114,7 +114,7 @@ Only the names are recorded, never a tool's input or output, so what a user type
 
 ## Tool runs and embeddings
 
-`aiTelemetry(log)` is an AI SDK telemetry integration. Pass it next to the middleware and the line also carries each tool's run and the tokens of every embedding call:
+`aiTelemetry(log)` is an AI SDK telemetry integration. It implements the hooks of AI SDK 7 (`onToolExecutionEnd` and `onEmbedEnd`), and the package is tested against `ai` 7 only: on an older major the option and hook names differ, so it records nothing. Pass it next to the middleware and the line also carries each tool's run and the tokens of every embedding call:
 
 ```ts
 import {
