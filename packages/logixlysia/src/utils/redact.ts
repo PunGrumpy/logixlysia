@@ -50,11 +50,23 @@ const JWT_REGEX = new RegExp(
   'gu'
 )
 /**
- * `name=` after `?`, `&` or `;`. The value is left out of the match: a
- * harmless value can hold a whole URL with its own query
- * (`?next=/cb?token=…`), so the scan goes on right after `=`.
+ * `name=` after `?`, `&`, `;` or `#`, so a path parameter
+ * (`/page;jsessionid=…`) and a fragment (`#access_token=…`) are read like a
+ * query. A query name may hold `/` (`?config/db.password=…`), but a name after
+ * `#` or `;` may not, so a hash route or a URL after a `;` is not read as one.
+ * The value is left out of the match: a harmless value can hold a whole URL
+ * with its own query (`?next=/cb?token=…`), so the scan goes on right after
+ * `=`.
  */
-const QUERY_NAME_REGEX = /[?&;](?<name>[^\s=&;#?"'<>]+)=/gu
+const QUERY_NAME_REGEX =
+  /(?:[?&](?<name>[^\s=&;#?"'<>]+)|[;#](?<pathName>[^\s=&;#?"'<>/]+))=/gu
+/**
+ * The first name of form pairs (`grant_type=…&client_secret=…`), which has
+ * no separator before it. Only checked in text that holds a `&`. A field
+ * name holds no `/` or `:`, so a URL that starts the text is not read as one.
+ */
+const FORM_FIRST_NAME_REGEX = /^[^\s=&;#?"'<>/:]+=/u
+const PAIR_SEPARATOR_REGEX = /[?&;#]/u
 /**
  * A sensitive value, read from right after its `=` up to the next separator.
  * It keeps `?`, so `?token=abc?def` is masked whole, and `'`, which a URL may
@@ -62,6 +74,14 @@ const QUERY_NAME_REGEX = /[?&;](?<name>[^\s=&;#?"'<>]+)=/gu
  * holds unescaped, so a URL quoted in JSON or HTML keeps its closing quote.
  */
 const QUERY_VALUE_REGEX = /[^\s&;#"<>]*/uy
+/**
+ * The value of a `;name=` path parameter, one that sits before any `?` or `#`
+ * of its token. A path parameter's value can hold `&`, so it ends at the next
+ * `;`, `/` or `#` instead. Like a query value it keeps `?`.
+ */
+const PATH_PARAMETER_VALUE_REGEX = /[^\s;/#"<>]*/uy
+/** Whitespace starts a new token, and a `?` or `#` ends a token's path. */
+const TOKEN_MARK_REGEX = /[\s?#]/gu
 /**
  * `://user:password@` in free text (the user part may be empty, as in a Redis
  * URL); a password is a secret whatever it looks like. The scheme in front is
@@ -1106,30 +1126,59 @@ const replaceSensitiveQueryValues = (
 ): string => {
   let result = ''
   let copied = 0
+  const maskValueFrom = (valueStart: number, value: RegExp): void => {
+    value.lastIndex = valueStart
+    value.test(text)
+    if (value.lastIndex > valueStart) {
+      result += `${text.slice(copied, valueStart)}${REDACTED_TEXT}`
+      copied = value.lastIndex
+    }
+  }
+  // Each mark is read once as the matches move forward, so this stays linear.
+  let inPath = true
+  let nextMark = -1
+  const isInPath = (index: number): boolean => {
+    while (nextMark < index) {
+      if (nextMark >= 0) {
+        inPath = text[nextMark] !== '?' && text[nextMark] !== '#'
+      }
+      TOKEN_MARK_REGEX.lastIndex = nextMark + 1
+      nextMark = TOKEN_MARK_REGEX.exec(text)?.index ?? text.length
+    }
+    return inPath
+  }
+  const [first] = text.includes('&')
+    ? (FORM_FIRST_NAME_REGEX.exec(text) ?? [])
+    : []
+  if (first !== undefined && isSensitiveQueryName(first.slice(0, -1), keys)) {
+    maskValueFrom(first.length, QUERY_VALUE_REGEX)
+  }
   for (const match of text.matchAll(QUERY_NAME_REGEX)) {
     // A match that starts before `copied` lies inside a value already masked.
     if (
       match.index >= copied &&
-      isSensitiveQueryName(match.groups?.name ?? '', keys)
+      isSensitiveQueryName(
+        match.groups?.name ?? match.groups?.pathName ?? '',
+        keys
+      )
     ) {
-      const valueStart = match.index + match[0].length
-      QUERY_VALUE_REGEX.lastIndex = valueStart
-      QUERY_VALUE_REGEX.test(text)
-      if (QUERY_VALUE_REGEX.lastIndex > valueStart) {
-        result += `${text.slice(copied, valueStart)}${REDACTED_TEXT}`
-        copied = QUERY_VALUE_REGEX.lastIndex
-      }
+      maskValueFrom(
+        match.index + match[0].length,
+        match[0].startsWith(';') && isInPath(match.index)
+          ? PATH_PARAMETER_VALUE_REGEX
+          : QUERY_VALUE_REGEX
+      )
     }
   }
   return copied === 0 ? text : `${result}${text.slice(copied)}`
 }
 
-// Only text with a `?` and an `=` holds a query.
+// Only text with an `=` and a character a name can follow holds a pair.
 const maskSensitiveQueryValues = (
   text: string,
   keys?: readonly string[]
 ): string =>
-  text.includes('?') && text.includes('=')
+  text.includes('=') && PAIR_SEPARATOR_REGEX.test(text)
     ? replaceSensitiveQueryValues(text, keys)
     : text
 
@@ -1286,13 +1335,66 @@ const redactSearchParams = (
   return result
 }
 
+/**
+ * Masks the value of each sensitive `;name=value` parameter up to the next
+ * literal `;`. Read on the raw segment: decoding first turns an escaped
+ * delimiter in the value (`%23`, `%20`, `%26`) into one that ends it early.
+ */
+const maskPathParameters = (
+  segment: string,
+  keys?: readonly string[]
+): string => {
+  const [base, ...parameters] = segment.split(';')
+  let changed = false
+  const masked = parameters.map(parameter => {
+    const equals = parameter.indexOf('=')
+    if (
+      equals > 0 &&
+      equals < parameter.length - 1 &&
+      isSensitiveQueryName(parameter.slice(0, equals), keys)
+    ) {
+      changed = true
+      return `${parameter.slice(0, equals + 1)}${REDACTED_TEXT}`
+    }
+    return parameter
+  })
+  return changed ? [base, ...masked].join(';') : segment
+}
+
+const PATH_END_REGEX = /[?#]/u
+
+/**
+ * {@link maskPathParameters} on each segment of the path of a raw relative URL
+ * or job path, which ends at its first `?` or `#`.
+ */
+const maskPathParametersInPath = (
+  url: string,
+  keys?: readonly string[]
+): string => {
+  if (!url.includes(';')) {
+    return url
+  }
+  const pathEnd = url.search(PATH_END_REGEX)
+  const path = pathEnd === -1 ? url : url.slice(0, pathEnd)
+  const masked = path
+    .split('/')
+    .map(segment =>
+      segment.includes(';') ? maskPathParameters(segment, keys) : segment
+    )
+    .join('/')
+  return masked === path ? url : `${masked}${url.slice(path.length)}`
+}
+
 const redactPathSegment = (segment: string, rules?: RedactRules): string => {
-  const decoded = decodeOrRaw(segment)
+  const raw = segment.includes(';')
+    ? maskPathParameters(segment, rules?.keys)
+    : segment
+  const decoded = decodeOrRaw(raw)
   const redacted = redactText(decoded, rules)
-  if (decoded === segment) {
+  if (decoded === raw) {
     return redacted
   }
-  return redacted === decoded ? segment : encodeURIComponent(redacted)
+  return redacted === decoded ? raw : encodeURIComponent(redacted)
 }
 
 const redactRequestUrl = (urlString: string, rules?: RedactRules): string => {
@@ -1375,17 +1477,18 @@ const isQueryUnchanged = (query: string, rules?: RedactRules): boolean => {
 }
 
 /**
- * Most request URLs have no userinfo, fragment or escape. Such a URL is a host,
- * plain path segments and perhaps a plain query, so each is checked as text
- * and the URL is parsed only when one of them would change. A server can hand
- * over a request line it did not normalise, so only a URL that parsing leaves
- * as written takes this path.
+ * Most request URLs have no userinfo, fragment, escape or path parameter. Such
+ * a URL is a host, plain path segments and perhaps a plain query, so each is
+ * checked as text and the URL is parsed only when one of them would change. A
+ * server can hand over a request line it did not normalise, so only a URL that
+ * parsing leaves as written takes this path.
  */
 const redactSerializedUrl = (url: string, rules?: RedactRules): string => {
   const [, secure, host, port, path, query] = PLAIN_URL_REGEX.exec(url) ?? []
   const isPlain =
     host !== undefined &&
     path !== undefined &&
+    !path.includes(';') &&
     isPortKept(port, secure === 's') &&
     !REWRITTEN_HOST_REGEX.test(host) &&
     !DOT_SEGMENT_REGEX.test(path)
@@ -1417,7 +1520,7 @@ const normalizedHref = (value: string): string => {
   }
 }
 
-const redactRelativeUrl = (value: string, rules?: RedactRules): string => {
+const redactRelativeUrlQuery = (value: string, rules?: RedactRules): string => {
   const hash = value.indexOf('#')
   const queryEnd = hash === -1 ? value.length : hash
   const question = value.indexOf('?')
@@ -1443,6 +1546,25 @@ const redactRelativeUrl = (value: string, rules?: RedactRules): string => {
     `${value.slice(0, question + 1)}${query}${value.slice(queryEnd)}`,
     rules
   )
+}
+
+/**
+ * A path that holds a parameter is redacted apart from its query and
+ * fragment, so the masked parameter value cannot run on into them.
+ */
+const redactRelativeUrl = (value: string, rules?: RedactRules): string => {
+  const pathEnd = value.search(PATH_END_REGEX)
+  const path = pathEnd === -1 ? value : value.slice(0, pathEnd)
+  if (!path.includes(';')) {
+    return redactRelativeUrlQuery(value, rules)
+  }
+  const redactedPath = redactUrlAuthoritySegment(
+    maskPathParametersInPath(path, rules?.keys),
+    rules
+  )
+  return pathEnd === -1
+    ? redactedPath
+    : `${redactedPath}${redactRelativeUrlQuery(value.slice(pathEnd), rules)}`
 }
 
 const redactHeaderValue = (
@@ -1918,7 +2040,10 @@ export const redactRequest = (
 ): LoggedRequest => {
   let headers: Headers | undefined
   const path = jobPath(request)
-  const redactedPath = path === undefined ? undefined : redactText(path, rules)
+  const redactedPath =
+    path === undefined
+      ? undefined
+      : redactText(maskPathParametersInPath(path, rules?.keys), rules)
   const copy = {
     get headers() {
       headers ??= redactHeaders(request.headers, rules)
