@@ -221,6 +221,30 @@ const recordService = (entry: LogEntry): string | undefined => {
   return typeof service === 'string' && service !== '' ? service : undefined
 }
 
+const GIT_COMMIT_TAG = 'git.commit.sha'
+const GIT_REPOSITORY_TAG = 'git.repository_url'
+const DEPLOYMENT_COMMIT_PATH = 'context.deployment.commit'
+const VERCEL_GIT_HOSTS: Record<string, string> = {
+  bitbucket: 'https://bitbucket.org',
+  github: 'https://github.com',
+  gitlab: 'https://gitlab.com'
+}
+const URL_USERINFO = /^(?<scheme>[a-z][a-z0-9+.-]*:\/\/)[^/?#@]*@/iu
+
+const platformRepositoryUrl = (): string | undefined => {
+  const githubServer = envString('GITHUB_SERVER_URL')
+  const githubRepository = envString('GITHUB_REPOSITORY')
+  if (githubServer && githubRepository) {
+    return `${githubServer}/${githubRepository}`
+  }
+  const vercelHost = VERCEL_GIT_HOSTS[envString('VERCEL_GIT_PROVIDER') ?? '']
+  const owner = envString('VERCEL_GIT_REPO_OWNER')
+  const slug = envString('VERCEL_GIT_REPO_SLUG')
+  return vercelHost && owner && slug
+    ? `${vercelHost}/${owner}/${slug}`
+    : undefined
+}
+
 const renderTags = (tags: Record<string, string> = {}): string => {
   // Keyed by tag key so each later source wins per key and keeps the
   // first source's position.
@@ -238,6 +262,19 @@ const renderTags = (tags: Record<string, string> = {}): string => {
   const version = envString('DD_VERSION')
   if (version) {
     merged.set('version', `version:${version}`)
+  }
+  const commit = envString('DD_GIT_COMMIT_SHA')
+  if (commit) {
+    merged.set(GIT_COMMIT_TAG, `${GIT_COMMIT_TAG}:${commit}`)
+  }
+  // A guess from the platform yields to a repository named in DD_TAGS.
+  const repository =
+    envString('DD_GIT_REPOSITORY_URL') ??
+    (merged.has(GIT_REPOSITORY_TAG) ? undefined : platformRepositoryUrl())
+  if (repository) {
+    // A clone URL can hold a token, and ddtags go out on every log.
+    const url = repository.replace(URL_USERINFO, '$<scheme>')
+    merged.set(GIT_REPOSITORY_TAG, `${GIT_REPOSITORY_TAG}:${url}`)
   }
   for (const [key, value] of Object.entries(tags)) {
     merged.set(key, `${key}:${value}`)
@@ -275,7 +312,13 @@ export interface DatadogTransportOptions extends BatchTransportOptions {
   /**
    * Tags rendered into `ddtags` as `key:value,key2:value2`.
    * Merged over the tags from `DD_TAGS` (comma or space separated), `DD_ENV`
-   * (as `env`) and `DD_VERSION` (as `version`); this option wins per key.
+   * (as `env`), `DD_VERSION` (as `version`), `DD_GIT_COMMIT_SHA` (as
+   * `git.commit.sha`) and `DD_GIT_REPOSITORY_URL` (as `git.repository_url`);
+   * this option wins per key. Without `DD_GIT_COMMIT_SHA`, a record's
+   * `context.deployment.commit` is sent as `git.commit.sha`. Without
+   * `DD_GIT_REPOSITORY_URL`, the repository comes from GitHub Actions'
+   * `GITHUB_SERVER_URL` and `GITHUB_REPOSITORY`, then Vercel's `VERCEL_GIT_*`
+   * variables, unless `DD_TAGS` names one.
    */
   tags?: Record<string, string>
 }
@@ -310,7 +353,21 @@ export const createDatadogTransport = (
   const hostname = options.hostname ?? envString('DD_HOSTNAME')
   const source = options.source ?? DEFAULT_SOURCE
   const ddtags = renderTags(options.tags)
+  const hasCommit = ddtags
+    .split(',')
+    .some(tag => tag.startsWith(`${GIT_COMMIT_TAG}:`))
   const { maxEntriesPerRequest } = options
+
+  const recordTags = (entry: LogEntry): string => {
+    const commit = hasCommit
+      ? undefined
+      : getPath(entry.meta, DEPLOYMENT_COMMIT_PATH)
+    if (typeof commit !== 'string' || commit === '') {
+      return ddtags
+    }
+    const tag = `${GIT_COMMIT_TAG}:${commit}`
+    return ddtags ? `${ddtags},${tag}` : tag
+  }
 
   const toEvent = (entry: LogEntry): Record<string, unknown> => {
     const event: Record<string, unknown> = {
@@ -343,8 +400,9 @@ export const createDatadogTransport = (
           : 'Error'
       event.error = { ...error, kind }
     }
-    if (ddtags) {
-      event.ddtags = ddtags
+    const eventTags = recordTags(entry)
+    if (eventTags) {
+      event.ddtags = eventTags
     }
     if (hostname) {
       event.hostname = hostname

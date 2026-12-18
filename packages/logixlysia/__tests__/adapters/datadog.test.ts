@@ -5,22 +5,31 @@ import { stubEnv, stubFetch } from './helpers'
 const CLEAR_ENV = {
   DD_API_KEY: undefined,
   DD_ENV: undefined,
+  DD_GIT_COMMIT_SHA: undefined,
+  DD_GIT_REPOSITORY_URL: undefined,
   DD_HOSTNAME: undefined,
   DD_SERVICE: undefined,
   DD_SITE: undefined,
   DD_TAGS: undefined,
-  DD_VERSION: undefined
+  DD_VERSION: undefined,
+  // CI sets these, and the adapter reads them for the repository URL.
+  GITHUB_REPOSITORY: undefined,
+  GITHUB_SERVER_URL: undefined,
+  VERCEL_GIT_PROVIDER: undefined,
+  VERCEL_GIT_REPO_OWNER: undefined,
+  VERCEL_GIT_REPO_SLUG: undefined
 }
 
 const sentEvent = async (
   env: Record<string, string>,
-  tags?: Record<string, string>
+  tags?: Record<string, string>,
+  meta?: Record<string, unknown>
 ): Promise<Record<string, unknown> | undefined> => {
   const restoreEnv = stubEnv({ ...CLEAR_ENV, ...env })
   const stub = stubFetch()
   try {
     const transport = createDatadogTransport({ apiKey: 'dd-key', tags })
-    transport.log('INFO', 'hi')
+    transport.log('INFO', 'hi', meta)
     await transport.flush()
     const events = JSON.parse(stub.calls[0]?.body ?? '[]') as Record<
       string,
@@ -460,6 +469,153 @@ describe('logixlysia/datadog', () => {
     test('a DD_TAGS entry without a colon is sent bare', async () => {
       const event = await sentEvent({ DD_TAGS: 'standalone' })
       expect(event?.ddtags).toBe('standalone')
+    })
+  })
+
+  describe('git tags for source code links', () => {
+    const COMMIT = '0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c'
+    const DEPLOYED = { context: { deployment: { commit: COMMIT } } }
+
+    test('DD_GIT_COMMIT_SHA and DD_GIT_REPOSITORY_URL become git tags', async () => {
+      const event = await sentEvent({
+        DD_ENV: 'prod',
+        DD_GIT_COMMIT_SHA: COMMIT,
+        DD_GIT_REPOSITORY_URL: 'https://github.com/acme/api'
+      })
+      expect(event?.ddtags).toBe(
+        `env:prod,git.commit.sha:${COMMIT},git.repository_url:https://github.com/acme/api`
+      )
+    })
+
+    test("the record's deployment commit is tagged when DD_GIT_COMMIT_SHA is unset", async () => {
+      const event = await sentEvent({ DD_ENV: 'prod' }, undefined, DEPLOYED)
+      expect(event?.ddtags).toBe(`env:prod,git.commit.sha:${COMMIT}`)
+      expect(event?.context).toEqual(DEPLOYED.context)
+    })
+
+    test('the deployment commit alone makes ddtags', async () => {
+      const event = await sentEvent({}, undefined, DEPLOYED)
+      expect(event?.ddtags).toBe(`git.commit.sha:${COMMIT}`)
+    })
+
+    test("DD_GIT_COMMIT_SHA wins over the record's deployment commit", async () => {
+      const event = await sentEvent(
+        { DD_GIT_COMMIT_SHA: 'from-env' },
+        undefined,
+        DEPLOYED
+      )
+      expect(event?.ddtags).toBe('git.commit.sha:from-env')
+    })
+
+    test('the repository URL falls back to the GitHub Actions variables', async () => {
+      const event = await sentEvent({
+        GITHUB_REPOSITORY: 'acme/api',
+        GITHUB_SERVER_URL: 'https://github.com'
+      })
+      expect(event?.ddtags).toBe(
+        'git.repository_url:https://github.com/acme/api'
+      )
+    })
+
+    test.each([
+      ['github', 'https://github.com/acme/api'],
+      ['gitlab', 'https://gitlab.com/acme/api'],
+      ['bitbucket', 'https://bitbucket.org/acme/api']
+    ])(
+      'the repository URL falls back to Vercel for %s',
+      async (provider, url) => {
+        const event = await sentEvent({
+          VERCEL_GIT_PROVIDER: provider,
+          VERCEL_GIT_REPO_OWNER: 'acme',
+          VERCEL_GIT_REPO_SLUG: 'api'
+        })
+        expect(event?.ddtags).toBe(`git.repository_url:${url}`)
+      }
+    )
+
+    test('a Vercel provider with no known host gives no repository URL', async () => {
+      const event = await sentEvent({
+        VERCEL_GIT_PROVIDER: 'other',
+        VERCEL_GIT_REPO_OWNER: 'acme',
+        VERCEL_GIT_REPO_SLUG: 'api'
+      })
+      expect(event).not.toHaveProperty('ddtags')
+    })
+
+    test('DD_GIT_REPOSITORY_URL, then GitHub, then Vercel', async () => {
+      const vercel = {
+        VERCEL_GIT_PROVIDER: 'gitlab',
+        VERCEL_GIT_REPO_OWNER: 'acme',
+        VERCEL_GIT_REPO_SLUG: 'vercel'
+      }
+      const github = {
+        GITHUB_REPOSITORY: 'acme/github',
+        GITHUB_SERVER_URL: 'https://github.com'
+      }
+      const fromGithub = await sentEvent({ ...vercel, ...github })
+      expect(fromGithub?.ddtags).toBe(
+        'git.repository_url:https://github.com/acme/github'
+      )
+      const fromDatadog = await sentEvent({
+        ...vercel,
+        ...github,
+        DD_GIT_REPOSITORY_URL: 'https://example.com/acme/dd'
+      })
+      expect(fromDatadog?.ddtags).toBe(
+        'git.repository_url:https://example.com/acme/dd'
+      )
+    })
+
+    test('git tags in DD_TAGS win over the platform fallbacks', async () => {
+      const event = await sentEvent(
+        {
+          DD_TAGS:
+            'git.commit.sha:pinned,git.repository_url:example.com/acme/api',
+          GITHUB_REPOSITORY: 'acme/other',
+          GITHUB_SERVER_URL: 'https://github.com'
+        },
+        undefined,
+        DEPLOYED
+      )
+      expect(event?.ddtags).toBe(
+        'git.commit.sha:pinned,git.repository_url:example.com/acme/api'
+      )
+    })
+
+    test('the tags option wins over every git source', async () => {
+      const event = await sentEvent(
+        {
+          DD_GIT_COMMIT_SHA: 'from-env',
+          DD_GIT_REPOSITORY_URL: 'https://github.com/acme/env'
+        },
+        {
+          'git.commit.sha': 'pinned',
+          'git.repository_url': 'https://github.com/acme/option'
+        },
+        DEPLOYED
+      )
+      expect(event?.ddtags).toBe(
+        'git.commit.sha:pinned,git.repository_url:https://github.com/acme/option'
+      )
+    })
+
+    test.each([
+      [
+        'DD_GIT_REPOSITORY_URL',
+        { DD_GIT_REPOSITORY_URL: 'https://ci:s3cret@github.com/acme/api' }
+      ],
+      [
+        'GITHUB_SERVER_URL',
+        {
+          GITHUB_REPOSITORY: 'acme/api',
+          GITHUB_SERVER_URL: 'https://ci:s3cret@github.com'
+        }
+      ]
+    ])('credentials in %s are not sent', async (_name, env) => {
+      const event = await sentEvent(env)
+      expect(event?.ddtags).toBe(
+        'git.repository_url:https://github.com/acme/api'
+      )
     })
   })
 
