@@ -206,10 +206,13 @@ export const DEFAULT_REDACT_KEYS: readonly string[] = [
 ]
 
 const CAMEL_CASE_BOUNDARY_REGEX = /(?<before>[a-z0-9])(?<after>[A-Z])/gu
+// The last capital of a run starts the next word: `DBPassword` is `db-password`.
+const ACRONYM_BOUNDARY_REGEX = /(?<before>[A-Z])(?<after>[A-Z][a-z])/gu
 
 const normalizeKeyName = (key: string): string =>
   key
     .replaceAll(CAMEL_CASE_BOUNDARY_REGEX, '$<before>-$<after>')
+    .replaceAll(ACRONYM_BOUNDARY_REGEX, '$<before>-$<after>')
     .replaceAll('_', '-')
     .toLowerCase()
 

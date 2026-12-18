@@ -170,6 +170,15 @@ describe('store.pino under autoRedact masks the first argument by the plugin key
     ])
   })
 
+  test('masks a sensitive key that starts with an acronym', () => {
+    const lines = viaPlugin({}, log =>
+      log.info({ db: { DBPassword: 'not-a-real-password' }, JWTSecret: FAKE })
+    )
+    expect(parsed(lines)).toEqual([
+      { JWTSecret: MASK, db: { DBPassword: MASK }, level: 30 }
+    ])
+  })
+
   test('masks the log object of a child and a grandchild logger', () => {
     const lines = viaPlugin({}, log => {
       log.child({ component: 'job' }).info({ accessToken: FAKE })

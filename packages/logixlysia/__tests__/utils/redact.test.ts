@@ -1379,6 +1379,51 @@ describe('isSensitiveKey', () => {
   })
 })
 
+describe('isSensitiveKey: names that start with an acronym', () => {
+  test.each([
+    'DBPassword',
+    'SMTPPassword',
+    'APISecret',
+    'JWTSecret',
+    'XSRFToken',
+    'IDToken',
+    'SSHPrivateKey',
+    'myAPIKey'
+  ])('%s is sensitive', name => {
+    expect(isSensitiveKey(name)).toBe(true)
+    expect(redact({ [name]: 'not-a-real-secret' })).toEqual({
+      [name]: '[REDACTED]'
+    })
+  })
+
+  test.each([
+    'monkey',
+    'keyboard',
+    'tokenizer',
+    'passwordless',
+    'IDs',
+    'URLPath',
+    'userID',
+    'APIVersion',
+    'CSRFTokenName',
+    'Invalid password'
+  ])('%s is not sensitive', name => {
+    expect(isSensitiveKey(name)).toBe(false)
+  })
+
+  test('keeps a boolean or null under such a name', () => {
+    expect(redact({ DBPassword: true, JWTSecret: null })).toEqual({
+      DBPassword: true,
+      JWTSecret: null
+    })
+  })
+
+  test('matches a redactKeys entry written in another style', () => {
+    expect(isSensitiveKey('DBHost', ['db_host'])).toBe(true)
+    expect(isSensitiveKey('DBHost', ['db_port'])).toBe(false)
+  })
+})
+
 describe('isSensitiveKey: signatures and session ids', () => {
   test.each([
     'signature',
@@ -1650,7 +1695,12 @@ describe('trace and span ids', () => {
     'parent_span_id',
     'traceId',
     'spanId',
-    'parentSpanId'
+    'parentSpanId',
+    'traceID',
+    'spanID',
+    'parentSpanID',
+    'TraceID',
+    'TRACE_ID'
   ]
 
   test('keeps a card-shaped id under a trace or span id field', () => {
