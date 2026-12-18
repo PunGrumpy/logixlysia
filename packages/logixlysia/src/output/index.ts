@@ -18,29 +18,46 @@ const reportTransportError = createErrorReporter(
 
 const MAX_TRACKED_PENDING = 1024
 const pendingTransportWork = new Set<Promise<unknown>>()
+const pendingByTransport = new WeakMap<Transport, Set<Promise<unknown>>>()
+/** The per-transport set each tracked promise sits in, so eviction clears it too. */
+const ownerSetOf = new WeakMap<Promise<unknown>, Set<Promise<unknown>>>()
+
+const untrack = (pending: Promise<unknown>): void => {
+  pendingTransportWork.delete(pending)
+  ownerSetOf.get(pending)?.delete(pending)
+}
 
 /**
- * Remembers an in-flight `log()` promise so shutdown can wait for it, and
- * reports its rejection. The set is bounded: under sustained load the oldest
- * entry is dropped rather than letting a slow transport grow it without limit.
+ * Remembers an in-flight `log()` promise and its transport so a flush can
+ * wait for it, and reports its rejection. Tracking is bounded: under
+ * sustained load the oldest entry is dropped rather than letting a slow
+ * transport grow it without limit.
  */
 const watch = async (
+  transport: Transport,
   pending: Promise<void>,
   onError: ((context: SinkErrorContext) => void) | undefined
 ): Promise<void> => {
   if (pendingTransportWork.size >= MAX_TRACKED_PENDING) {
     const oldest = pendingTransportWork.values().next().value
     if (oldest) {
-      pendingTransportWork.delete(oldest)
+      untrack(oldest)
     }
   }
+  let own = pendingByTransport.get(transport)
+  if (!own) {
+    own = new Set()
+    pendingByTransport.set(transport, own)
+  }
   pendingTransportWork.add(pending)
+  own.add(pending)
+  ownerSetOf.set(pending, own)
   try {
     await pending
   } catch (error) {
     reportTransportError(error, onError)
   } finally {
-    pendingTransportWork.delete(pending)
+    untrack(pending)
   }
 }
 
@@ -145,7 +162,7 @@ export const logToTransports = (input: LogToTransportsInput): void => {
         time: new Date(loggedAt)
       })
       if (result) {
-        watch(result, onError)
+        watch(transport, result, onError)
       }
     } catch (error) {
       reportTransportError(error, onError)
@@ -185,37 +202,63 @@ const callTransport = async (
   }
 }
 
+const runLifecycleCall = async (
+  transport: Transport,
+  method: 'close' | 'flush',
+  signal: AbortSignal | undefined,
+  onError: ((context: SinkErrorContext) => void) | undefined
+): Promise<void> => {
+  // Yield first so the method is called from a microtask, never inline.
+  await Promise.resolve()
+  const call = callTransport(transport, method, signal, onError)
+  // Stops waiting at the deadline whether or not the transport reads the
+  // signal. A failure after that is still reported.
+  await (signal ? untilSettledOrAborted(call, signal) : call)
+}
+
 const runTransportLifecycle = (
   options: Options,
   method: 'close' | 'flush',
   signal?: AbortSignal
 ): Promise<unknown>[] => {
   const onError = options.config?.onError
-  return (options.config?.transports ?? []).map(async transport => {
-    // Yield first so the method is called from a microtask, never inline.
-    await Promise.resolve()
-    const call = callTransport(transport, method, signal, onError)
-    // Stops waiting at the deadline whether or not the transport reads the
-    // signal. A failure after that is still reported.
-    await (signal ? untilSettledOrAborted(call, signal) : call)
-  })
+  return (options.config?.transports ?? []).map(transport =>
+    runLifecycleCall(transport, method, signal, onError)
+  )
+}
+
+const flushTransport = async (
+  transport: Transport,
+  signal: AbortSignal | undefined,
+  onError: ((context: SinkErrorContext) => void) | undefined
+): Promise<void> => {
+  const ownPending = [...(pendingByTransport.get(transport) ?? [])]
+  await runLifecycleCall(transport, 'flush', signal, onError)
+  if (ownPending.length === 0) {
+    return
+  }
+  // A log() still running when flush() started may buffer its entry after
+  // flush() looked, so flush once more when it settles.
+  const settled = Promise.allSettled(ownPending)
+  await (signal ? untilSettledOrAborted(settled, signal) : settled)
+  if (signal?.aborted) {
+    return
+  }
+  await runLifecycleCall(transport, 'flush', signal, onError)
 }
 
 export const flushTransports = async (
   options: Options,
   signal?: AbortSignal
 ): Promise<void> => {
-  const hadPending = pendingTransportWork.size > 0
+  const onError = options.config?.onError
   const logged = Promise.allSettled(pendingTransportWork)
   await Promise.allSettled([
     signal ? untilSettledOrAborted(logged, signal) : logged,
-    ...runTransportLifecycle(options, 'flush', signal)
+    ...(options.config?.transports ?? []).map(transport =>
+      flushTransport(transport, signal, onError)
+    )
   ])
-  // A log() that settled after the first flush() started may have buffered
-  // an entry that flush() never saw.
-  if (hadPending && !signal?.aborted) {
-    await Promise.allSettled(runTransportLifecycle(options, 'flush', signal))
-  }
 }
 
 export const closeTransports = async (

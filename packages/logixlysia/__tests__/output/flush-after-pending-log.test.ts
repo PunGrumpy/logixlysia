@@ -1,7 +1,7 @@
-import { afterEach, expect, test } from 'bun:test'
+import { afterEach, expect, mock, test } from 'bun:test'
 import { Elysia } from 'elysia'
 import { flushLogixlysia, logixlysia } from '../../src'
-import type { Options } from '../../src/interfaces'
+import type { Options, SinkErrorContext } from '../../src/interfaces'
 import { settlesWithin } from '../adapters/helpers'
 
 const DEADLINE_MS = 50
@@ -97,4 +97,49 @@ test('a log() that never settles does not hold the flush past its deadline', asy
 
   expect(await settlesWithin(flushing, SETTLES_MS)).toBe(true)
   expect(slow.flushCalls()).toBe(1)
+})
+
+test('a flush calls flush() a second time only on the transport that was still logging', async () => {
+  const slow = slowTransport()
+  let syncFlushCalls = 0
+  const sync = {
+    flush: () => {
+      syncFlushCalls += 1
+    },
+    log: () => {}
+  }
+  const options: Options = {
+    config: { ...baseConfig, transports: [slow.transport, sync] }
+  }
+  await logOneLine(options)
+
+  const flushing = flushLogixlysia(options)
+  slow.release()
+  await flushing
+
+  expect(slow.sent).toHaveLength(1)
+  expect(slow.flushCalls()).toBeLessThanOrEqual(2)
+  expect(syncFlushCalls).toBe(1)
+})
+
+test('a failing flush() with nothing pending reports once while a sibling log() is pending', async () => {
+  const slow = slowTransport()
+  const onError = mock((_context: SinkErrorContext) => {})
+  const failing = {
+    flush: () => Promise.reject(new Error('flush failed')),
+    log: () => {}
+  }
+  const options: Options = {
+    config: { ...baseConfig, onError, transports: [slow.transport, failing] }
+  }
+  await logOneLine(options)
+
+  const flushing = flushLogixlysia(options)
+  slow.release()
+  await flushing
+
+  const flushFailures = onError.mock.calls.filter(
+    ([context]) => (context.error as Error).message === 'flush failed'
+  )
+  expect(flushFailures).toHaveLength(1)
 })
