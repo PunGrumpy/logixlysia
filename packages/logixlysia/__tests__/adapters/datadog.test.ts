@@ -594,9 +594,26 @@ describe('logixlysia/datadog', () => {
       const context = Object.fromEntries(
         Array.from({ length: 20_000 }, (_, i) => [`k${i}`, 'v'.repeat(60)])
       )
-      const started = performance.now()
-      const { bodies, errors, events } = await sendLogs([['wide', { context }]])
-      expect(performance.now() - started).toBeLessThan(2000)
+      // Serializing the whole record once per removed field froze the process.
+      // Counted by hand: a spy would keep every string it returned.
+      const { stringify } = JSON
+      let wholeRecords = 0
+      JSON.stringify = ((...args: Parameters<typeof stringify>) => {
+        const text = stringify(...args)
+        if (typeof text === 'string' && text.length > MAX_LOG_BYTES / 2) {
+          wholeRecords += 1
+        }
+        return text
+      }) as typeof stringify
+      let sent: Awaited<ReturnType<typeof sendLogs>>
+      try {
+        sent = await sendLogs([['wide', { context }]])
+      } finally {
+        JSON.stringify = stringify
+      }
+      // Once as it is logged, once to measure it and once to check the trim.
+      expect(wholeRecords).toBeLessThanOrEqual(3)
+      const { bodies, errors, events } = sent
       expect(bodies).toHaveLength(1)
       const [event] = events
       expect(bytes(event)).toBeLessThanOrEqual(MAX_LOG_BYTES)
