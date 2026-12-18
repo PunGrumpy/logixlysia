@@ -662,6 +662,8 @@ const toolError = (error: unknown): AIToolRun['error'] => {
  * each embedding call's tokens under `ai.embeddingTokens`:
  * `generateText({ ..., telemetry: { integrations: [aiTelemetry(log)] } })`.
  * Takes the same logger, or function that returns one, as `aiMiddleware`.
+ * Needs AI SDK 7: it implements that major's `onToolExecutionEnd` and
+ * `onEmbedEnd` hooks, and older majors name them differently.
  *
  * An embedding call that finishes after the request's line was written writes
  * its own line. A tool that does is carried by the next model call's line.
