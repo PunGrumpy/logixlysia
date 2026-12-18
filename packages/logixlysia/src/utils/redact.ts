@@ -1676,20 +1676,55 @@ const masksRecordValue = (
  * A Number or Boolean box is walked as a record and JSON writes its value.
  */
 const unboxString = (value: object): string | undefined => {
+  let length: PropertyDescriptor | undefined
   try {
-    const length = Object.getOwnPropertyDescriptor(value, 'length')
-    if (
-      length === undefined ||
-      length.writable !== false ||
-      length.enumerable ||
-      length.configurable
-    ) {
-      return undefined
-    }
-    return String.prototype.valueOf.call(value)
+    length = Object.getOwnPropertyDescriptor(value, 'length')
   } catch {
     return undefined
   }
+  if (
+    length === undefined ||
+    length.writable !== false ||
+    length.enumerable ||
+    length.configurable
+  ) {
+    return undefined
+  }
+  try {
+    return String.prototype.valueOf.call(value)
+  } catch {
+    // A Proxy has no slot, yet its indices still spell out the text.
+    return readIndexedText(value, length.value)
+  }
+}
+
+/** The text of `length` one-character indices, or `undefined` if any is not. */
+const readIndexedText = (
+  value: object,
+  length: unknown
+): string | undefined => {
+  // Empty, it holds nothing to mask, and stays a record as before.
+  if (
+    typeof length !== 'number' ||
+    !Number.isSafeInteger(length) ||
+    length < 1
+  ) {
+    return undefined
+  }
+  const record = value as Record<number, unknown>
+  let text = ''
+  try {
+    for (let index = 0; index < length; index += 1) {
+      const char = record[index]
+      if (typeof char !== 'string' || char.length !== 1) {
+        return undefined
+      }
+      text += char
+    }
+  } catch {
+    return undefined
+  }
+  return text
 }
 
 const readOrUnserializable = (read: () => unknown): unknown => {

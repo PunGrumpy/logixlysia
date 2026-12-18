@@ -361,3 +361,27 @@ describe('redact with an error message written through toJSON', () => {
     )
   })
 })
+
+const BEARER_TEXT = 'Bearer abcdefgh12345678'
+
+describe('redact with a Proxy around a String box', () => {
+  test('masks it as the string it holds', () => {
+    const proxy = new Proxy(new Object(BEARER_TEXT), {})
+    expect(redact<unknown>(proxy)).toBe(redact(BEARER_TEXT))
+  })
+
+  test('masks it under a key', () => {
+    const proxy = new Proxy(new Object(BEARER_TEXT), {})
+    expect(redact<unknown>({ s: proxy })).toEqual({ s: redact(BEARER_TEXT) })
+  })
+
+  test('walks an object shaped like frozen arguments as a record', () => {
+    // A frozen `arguments` object's shape: a fixed, hidden `length`.
+    const args = Object.freeze(
+      Object.defineProperty({ 0: { a: 1 }, 1: 'xy' }, 'length', { value: 2 })
+    )
+
+    expect(() => redact(args)).not.toThrow()
+    expect(stringifyForLog(redact(args))).toBe('{"0":{"a":1},"1":"xy"}')
+  })
+})
