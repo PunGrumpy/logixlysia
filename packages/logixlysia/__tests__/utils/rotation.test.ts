@@ -45,24 +45,24 @@ describe('parseSize', () => {
   })
 
   test('throws on unparseable strings', () => {
-    expect(() => parseSize('abc')).toThrow('Invalid size format')
-    expect(() => parseSize('10x')).toThrow('Invalid size format')
+    expect(() => parseSize('abc')).toThrow('logRotation.maxSize must be')
+    expect(() => parseSize('10x')).toThrow('logRotation.maxSize must be')
   })
 
   test('rejects empty and negative string sizes', () => {
-    expect(() => parseSize('')).toThrow('Invalid size')
-    expect(() => parseSize('-5')).toThrow('Invalid size')
+    expect(() => parseSize('')).toThrow('logRotation.maxSize must be')
+    expect(() => parseSize('-5')).toThrow('logRotation.maxSize must be')
   })
 
   test('rejects zero, negative, and non-finite number sizes', () => {
-    expect(() => parseSize(0)).toThrow('Invalid size')
-    expect(() => parseSize(-1)).toThrow('Invalid size')
-    expect(() => parseSize(Number.NaN)).toThrow('Invalid size')
+    expect(() => parseSize(0)).toThrow('logRotation.maxSize must be')
+    expect(() => parseSize(-1)).toThrow('logRotation.maxSize must be')
+    expect(() => parseSize(Number.NaN)).toThrow('logRotation.maxSize must be')
   })
 
   test('rejects a zero size given with a unit', () => {
-    expect(() => parseSize('0k')).toThrow('Invalid size')
-    expect(() => parseSize('0.0001k')).toThrow('Invalid size')
+    expect(() => parseSize('0k')).toThrow('logRotation.maxSize must be')
+    expect(() => parseSize('0.0001k')).toThrow('logRotation.maxSize must be')
   })
 })
 
@@ -80,13 +80,13 @@ describe('parseInterval', () => {
   })
 
   test('throws on invalid formats', () => {
-    expect(() => parseInterval('1x')).toThrow('Invalid interval format')
-    expect(() => parseInterval('')).toThrow('Invalid interval format')
-    expect(() => parseInterval('h')).toThrow('Invalid interval format')
+    expect(() => parseInterval('1x')).toThrow('logRotation.interval must be')
+    expect(() => parseInterval('')).toThrow('logRotation.interval must be')
+    expect(() => parseInterval('h')).toThrow('logRotation.interval must be')
   })
 
   test('rejects a zero interval', () => {
-    expect(() => parseInterval('0h')).toThrow('Invalid interval format')
+    expect(() => parseInterval('0h')).toThrow('logRotation.interval must be')
   })
 })
 
@@ -101,24 +101,24 @@ describe('parseRetention', () => {
 
   test('throws on a non-integer count', () => {
     expect(() => parseRetention(2.5)).toThrow(
-      'maxFiles must be a positive integer, got 2.5'
+      "logRotation.maxFiles must be a positive integer count such as 10, or a duration string such as '7d', got 2.5"
     )
   })
 
   test('throws on zero', () => {
     expect(() => parseRetention(0)).toThrow(
-      'maxFiles must be a positive integer, got 0'
+      "logRotation.maxFiles must be a positive integer count such as 10, or a duration string such as '7d', got 0"
     )
   })
 
   test('throws on a negative count', () => {
     expect(() => parseRetention(-1)).toThrow(
-      'maxFiles must be a positive integer, got -1'
+      "logRotation.maxFiles must be a positive integer count such as 10, or a duration string such as '7d', got -1"
     )
   })
 
   test('rejects a zero retention interval', () => {
-    expect(() => parseRetention('0d')).toThrow('Invalid interval format')
+    expect(() => parseRetention('0d')).toThrow('logRotation.maxFiles must be')
   })
 })
 

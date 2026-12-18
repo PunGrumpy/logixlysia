@@ -1136,6 +1136,47 @@ export const redactString = (
 const redactText = (text: string, rules?: RedactRules): string =>
   redactString(text, rules?.patterns, rules?.keys)
 
+const ID_KEYS: ReadonlySet<string> = new Set([
+  'parent-span-id',
+  'span-id',
+  'trace-id'
+])
+/** Hex ids, or decimal ids up to 64 bits. */
+const ID_REGEX = /^(?:[\da-f]{16}|[\da-f]{32}|\d{1,20})$/iu
+const TRACEPARENT_KEYS: ReadonlySet<string> = new Set([
+  'trace-parent',
+  'traceparent'
+])
+const TRACEPARENT_REGEX = /^[\da-f]{2}-[\da-f]{32}-[\da-f]{16}-[\da-f]{2}$/iu
+
+/**
+ * A span id can be all digits that pass the card check, and a masked id no
+ * longer links the line to its trace, so the built-in value patterns skip an
+ * id under one of these names. The caller's own patterns still run.
+ */
+const isTraceId = (key: unknown, value: unknown): value is string => {
+  if (typeof value !== 'string' || typeof key !== 'string') {
+    return false
+  }
+  // The value is checked first: it rules out most fields without
+  // normalising the key.
+  let keys: ReadonlySet<string> | undefined
+  if (TRACEPARENT_REGEX.test(value)) {
+    keys = TRACEPARENT_KEYS
+  } else if (ID_REGEX.test(value)) {
+    keys = ID_KEYS
+  }
+  return keys?.has(normalizeKeyName(key)) === true
+}
+
+const redactCallerPatterns = (text: string, rules?: RedactRules): string => {
+  let result = text
+  for (const pattern of rules?.patterns ?? []) {
+    result = result.replaceAll(pattern, REDACTED_TEXT)
+  }
+  return result
+}
+
 /**
  * The host cannot hold `[REDACTED]`: `[` opens an IPv6 literal. Userinfo would
  * percent-encode it, so one bracket-free token serves both.
@@ -1330,6 +1371,9 @@ const redactHeaderValue = (
   if (isSensitiveKey(name, rules?.keys)) {
     return REDACTED_TEXT
   }
+  if (isTraceId(name, value)) {
+    return redactCallerPatterns(value, rules)
+  }
   if (!URL_VALUED_HEADERS.has(name.toLowerCase())) {
     return redactText(value, rules)
   }
@@ -1495,7 +1539,7 @@ const walker = {
 
       const redactedValue = masksKeyValue(key, current, rules)
         ? REDACTED_TEXT
-        : walker.value(current, inProgress, rules)
+        : walker.field(key, current, inProgress, rules)
 
       Object.defineProperty(newError, key, {
         configurable: descriptor.configurable,
@@ -1508,6 +1552,16 @@ const walker = {
     return newError
   },
 
+  field: (
+    key: unknown,
+    value: unknown,
+    inProgress: WeakSet<object>,
+    rules?: RedactRules
+  ): unknown =>
+    isTraceId(key, value)
+      ? redactCallerPatterns(value, rules)
+      : walker.value(value, inProgress, rules),
+
   map: (
     value: Map<unknown, unknown>,
     inProgress: WeakSet<object>,
@@ -1519,7 +1573,7 @@ const walker = {
         typeof key === 'string' && masksKeyValue(key, entry, rules)
       result.set(
         key,
-        sensitive ? REDACTED_TEXT : walker.value(entry, inProgress, rules)
+        sensitive ? REDACTED_TEXT : walker.field(key, entry, inProgress, rules)
       )
     }
     return result
@@ -1551,7 +1605,7 @@ const walker = {
       if (unreadable) {
         redacted = UNSERIALIZABLE_TEXT
       } else if (!sensitive) {
-        redacted = walker.value(original, inProgress, rules)
+        redacted = walker.field(key, original, inProgress, rules)
       }
 
       if (

@@ -6,22 +6,24 @@ labels: bug
 assignees: ''
 ---
 
-**Describe the bug** A clear and concise description of what the bug is.
+**What happened** A clear description of the bug, and what you expected instead.
 
-**Logixlysia version** I'm using version ...
+**Minimal reproduction** The `logixlysia({...})` call and the route that triggers it:
 
-**To Reproduce** Steps to reproduce the behavior:
+```ts
+import { Elysia } from 'elysia'
+import { logixlysia } from 'logixlysia'
 
-1. Go to '...'
-2. Click on '....'
-3. Scroll down to '....'
-4. See error
+new Elysia().use(logixlysia({})).get('/', () => 'ok')
+```
 
-**Expected behavior** A clear and concise description of what you expected to happen.
+**Versions**
 
-**Screenshots** If applicable, add screenshots to help explain your problem.
+- logixlysia:
+- Elysia:
+- Bun or Node (run `bun --version` or `node --version`):
+- OS (optional):
 
-**Desktop (please complete the following information):**
+**Log output or error** Paste the output or stack trace.
 
-- OS: [e.g. MacOS]
-- Browser [e.g. chrome v130, safari]
+Remove secrets such as tokens, passwords and API keys from your config and logs before pasting.

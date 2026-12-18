@@ -56,7 +56,7 @@ This will start the Blume app on [http://localhost:3000](http://localhost:3000).
 
 ## Verify your work
 
-Run `bun run check` from the repository root before you open a pull request. It runs the lint and format check, the changeset check, the check that `bun.lock` lists the version each workspace `package.json` has, the typecheck, the build and the tests. CI runs the same commands and adds [a few more checks](#what-ci-adds). `bun run format` fixes formatting. Tests live in `packages/logixlysia/__tests__/<area>/*.test.ts`.
+Run `bun run check` from the repository root before you open a pull request. It runs the lint and format check, the changeset check, the check that `bun.lock` lists the version each workspace `package.json` has, the typecheck, the build and the tests. CI runs the same commands and adds [a few more checks](#what-ci-adds). `bun run format` fixes formatting. CI runs the Bun version pinned in `packageManager` in the root `package.json`, and a local run on another version can differ, so `bun run check` warns when yours is not the pinned one. Tests live in `packages/logixlysia/__tests__/<area>/*.test.ts`.
 
 To run the package's tests on their own, build first, because the API tests read `dist/`: `cd packages/logixlysia && bun run build && bun test`.
 
