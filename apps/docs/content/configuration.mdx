@@ -88,9 +88,9 @@ These headers are typically set by reverse proxies (nginx, Caddy, Cloudflare, et
 
 Automatically redacts sensitive data from log messages, context objects, errors, and request headers before they are outputted. Redaction runs in three ways:
 
-1. **By key/header name** — a built-in, case-insensitive denylist (`authorization`, `cookie`, `x-api-key`, `password`, `secret`, `token`, `signature`, `sig`, `session`, the session cookie names `sessionid`, `jsessionid` and `phpsessid`, and more) wholly redacts the value of any matching object key or request header, regardless of what the value looks like. `-`, `_`, and camelCase variants (`x-api-key`, `x_api_key`, `xApiKey`) all match.
+1. **By key/header name** — a built-in, case-insensitive denylist (`authorization`, `cookie`, `x-api-key`, `password`, `secret`, `token`, `signature`, `sig`, `session`, the session cookie names `sessionid`, `jsessionid` and `phpsessid`, `passphrase`, `ocp-apim-subscription-key`, the card codes `cvc`, `cvv` and `cvv2`, and more) wholly redacts the value of any matching object key or request header, regardless of what the value looks like. `-`, `_`, and camelCase variants (`x-api-key`, `x_api_key`, `xApiKey`) all match.
 
-   Keys ending in `api-key`, `access-key`, `private-key`, or `signing-key` under any prefix are always masked. For example, `x-goog-api-key`, `stripeApiKey`, and `accessKey` match. Keys containing an `authorization` or `jwt` part are also always masked. In a key joined by `.`, `[ ]` or `:`, the last part is checked as a key of its own, ignoring a trailing index, so `user.password`, `payment[cvv]`, `http.request.header.cookie` and `token[0]` are masked while `k8s.secret.name` and `jwt.alg` are not. A bare `key` part is not sensitive, so `cache-key` and `idempotency-key` keep their values.
+   Keys ending in `api-key`, `access-key`, `private-key`, `signing-key`, `auth-key`, `encryption-key`, `master-key`, or `functions-key` under any prefix are always masked. For example, `x-goog-api-key`, `stripeApiKey`, `accessKey`, `X-Auth-Key` and `Ocp-Apim-Subscription-Key` match. Keys containing an `authorization` or `jwt` part are also always masked. In a key joined by `.`, `[ ]` or `:`, the last part is checked as a key of its own, ignoring a trailing index, so `user.password`, `payment[cvv]`, `http.request.header.cookie` and `token[0]` are masked while `k8s.secret.name` and `jwt.alg` are not. A bare `key` part is not sensitive, so `cache-key` and `idempotency-key` keep their values.
 
    A boolean, `null` or `undefined` under a built-in sensitive name is kept as it is, so `hasPassword: true` and `mfaToken: null` stay readable and keep their type. A name listed in `redactKeys` is always masked, whatever its value.
 
@@ -122,7 +122,7 @@ Additional key/header names to redact, extending the built-in denylist. Matching
 
 Each entry is one key name, matched at any depth of the record. A path is not followed: `'userId'` masks `context.userId`, and `'context.userId'` masks nothing in the plugin's records, because no key has that name. A key that holds a dot, such as a flattened `user.email`, matches as written. An entry that starts with `context.`, `request.` or `error.` makes the plugin print `logixlysia: redactKeys[0] "context.userId" is a key name, not a path; use "userId"` when you construct it.
 
-Keys containing the whole word `password`, `passwd`, or `secret`, or ending in `token` or `signature`, are always sensitive, whether written in camelCase, `snake_case`, or `kebab-case`. For example, `newPassword`, `X-CSRF-Token` and `X-Amz-Signature` match. `tokenizer` and `maxTokens` don't.
+Keys containing the whole word `password`, `passwd`, `passphrase`, or `secret`, or ending in `token` or `signature`, are always sensitive, whether written in camelCase, `snake_case`, or `kebab-case`. For example, `newPassword`, `X-CSRF-Token` and `X-Amz-Signature` match. `tokenizer` and `maxTokens` don't.
 
 - **Type:** `string[]`
 - **Default:** `undefined`

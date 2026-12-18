@@ -202,7 +202,11 @@ export const DEFAULT_REDACT_KEYS: readonly string[] = [
   'credit-card',
   'card-number',
   'cvv',
-  'ssn'
+  'cvv2',
+  'cvc',
+  'ssn',
+  'passphrase',
+  'ocp-apim-subscription-key'
 ]
 
 const CAMEL_CASE_BOUNDARY_REGEX = /(?<before>[a-z0-9])(?<after>[A-Z])/gu
@@ -216,6 +220,7 @@ const normalizeKeyName = (key: string): string =>
 const SENSITIVE_KEY_PARTS: ReadonlySet<string> = new Set([
   'authorization',
   'jwt',
+  'passphrase',
   'passwd',
   'password',
   'secret'
@@ -228,6 +233,10 @@ const KEY_PART = 'key'
 const SENSITIVE_KEY_QUALIFIERS: ReadonlySet<string> = new Set([
   'access',
   'api',
+  'auth',
+  'encryption',
+  'functions',
+  'master',
   'private',
   'signing'
 ])
