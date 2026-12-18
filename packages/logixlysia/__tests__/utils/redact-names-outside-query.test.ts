@@ -117,6 +117,19 @@ describe('redact: a path parameter value with an encoded delimiter', () => {
   })
 })
 
+describe('redact: the first pair of form pairs', () => {
+  test.each([
+    'https://example.com/user-password-reset/page=1?a=2&b=3',
+    'https://my-secret-host.example/v1/items=10?b=2&c=3'
+  ])('does not read the URL %s as a field name', text => {
+    expect(redact(text)).toBe(text)
+  })
+
+  test('masks a sensitive first field', () => {
+    expect(redact('client_secret=abc&x=1')).toBe('client_secret=[REDACTED]&x=1')
+  })
+})
+
 describe('plugin: a session id in a path parameter', () => {
   test('autoRedact logs no part of the id', async () => {
     const transport = mock<

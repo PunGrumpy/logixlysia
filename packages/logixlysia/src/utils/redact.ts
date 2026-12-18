@@ -58,9 +58,10 @@ const JWT_REGEX = new RegExp(
 const QUERY_NAME_REGEX = /[?&;#](?<name>[^\s=&;#?"'<>]+)=/gu
 /**
  * The first name of form pairs (`grant_type=…&client_secret=…`), which has
- * no separator before it. Only checked in text that holds a `&`.
+ * no separator before it. Only checked in text that holds a `&`. A field
+ * name holds no `/` or `:`, so a URL that starts the text is not read as one.
  */
-const FORM_FIRST_NAME_REGEX = /^[^\s=&;#?"'<>]+=/u
+const FORM_FIRST_NAME_REGEX = /^[^\s=&;#?"'<>/:]+=/u
 const PAIR_SEPARATOR_REGEX = /[?&;#]/u
 /**
  * A sensitive value, read from right after its `=` up to the next separator.
