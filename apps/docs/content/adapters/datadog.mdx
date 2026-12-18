@@ -90,12 +90,12 @@ When the record carries `context.trace_id`, from an active OpenTelemetry span or
 
 ## Source code links
 
-Datadog links a stack trace in a log to the lines of your repository when the log carries the `git.commit.sha` and `git.repository_url` tags and the [source code integration](https://docs.datadoghq.com/source_code/) is set up. The adapter sends both in `ddtags`:
+Datadog links a stack trace in a log to the lines of your repository when the log carries the `git.commit.sha` and `git.repository_url` tags and the [source code integration](https://docs.datadoghq.com/source_code/) is set up. The adapter sends each in `ddtags` when one of its sources has a value, and leaves it out otherwise:
 
-- **`git.commit.sha`** comes from `DD_GIT_COMMIT_SHA`. Without it, a record that carries `context.deployment.commit` from [`deploymentEnricher()`](/docs/features/enrichers#deploymentenricher) is tagged with that commit, unless `DD_TAGS` names one. When the transport has no tags of its own, that commit is added to a `ddtags` string the record already carries.
+- **`git.commit.sha`** comes from `DD_GIT_COMMIT_SHA`. Without it, a record that carries `context.deployment.commit` from [`deploymentEnricher()`](/docs/features/enrichers#deploymentenricher) is tagged with that commit, unless `DD_TAGS` or the `tags` option names a `git.commit.sha`. When the transport has no tags of its own, that commit is added to a `ddtags` string the record already carries, unless that string names a `git.commit.sha` itself.
 - **`git.repository_url`** comes from `DD_GIT_REPOSITORY_URL`. Without it, the adapter builds the URL from GitHub Actions' `GITHUB_SERVER_URL` and `GITHUB_REPOSITORY`, and then from Vercel's `VERCEL_GIT_REPO_OWNER` and `VERCEL_GIT_REPO_SLUG` when `VERCEL_GIT_PROVIDER` is `github`, `gitlab` or `bitbucket`. A `git.repository_url` entry in `DD_TAGS` wins over these guesses.
 
-`DD_GIT_COMMIT_SHA` and `DD_GIT_REPOSITORY_URL` win over the same keys in `DD_TAGS`, and a key in the `tags` option wins over every source. Whatever the source, a user name or token in the repository URL, as in `https://ci:token@github.com/acme/api`, is removed, and a commit or repository URL that holds a comma or whitespace is left out so it cannot add tags of its own.
+`DD_GIT_COMMIT_SHA` and `DD_GIT_REPOSITORY_URL` win over the same keys in `DD_TAGS`, and a key in the `tags` option wins over every source. Whatever the source, a user name or token in the repository URL, as in `https://ci:token@github.com/acme/api`, is removed. The user `git` alone, as in `git@github.com:acme/api.git`, is kept, since it is part of an SSH remote and not a secret. A commit or repository URL that holds a comma or whitespace is left out so it cannot add tags of its own, and so is a repository URL with nothing but a scheme left once its credentials are removed.
 
 ## Troubleshooting
 
