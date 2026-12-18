@@ -1461,6 +1461,23 @@ const unboxPrimitive = (value: object): unknown => {
   return NOT_BOXED
 }
 
+const readOrUnserializable = (read: () => unknown): unknown => {
+  try {
+    return read()
+  } catch {
+    return UNSERIALIZABLE_TEXT
+  }
+}
+
+/** A Proxy's `ownKeys` trap can throw; the fields read so far are kept. */
+const ownNamesOrNone = (value: object): string[] => {
+  try {
+    return Object.getOwnPropertyNames(value)
+  } catch {
+    return []
+  }
+}
+
 const walker = {
   array: (
     value: unknown[],
@@ -1485,22 +1502,15 @@ const walker = {
     inProgress: WeakSet<object>,
     rules?: RedactRules
   ): Error & Record<string, unknown> => {
-    // Each read once: a getter may throw, or return something else next time.
-    const readField = (key: 'message' | 'name' | 'stack'): unknown => {
-      try {
-        return originalError[key]
-      } catch {
-        return UNSERIALIZABLE_TEXT
-      }
-    }
     // Libraries set `message` to an object; sinks expect text.
     const toText = (raw: unknown): string =>
       typeof raw === 'string'
         ? redactText(raw, rules)
         : stringifyForLog(walker.value(raw, inProgress, rules))
-    const message = readField('message')
-    const name = readField('name')
-    const stack = readField('stack')
+    // Each read once: a getter may throw, or return something else next time.
+    const message = readOrUnserializable(() => originalError.message)
+    const name = readOrUnserializable(() => originalError.name)
+    const stack = readOrUnserializable(() => originalError.stack)
     const proto = Object.getPrototypeOf(originalError) as object
     const newError = Object.create(proto) as Error & Record<string, unknown>
 
@@ -1526,17 +1536,26 @@ const walker = {
     if (originalError instanceof DOMException) {
       // The copy has no DOMException internal slot, so the prototype's `code`
       // getter would throw on it; the console tree reads `.code` on errors.
-      defineOwn('code', originalError.code)
+      // A Proxy or an object made from the prototype has no slot either.
+      defineOwn(
+        'code',
+        readOrUnserializable(() => originalError.code)
+      )
     }
 
     const errorRecord = originalError as unknown as Record<string, unknown>
 
-    for (const key of Object.getOwnPropertyNames(errorRecord)) {
+    for (const key of ownNamesOrNone(errorRecord)) {
       if (key === 'message' || key === 'name' || key === 'stack') {
         continue
       }
 
-      const descriptor = Object.getOwnPropertyDescriptor(errorRecord, key)
+      let descriptor: PropertyDescriptor | undefined
+      try {
+        descriptor = Object.getOwnPropertyDescriptor(errorRecord, key)
+      } catch {
+        descriptor = { enumerable: true, value: UNSERIALIZABLE_TEXT }
+      }
       if (descriptor === undefined) {
         continue
       }

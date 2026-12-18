@@ -231,3 +231,57 @@ describe('redact with a proxy that throws on every read', () => {
     expect(out.message).toContain('[Unserializable]')
   })
 })
+
+const domExceptionWithThrowingCode = (): DOMException => {
+  const error = new DOMException('boom')
+  Object.defineProperty(error, 'code', {
+    configurable: true,
+    get() {
+      throw new Error('no code')
+    }
+  })
+  return error
+}
+
+const errorProxy = (trap: 'getOwnPropertyDescriptor' | 'ownKeys'): Error =>
+  new Proxy(new Error('boom'), {
+    [trap]() {
+      throw new Error(`no ${trap}`)
+    }
+  })
+
+describe('redact with an error whose own fields cannot be read', () => {
+  test.each([
+    ['a proxied DOMException', () => new Proxy(new DOMException('boom'), {})],
+    [
+      'an object made from the DOMException prototype',
+      () => Object.create(DOMException.prototype) as DOMException
+    ],
+    ['a DOMException whose code getter throws', domExceptionWithThrowingCode],
+    ['an error whose ownKeys trap throws', () => errorProxy('ownKeys')],
+    [
+      'an error whose getOwnPropertyDescriptor trap throws',
+      () => errorProxy('getOwnPropertyDescriptor')
+    ]
+  ])('does not throw for %s', (_, make) => {
+    expect(() => redact(make())).not.toThrow()
+  })
+
+  test('writes the fields of a proxied DOMException it cannot read', () => {
+    // Its getters reject a Proxy receiver, so nothing past the tag is readable.
+    const out = redact(new Proxy(new DOMException('boom'), {}))
+    expect(out).toBeInstanceOf(Error)
+    expect(out.message).toBe('[Unserializable]')
+    expect(() => out.code).not.toThrow()
+  })
+
+  test('keeps the message of a DOMException whose code getter throws', () => {
+    const out = redact(domExceptionWithThrowingCode())
+    expect(out.message).toBe('boom')
+    expect(() => out.code).not.toThrow()
+  })
+
+  test('keeps the message of an error whose ownKeys trap throws', () => {
+    expect(redact(errorProxy('ownKeys')).message).toBe('boom')
+  })
+})
