@@ -51,11 +51,12 @@ const JWT_REGEX = new RegExp(
 /**
  * `name=` after `?`, `&`, `;` or `#`, so a path parameter
  * (`/page;jsessionid=…`) and a fragment (`#access_token=…`) are read like a
- * query. The value is left out of the match: a harmless value can hold a
- * whole URL with its own query (`?next=/cb?token=…`), so the scan goes on
- * right after `=`.
+ * query. A name holds no `/`, so a hash route or a URL after a separator is
+ * not read as one. The value is left out of the match: a harmless value can
+ * hold a whole URL with its own query (`?next=/cb?token=…`), so the scan goes
+ * on right after `=`.
  */
-const QUERY_NAME_REGEX = /[?&;#](?<name>[^\s=&;#?"'<>]+)=/gu
+const QUERY_NAME_REGEX = /[?&;#](?<name>[^\s=&;#?"'<>/]+)=/gu
 /**
  * The first name of form pairs (`grant_type=…&client_secret=…`), which has
  * no separator before it. Only checked in text that holds a `&`. A field

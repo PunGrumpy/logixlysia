@@ -194,6 +194,25 @@ describe('redact: a path parameter in plain text', () => {
   })
 })
 
+describe('redact: a name holds no /', () => {
+  test.each([
+    'https://example.com/#/user-password-reset/page=1',
+    'error;https://my-secret-host.example/v1/items=10'
+  ])('does not read a path in %s as a field name', text => {
+    expect(redact(text)).toBe(text)
+  })
+
+  test.each([
+    [
+      'https://app.example/cb#access_token=abc',
+      'https://app.example/cb#access_token=[REDACTED]'
+    ],
+    ['/cb?a=1&token=abc', '/cb?a=1&token=[REDACTED]']
+  ])('still masks %s', (input, expected) => {
+    expect(redact(input)).toBe(expected)
+  })
+})
+
 describe('plugin: a session id in a path parameter', () => {
   test('autoRedact logs no part of the id', async () => {
     const transport = mock<
