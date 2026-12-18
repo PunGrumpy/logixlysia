@@ -339,3 +339,25 @@ describe('redact with a tagged object that is not a string box', () => {
     expect(stringifyForLog(redact({ n: box }))).toBe('{"n":5}')
   })
 })
+
+describe('redact with an error message written through toJSON', () => {
+  test('masks the text a Date message writes', () => {
+    const date = new Date(0)
+    Object.defineProperty(date, 'toJSON', {
+      value: () => 'mail alice@example.com'
+    })
+    const error = new Error('placeholder')
+    ;(error as { message: unknown }).message = date
+
+    const { message } = redact(error)
+
+    expect(message).not.toContain('alice@example.com')
+    expect(message).toContain('mail ')
+  })
+
+  test('writes an object message with a masked key once masked', () => {
+    expect(redact(errorWithObjectMessage()).message).toBe(
+      '{"code":1,"password":"[REDACTED]"}'
+    )
+  })
+})

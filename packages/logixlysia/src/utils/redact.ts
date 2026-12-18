@@ -1736,7 +1736,10 @@ const walker = {
     // Libraries set `message` to an object; sinks expect text.
     const toText = (raw: unknown): string => {
       const walked = walker.value(raw, inProgress, rules)
-      return typeof walked === 'string' ? walked : stringifyForLog(walked)
+      // A `toJSON` the walk leaves in place, as on a Date, writes new text.
+      return typeof walked === 'string'
+        ? walked
+        : redactText(stringifyForLog(walked), rules)
     }
     // Each read once: a getter may throw, or return something else next time.
     const message = readOrUnserializable(() => originalError.message)
