@@ -191,3 +191,43 @@ describe('redact with a boxed string whose tag is not String', () => {
     )
   })
 })
+
+const revokedProxy = (): object => {
+  const { proxy, revoke } = Proxy.revocable({ a: 1 }, {})
+  revoke()
+  return proxy
+}
+
+const protoThrows = (): object =>
+  new Proxy(
+    {},
+    {
+      getPrototypeOf() {
+        throw new Error('no proto')
+      }
+    }
+  )
+
+describe('redact with a proxy that throws on every read', () => {
+  test.each([
+    ['a revoked proxy', revokedProxy],
+    ['a getPrototypeOf trap that throws', protoThrows]
+  ])('writes %s as unserializable', (_, make) => {
+    expect(redact<unknown>(make())).toBe('[Unserializable]')
+  })
+
+  test('keeps the rest of the record around a revoked proxy', () => {
+    expect(redact<unknown>({ ok: 'yes', x: revokedProxy() })).toEqual({
+      ok: 'yes',
+      x: '[Unserializable]'
+    })
+  })
+
+  test('keeps an error whose message is a revoked proxy', () => {
+    const error = new Error('placeholder')
+    ;(error as { message: unknown }).message = revokedProxy()
+    const out = redact(error)
+    expect(out).toBeInstanceOf(Error)
+    expect(out.message).toContain('[Unserializable]')
+  })
+})

@@ -1584,6 +1584,84 @@ const walker = {
     return result
   },
 
+  object: (
+    value: object,
+    inProgress: WeakSet<object>,
+    rules?: RedactRules
+  ): unknown => {
+    if (value instanceof Date) {
+      return value
+    }
+
+    if (inProgress.has(value)) {
+      return CIRCULAR_REF
+    }
+
+    if (depth >= MAX_DEPTH) {
+      return DEPTH_TEXT
+    }
+
+    // These types expose their contents only through iteration or toJSON(),
+    // so the key walk below would return them unchanged.
+    if (value instanceof Headers) {
+      return redactHeaders(value, rules)
+    }
+
+    if (value instanceof URLSearchParams) {
+      return redactSearchParams(value, rules)
+    }
+
+    if (value instanceof URL) {
+      try {
+        return new URL(redactRequestUrl(value.href, rules))
+      } catch {
+        return REDACTED_TEXT
+      }
+    }
+
+    if (value instanceof Map) {
+      return withReentrancyGuard(value, inProgress, () =>
+        walker.map(value, inProgress, rules)
+      )
+    }
+
+    if (value instanceof Set) {
+      return withReentrancyGuard(value, inProgress, () =>
+        walker.set(value, inProgress, rules)
+      )
+    }
+
+    if (value instanceof Error) {
+      return withReentrancyGuard(value, inProgress, () =>
+        walker.error(value, inProgress, rules)
+      )
+    }
+
+    if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer) {
+      return value
+    }
+
+    const toJSON = readToJson(value)
+    if (toJSON === UNREADABLE) {
+      return UNSERIALIZABLE_TEXT
+    }
+    if (typeof toJSON === 'function') {
+      return withReentrancyGuard(value, inProgress, () =>
+        walker.toJson(value as { toJSON: () => unknown }, inProgress, rules)
+      )
+    }
+
+    if (Array.isArray(value)) {
+      return withReentrancyGuard(value, inProgress, () =>
+        walker.array(value, inProgress, rules)
+      )
+    }
+
+    return withReentrancyGuard(value, inProgress, () =>
+      walker.record(value as Record<string, unknown>, inProgress, rules)
+    )
+  },
+
   record: (
     recordValue: Record<string, unknown>,
     inProgress: WeakSet<object>,
@@ -1676,77 +1754,12 @@ const walker = {
       return value
     }
 
-    if (value instanceof Date) {
-      return value
-    }
-
-    if (inProgress.has(value)) {
-      return CIRCULAR_REF
-    }
-
-    if (depth >= MAX_DEPTH) {
-      return DEPTH_TEXT
-    }
-
-    // These types expose their contents only through iteration or toJSON(),
-    // so the key walk below would return them unchanged.
-    if (value instanceof Headers) {
-      return redactHeaders(value, rules)
-    }
-
-    if (value instanceof URLSearchParams) {
-      return redactSearchParams(value, rules)
-    }
-
-    if (value instanceof URL) {
-      try {
-        return new URL(redactRequestUrl(value.href, rules))
-      } catch {
-        return REDACTED_TEXT
-      }
-    }
-
-    if (value instanceof Map) {
-      return withReentrancyGuard(value, inProgress, () =>
-        walker.map(value, inProgress, rules)
-      )
-    }
-
-    if (value instanceof Set) {
-      return withReentrancyGuard(value, inProgress, () =>
-        walker.set(value, inProgress, rules)
-      )
-    }
-
-    if (value instanceof Error) {
-      return withReentrancyGuard(value, inProgress, () =>
-        walker.error(value, inProgress, rules)
-      )
-    }
-
-    if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer) {
-      return value
-    }
-
-    const toJSON = readToJson(value)
-    if (toJSON === UNREADABLE) {
+    // A revoked Proxy, or one whose traps throw, fails the first type check.
+    try {
+      return walker.object(value, inProgress, rules)
+    } catch {
       return UNSERIALIZABLE_TEXT
     }
-    if (typeof toJSON === 'function') {
-      return withReentrancyGuard(value, inProgress, () =>
-        walker.toJson(value as { toJSON: () => unknown }, inProgress, rules)
-      )
-    }
-
-    if (Array.isArray(value)) {
-      return withReentrancyGuard(value, inProgress, () =>
-        walker.array(value, inProgress, rules)
-      )
-    }
-
-    return withReentrancyGuard(value, inProgress, () =>
-      walker.record(value as Record<string, unknown>, inProgress, rules)
-    )
   }
 }
 
