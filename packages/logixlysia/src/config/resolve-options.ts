@@ -33,7 +33,7 @@ const validateLogRotation = (config: Options['config']): void => {
       logRotation.compression !== 'gzip'
     ) {
       throw new Error(
-        `Invalid compression algorithm: ${logRotation.compression}`
+        `logRotation.compression must be 'gzip' (or left out for no compression), got '${String(logRotation.compression)}'`
       )
     }
   } catch (error) {
@@ -726,7 +726,9 @@ const dropNullOptions = (config: Options['config']): Options['config'] =>
 export const resolveOptions = (options: Options = {}): Options => {
   const { preset } = options
   if (preset && !VALID_PRESETS.has(preset)) {
-    throw new Error(`logixlysia: invalid preset — ${preset}`)
+    throw new Error(
+      `logixlysia: invalid preset — preset must be one of ${[...VALID_PRESETS].map(name => `'${name}'`).join(', ')}, got '${String(preset)}'`
+    )
   }
 
   const config = dropNullOptions(options.config)
