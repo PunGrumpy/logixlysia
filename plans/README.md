@@ -1,5 +1,66 @@
 # Implementation Plans
 
+## December 2026 twenty-second pass, set B (390–401): trace ids, acronym key names, AI totals, the tail buffer, `waitUntil` on cut streams, redirects, timing tests, Datadog git tags, the bug report, the Bun pin
+
+Written on 2026-12-18 from a read-only audit at commit `ccd2e160`, run in four lanes: the plugin core, the adapters and `ai.ts`, a comparison with the sibling logging library the maintainer named as the reference, and CI, dependencies and docs. That library is named only on the comparison and migration pages, by request. Other sessions got the same request at about the same time and took the numbers 362–368 and 380–389 on the branches `improve/p22-*`; they record themselves in their own sections. This set uses 390–401 and `improve/p22b-*`. Nobody pushed to another set's branch, and nothing was force-pushed.
+
+### Execution order & status
+
+| Plan | Title | Priority | Effort | Depends on | Status |
+| --- | --- | --- | --- | --- | --- |
+| [390](390-trace-and-span-ids-are-not-masked-as-cards.md) | `autoRedact` leaves trace and span ids alone | P1 | S | — | DONE — [PR #925](https://github.com/PunGrumpy/logixlysia/pull/925) — squash-merged as `3ab97a94` |
+| [391](391-secret-keys-with-acronyms-or-dots-are-masked.md) | `autoRedact` masks `DBPassword` and `JWTSecret` like `dbPassword` | P1 | S | — | DONE — [PR #943](https://github.com/PunGrumpy/logixlysia/pull/943) — squash-merged as `1bda1abf`; the dotted names went to the other set's [PR #934](https://github.com/PunGrumpy/logixlysia/pull/934) |
+| [392](392-ai-totals-outside-a-request-do-not-grow.md) | AI calls outside a request do not pile up in memory | P1 | S | — | DONE — [PR #933](https://github.com/PunGrumpy/logixlysia/pull/933) — squash-merged as `658cbc70` |
+| [393](393-a-full-tail-buffer-copies-nothing.md) | Once a request's tail buffer is full, more lines cost nothing | P2 | S | — | DONE — [PR #917](https://github.com/PunGrumpy/logixlysia/pull/917) — squash-merged as `3efeaa53` |
+| [394](394-a-cut-or-late-stream-still-hands-its-flush-to-wait-until.md) | A stream the client cuts, or that logs after its access line, still hands its flush to `waitUntil` | P2 | M | — | DONE — [PR #941](https://github.com/PunGrumpy/logixlysia/pull/941) — squash-merged as `4315d4f9` |
+| [395](395-a-redirect-fails-at-once.md) | An adapter endpoint that redirects fails at once and says so | P3 | S | — | DONE — [PR #936](https://github.com/PunGrumpy/logixlysia/pull/936) — squash-merged as `db731e97`; the JSDoc step was dropped, the other set's [PR #929](https://github.com/PunGrumpy/logixlysia/pull/929) covers it |
+| [396](396-timing-tests-measure-the-child-not-the-runner.md) | Two timing tests stop failing on a busy machine | P2 | S | — | DONE — [PR #942](https://github.com/PunGrumpy/logixlysia/pull/942) — squash-merged as `01c5f92e` |
+| [397](397-count-retention-keeps-the-newest-on-a-tie.md) | Count retention keeps the newest rotated files when two have the same timestamp | P2 | S | — | REJECTED — superseded by the other set's [PR #920](https://github.com/PunGrumpy/logixlysia/pull/920); the executor was stopped before it committed |
+| [398](398-datadog-logs-carry-git-tags-and-error-kind.md) | Datadog logs carry the commit and repository | P3 | S | — | DONE — [PR #940](https://github.com/PunGrumpy/logixlysia/pull/940) — squash-merged as `7c128b5a`; the `error.kind` half was dropped, the other set's [PR #922](https://github.com/PunGrumpy/logixlysia/pull/922) covers it |
+| [399](399-sentry-issues-say-they-were-handled.md) | A Sentry issue opened by the adapter carries an exception mechanism | P3 | S | — | REJECTED — superseded by the other set's [PR #923](https://github.com/PunGrumpy/logixlysia/pull/923); never executed |
+| [400](400-bug-report-asks-for-the-runtime.md) | The bug report template asks for the runtime, not the browser | P3 | S | — | DONE — [PR #938](https://github.com/PunGrumpy/logixlysia/pull/938) — squash-merged as `92c77570` |
+| [401](401-check-says-when-bun-is-not-the-pinned-version.md) | `bun run check` says when it runs on a Bun other than the pinned one | P3 | S | — | DONE — [PR #939](https://github.com/PunGrumpy/logixlysia/pull/939) — squash-merged as `31333097` |
+
+Status values: TODO | IN PROGRESS | DONE | BLOCKED (with one-line reason) | REJECTED (with one-line rationale)
+
+**Review record.** One executor per plan, each on its own branch and worktree, all Claude models. The advisor read every diff. A reviewer from a second vendor, GPT-6 Sol run through Devin, read every change to `src/`; the three changes with none (396, 400, 401) had only the advisor's read. The second vendor returned findings on four of the seven changes it read, and most of them came with a probe that reproduced the fault.
+
+- **390.** The first version kept a bare card-shaped id under `traceparent`, and did not accept `traceParent` or `trace_parent`. Both were fixed before merge.
+- **391.** The acronym split read `PASSWord` as `pass-word`, so three names `main` masked came out in clear, and a `redactKeys` entry `DBHost` stopped matching `dbhost`. A name is now read both ways. The executor's first comparison with `main` reported nothing lost over 4,565 names because it had no spelling of that shape; with such spellings added it found 286, and none after the fix. The plan's rule for dotted names would have masked `k8s.secret.name`, so that half was left to #934.
+- **394.** Three review rounds. Reading `waitUntil` once when the record opens lost it for a record opened before the platform's context existed, and gave a reused `Request` the earlier invocation's function. The plugin now keeps the function seen where the request enters and looks one up at the hand-off only when it saw none. A transport that logs from its own flush is bounded: a line written while a handed-off flush runs gets no flush, and one written later by what that flush started gets one more at most. The cut-stream fix needs `waitUntil` left unset on Vercel, because the function `@vercel/functions` 3.13.0 exports reads the request's context when it is called; CodeRabbit raised this and the docs now say it. Checked against a stub of Vercel's request context and a real client disconnect on `Bun.serve`, not on a deployment.
+- **395.** `redirect: 'manual'` returns the 3xx itself on Bun 1.3.14, Bun 1.4.5 and Node 24. The reviewer noted that a 304 is also reported as a redirect; a log endpoint does not answer a POST with 304, so the wording stayed.
+- **396.** Before the change, 6 of 10 loaded runs of `shared.test.ts` failed, 9 of the failures on an `elapsedMs` bound. After it none failed on that bound, at a lower load, so the two are not like for like. The Datadog test now counts whole-record serializations: 3 today, 7,803 with the old per-field trim.
+- **398.** The first version let a token through in a URL without a scheme, let a comma in a value add tags, and replaced a record's own `ddtags`. All three were fixed, then a second round kept the SSH user `git`, dropped a URL that is only credentials, and stopped a second `git.commit.sha`. Not checked against a Datadog account; the adapter sends the repository URL with its scheme, and Datadog's examples write it without one.
+
+**Merge notes.** Every pull request merged by squash with the admin bypass the maintainer authorised for this run, once lint, typecheck, the suite, the Elysia `rc` and `next` suites, the Node 22 job and CodeQL were green on its final head. No human reviewed any of them before they merged. `code/snyk` failed on every head with "Code test limit reached", a quota error, not a finding. `security/snyk` failed on #939, which changes one script line in the root `package.json` and no dependency; its report needs a login and was not read. From #940 on, the Vercel preview was refused by the project's limit of 100 deployments a day. CodeRabbit reviewed #941 once and had reached its review limit on the rest, and Capy was out of credits. A branch that fell behind a change to its own files merged `main` in and ran its tests again before it merged. The squash subject of #936 is not the pull request's title, by a slip; the content is the same.
+
+### For the maintainer
+
+- **The release pull request, #921, is open.** Merging it publishes to npm, so it was left alone.
+- **Pull requests to the docs deploy on every push**, and this pass used up the day's 100 Vercel deployments. Skipping the preview when nothing under `apps/docs` changes would keep the quota for pages that changed. It is a project setting, so it was not planned.
+- **The pin is Bun 1.3.14 and this machine runs 1.4.5.** 401 makes `bun run check` say so. Moving the pin is the maintainer's call.
+
+### Deferred findings (vetted, not planned this round)
+
+- **A reused `Request` loses its second line.** Carried again. 394 leaves it as it is on `main` and adds no hand-off for the second handling.
+- **`log.error(new HttpError(404))` may open a Sentry issue.** It writes `ERROR` with the status on the error object only, and the adapter's issue rule reads `meta.status`. An executor saw this while working on 398 and did not test it.
+- **Four exit tests can still fail under load on what they print**, not on timing: a job loop run from a `beforeExit` listener, a deadline round's leftover sent on the timer, a line logged after the queue emptied, and a batch waiting to retry at exit.
+- **A fork started from inside a stream body** looks its own `waitUntil` up where it runs, so it can miss the request's.
+- **A long-lived custom logger passed to the AI middleware** can still grow its per-call lists. 392 fixes the two scopes the plugin owns.
+- **The cost of the IBAN scan on long strings** was not measured.
+- **Rows on the comparison and migration pages go stale** at the compared library's next release: its CLI's SvelteKit support, its Sentry `metrics` option and its include and exclude layers.
+- **Sentry trace metrics.** Whether the adapter should send them needs a spike first.
+
+### Findings considered and rejected
+
+- **Renaming the migration page's slug and the benchmark's names.** They name the compared library on purpose.
+- **A docs example for `waitUntil` that runs as written.** The example declares the function, as the other pages do for a value the reader supplies; the blocks are type-checked, not run.
+- **A hand-written tag with a comma in `tags`.** Only `git.commit.sha` and `git.repository_url` are checked; other keys are sent as written, as before.
+
+### Not audited this run
+
+Real vendor backends, a real Vercel deployment, and a full local run on the pinned Bun 1.3.14: local runs used 1.4.5 on a loaded two-core machine, so CI was the gate.
+
 ## December 2026 twenty-first pass, set A (350–361): card networks, Datadog trimming, OTLP retries, exit tests, advisories, the first write's `maxSize`, streamed responses in tests, `waitUntil` on Vercel, AI tool runs, IBANs
 
 Written on 2026-12-17 from a read-only audit at commit `e0fb5114`. The maintainer asked for an audit against a sibling logging library, which by request is named only on the comparison and migration pages. This set uses the branches `improve/p21-*`. Set B, below, ran at the same time.
