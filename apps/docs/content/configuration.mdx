@@ -423,9 +423,11 @@ flushTimeoutMs: 2000
 
 After each request or `runJob` job finishes, the plugin flushes every transport and the file sink, bounded by `flushTimeoutMs`, and passes the promise to `waitUntil`. Pass the platform's function to keep a serverless invocation alive while the flush completes. With `flushTimeoutMs: 0`, the promise settles at once, so the platform does not wait for delivery. Leave it unset on a long-running server, where batches are sent on their interval and at shutdown.
 
-A line the request writes after its final one, such as `ai call finished` from a text stream still being sent, gets a flush of its own, handed to `waitUntil` the same way. Lines written in the same tick share one.
+A line the request writes after its final one, such as `ai call finished` from a text stream still being sent, gets a flush of its own, handed to `waitUntil` the same way. Lines written in the same tick share one, and a line sampling drops hands nothing over. A line a transport writes while one of these flushes runs gets no flush of its own and waits for the batch interval; otherwise such a transport would be flushed without end.
 
-On Vercel you do not need to pass it: when `waitUntil` is unset, the plugin finds the current request's `waitUntil` by itself, the same one `@vercel/functions` exports, so each request's lines are flushed on their own instead of in larger batches. It looks the function up when the request starts and keeps it, so a streamed response the client cuts still hands its flush over, although the cut is seen outside the request's context. If Vercel has no context for the request then, nothing is handed over: the lines wait for a later flush, and are lost if the function freezes for good before one. This was checked against a stub of Vercel's request context, not on a deployment. A `waitUntil` you pass takes precedence. On other platforms, pass theirs.
+On Vercel, leave `waitUntil` unset. The plugin then finds the request's `waitUntil` by itself, the one `@vercel/functions` exports, so each request's lines are flushed on their own instead of in larger batches. It looks the function up each time it hands a flush over. When Vercel has no context at that moment, it uses the one it saw when the request entered the plugin. That is what lets a streamed response the client cuts still hand its flush over, because the cut is seen outside the request's context. Passing the `waitUntil` exported by `@vercel/functions` loses this: that function reads the request's context at the moment it is called, and outside it registers nothing. If Vercel had no context when the request entered either, nothing is handed over: the lines wait for a later flush, and are lost if the function freezes for good before one. This was checked against a stub of Vercel's request context, not on a deployment.
+
+A `waitUntil` you pass takes precedence over the lookup. On other platforms, pass theirs.
 
 A [`log.fork()`](/docs/features/background-jobs#from-a-request) hands `waitUntil` a promise as soon as it starts, which settles once the fork's line is flushed or that flush reaches `flushTimeoutMs`.
 
@@ -435,9 +437,10 @@ A [`log.fork()`](/docs/features/background-jobs#from-a-request) hands `waitUntil
 A value that is not a function throws at startup.
 
 ```ts
-import { waitUntil } from '@vercel/functions'
 import logixlysia from 'logixlysia'
 import { createAxiomTransport } from 'logixlysia/axiom'
+// Your platform's function. Not on Vercel: leave `waitUntil` unset there.
+import { waitUntil } from './platform'
 
 logixlysia({ config: { transports: [createAxiomTransport()], waitUntil } })
 ```
