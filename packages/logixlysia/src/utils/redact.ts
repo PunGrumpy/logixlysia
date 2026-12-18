@@ -261,7 +261,30 @@ const isSensitiveByDefault = (key: string): boolean => {
  */
 const SENSITIVE_BY_DEFAULT_MAX = 1024
 const SENSITIVE_BY_DEFAULT_KEY_LENGTH = 64
-const sensitiveByDefault = new Map<string, boolean>()
+
+interface KeyName {
+  normalized: string
+  sensitiveByDefault: boolean
+}
+
+const keyNameCache = new Map<string, KeyName>()
+
+const readKeyName = (key: string): KeyName => {
+  let name = keyNameCache.get(key)
+  if (name === undefined) {
+    name = {
+      normalized: normalizeKeyName(key),
+      sensitiveByDefault: isSensitiveByDefault(key)
+    }
+    if (key.length <= SENSITIVE_BY_DEFAULT_KEY_LENGTH) {
+      if (keyNameCache.size >= SENSITIVE_BY_DEFAULT_MAX) {
+        keyNameCache.clear()
+      }
+      keyNameCache.set(key, name)
+    }
+  }
+  return name
+}
 
 interface NormalizedExtraKeys {
   names: Set<string>
@@ -299,24 +322,12 @@ const normalizeExtraKeys = (extraKeys: readonly string[]): Set<string> => {
 const isListedKey = (key: string, extraKeys?: readonly string[]): boolean =>
   extraKeys !== undefined &&
   extraKeys.length > 0 &&
-  normalizeExtraKeys(extraKeys).has(normalizeKeyName(key))
+  normalizeExtraKeys(extraKeys).has(readKeyName(key).normalized)
 
 export const isSensitiveKey = (
   key: string,
   extraKeys?: readonly string[]
-): boolean => {
-  let sensitive = sensitiveByDefault.get(key)
-  if (sensitive === undefined) {
-    sensitive = isSensitiveByDefault(key)
-    if (key.length <= SENSITIVE_BY_DEFAULT_KEY_LENGTH) {
-      if (sensitiveByDefault.size >= SENSITIVE_BY_DEFAULT_MAX) {
-        sensitiveByDefault.clear()
-      }
-      sensitiveByDefault.set(key, sensitive)
-    }
-  }
-  return sensitive || isListedKey(key, extraKeys)
-}
+): boolean => readKeyName(key).sensitiveByDefault || isListedKey(key, extraKeys)
 
 const PINO_PLAIN_PATH_REGEX = /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$/u
 // pino's path parser has no escapes: a bracket ends at the first `]` whatever
