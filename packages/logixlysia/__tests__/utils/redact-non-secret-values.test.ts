@@ -11,6 +11,14 @@ const recordOf = (value: unknown): Record<string, unknown> =>
 const mapOf = (value: unknown): Map<unknown, unknown> =>
   new Map(SENSITIVE_KEYS.map(key => [key, value]))
 
+const flipping = (first: unknown): (() => unknown) => {
+  let reads = 0
+  return () => {
+    reads += 1
+    return reads === 1 ? first : 'super-secret'
+  }
+}
+
 describe('autoRedact keeps a value that cannot hold a secret', () => {
   describe('plain record', () => {
     for (const value of KEPT_VALUES) {
@@ -123,6 +131,42 @@ describe('autoRedact keeps a value that cannot hold a secret', () => {
       expect(redact(input, { keys: ['hasPassword'] })).toEqual({
         hasPassword: '[REDACTED]'
       })
+    })
+  })
+
+  describe('a getter under a sensitive key', () => {
+    for (const first of [null, true]) {
+      test(`masks a getter that returns ${String(first)} first`, () => {
+        const read = flipping(first)
+        const input = {
+          get token() {
+            return read()
+          }
+        }
+        const result = redact(input) as Record<string, unknown>
+        expect(JSON.stringify(result)).not.toContain('super-secret')
+        expect(result.token).toBe('[REDACTED]')
+      })
+
+      test(`masks a getter that returns ${String(first)} first beside another key`, () => {
+        const read = flipping(first)
+        const input = {
+          email: 'a@b.com',
+          get token() {
+            return read()
+          }
+        }
+        const result = redact(input) as Record<string, unknown>
+        expect(JSON.stringify(result)).not.toContain('super-secret')
+        expect(result.token).toBe('[REDACTED]')
+      })
+    }
+
+    test('keeps null in a data property and returns the same record', () => {
+      const input = { token: null }
+      const result = redact(input)
+      expect(result).toBe(input)
+      expect(result.token).toBeNull()
     })
   })
 })

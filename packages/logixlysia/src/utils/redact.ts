@@ -1397,6 +1397,29 @@ const masksKeyValue = (
   isSensitiveKey(key, rules?.keys) &&
   (!holdsNoSecret(value) || isListedKey(key, rules?.keys))
 
+const isAccessor = (record: object, key: string): boolean => {
+  try {
+    return Object.getOwnPropertyDescriptor(record, key)?.get !== undefined
+  } catch {
+    return true
+  }
+}
+
+/**
+ * A record is returned uncopied when nothing in it changes, so a sink reads a
+ * getter again: one that gave `null` here could give a secret then.
+ */
+const masksRecordValue = (
+  record: Record<string, unknown>,
+  key: string,
+  value: unknown,
+  rules?: RedactRules
+): boolean =>
+  masksKeyValue(key, value, rules) ||
+  (holdsNoSecret(value) &&
+    isSensitiveKey(key, rules?.keys) &&
+    isAccessor(record, key))
+
 const walker = {
   array: (
     value: unknown[],
@@ -1523,7 +1546,7 @@ const walker = {
       } catch {
         unreadable = true
       }
-      const sensitive = masksKeyValue(key, original, rules)
+      const sensitive = masksRecordValue(recordValue, key, original, rules)
       let redacted: unknown = REDACTED_TEXT
       if (unreadable) {
         redacted = UNSERIALIZABLE_TEXT
