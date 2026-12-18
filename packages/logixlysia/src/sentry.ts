@@ -164,6 +164,19 @@ const stringAt = (
   return typeof value === 'string' && value !== '' ? value : undefined
 }
 
+// The server caught the error and answered with a 5xx, so it was handled.
+const HANDLED_MECHANISM = { handled: true, type: 'generic' } as const
+
+const transactionOf = (
+  method: string | undefined,
+  route: string | undefined,
+  url: string | undefined
+): string | undefined => {
+  const path =
+    route ?? (url && (tryParseUrl(url)?.pathname ?? url.split('?')[0]))
+  return method && path ? `${method} ${path}` : undefined
+}
+
 interface ParsedDsn {
   envelopeUrl: string
   publicKey: string
@@ -247,6 +260,11 @@ export const createSentryTransport = (
     const frames = stack ? parseStack(stack) : []
     const method = stringAt(entry.meta, 'request.method')
     const url = stringAt(entry.meta, 'request.url')
+    const transaction = transactionOf(
+      method,
+      stringAt(entry.meta, 'request.route'),
+      url
+    )
     const { spanId, traceId } = traceIds(entry.meta)
     const userId = idValue(getPath(entry.meta, USER_ID_PATH))
     const event = {
@@ -254,6 +272,7 @@ export const createSentryTransport = (
       exception: {
         values: [
           {
+            mechanism: HANDLED_MECHANISM,
             type: stringAt(entry.meta, 'error.name') ?? 'Error',
             value: stringAt(entry.meta, 'error.message') ?? defaultBody(entry),
             ...(frames.length > 0 && { stacktrace: { frames } })
@@ -270,6 +289,7 @@ export const createSentryTransport = (
       ...(eventRelease && { release: eventRelease }),
       ...(options.tags && { tags: options.tags }),
       ...((method || url) && { request: { method, url } }),
+      ...(transaction && { transaction }),
       ...(userId !== undefined && { user: { id: userId } }),
       ...(traceId && {
         contexts: {
