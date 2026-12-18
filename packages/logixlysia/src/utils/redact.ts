@@ -1185,21 +1185,21 @@ const maskPathParameters = (
   segment: string,
   keys?: readonly string[]
 ): string => {
-  const parts = segment.split(';')
+  const [base, ...parameters] = segment.split(';')
   let changed = false
-  for (let index = 1; index < parts.length; index++) {
-    const part = parts[index] ?? ''
-    const equals = part.indexOf('=')
+  const masked = parameters.map(parameter => {
+    const equals = parameter.indexOf('=')
     if (
       equals > 0 &&
-      equals < part.length - 1 &&
-      isSensitiveQueryName(part.slice(0, equals), keys)
+      equals < parameter.length - 1 &&
+      isSensitiveQueryName(parameter.slice(0, equals), keys)
     ) {
-      parts[index] = `${part.slice(0, equals + 1)}${REDACTED_TEXT}`
       changed = true
+      return `${parameter.slice(0, equals + 1)}${REDACTED_TEXT}`
     }
-  }
-  return changed ? parts.join(';') : segment
+    return parameter
+  })
+  return changed ? [base, ...masked].join(';') : segment
 }
 
 const redactPathSegment = (segment: string, rules?: RedactRules): string => {
