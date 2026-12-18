@@ -9,8 +9,7 @@ import { createTempDir, removeTempDir } from '../_helpers/tmp'
 
 const STAMP = '2026-01-02-03-04-05-123'
 
-// Every file gets one mtime, as files rotated within one clock tick do, and
-// they are created newest first so the listing order cannot pick the winners.
+// Every file gets one mtime, as files rotated within one clock tick do.
 const createSameMtime = (dir: string, names: readonly string[]): void => {
   const mtimeSeconds = Math.floor(Date.now() / 1000) - 60
   for (const name of names) {
@@ -19,6 +18,16 @@ const createSameMtime = (dir: string, names: readonly string[]): void => {
     utimesSync(filePath, mtimeSeconds, mtimeSeconds)
   }
 }
+
+// Some file systems list a directory in creation order and some in reverse,
+// so each scenario runs both ways and one of them defeats the listing order.
+const creationOrders = [
+  { label: 'winners created first', arrange: (names: string[]) => names },
+  {
+    label: 'winners created last',
+    arrange: (names: string[]) => names.toReversed()
+  }
+]
 
 const runCountRetention = async (
   filePath: string,
@@ -42,39 +51,45 @@ describe('count retention with equal mtimes', () => {
     await removeTempDir(dir)
   })
 
-  test('keeps the archives with the highest rotation suffix', async () => {
-    const filePath = path.join(dir, 'app.log')
-    const names = [
-      `app.log.${STAMP}-1000.gz`,
-      `app.log.${STAMP}-999`,
-      `app.log.${STAMP}-998.gz`,
-      `app.log.${STAMP}-5`
-    ]
-    createSameMtime(dir, names)
+  test.each(creationOrders)(
+    'keeps the archives with the highest rotation suffix ($label)',
+    async ({ arrange }) => {
+      const filePath = path.join(dir, 'app.log')
+      const names = [
+        `app.log.${STAMP}-1000.gz`,
+        `app.log.${STAMP}-999`,
+        `app.log.${STAMP}-998.gz`,
+        `app.log.${STAMP}-5`
+      ]
+      createSameMtime(dir, arrange(names))
 
-    const remaining = await runCountRetention(
-      filePath,
-      path.join(dir, `app.log.${STAMP}-999`),
-      2
-    )
+      const remaining = await runCountRetention(
+        filePath,
+        path.join(dir, `app.log.${STAMP}-999`),
+        2
+      )
 
-    expect(remaining).toEqual([
-      `app.log.${STAMP}-1000.gz`,
-      `app.log.${STAMP}-999`
-    ])
-  })
+      expect(remaining).toEqual([
+        `app.log.${STAMP}-1000.gz`,
+        `app.log.${STAMP}-999`
+      ])
+    }
+  )
 
-  test('ranks a name without a rotation suffix as older', async () => {
-    const filePath = path.join(dir, 'app.log')
-    const names = [`app.log.${STAMP}-7.gz`, `app.log.${STAMP}`]
-    createSameMtime(dir, names)
+  test.each(creationOrders)(
+    'ranks a name without a rotation suffix as older ($label)',
+    async ({ arrange }) => {
+      const filePath = path.join(dir, 'app.log')
+      const names = [`app.log.${STAMP}-7.gz`, `app.log.${STAMP}`]
+      createSameMtime(dir, arrange(names))
 
-    const remaining = await runCountRetention(
-      filePath,
-      path.join(dir, `app.log.${STAMP}`),
-      1
-    )
+      const remaining = await runCountRetention(
+        filePath,
+        path.join(dir, `app.log.${STAMP}`),
+        1
+      )
 
-    expect(remaining).toEqual([`app.log.${STAMP}-7.gz`])
-  })
+      expect(remaining).toEqual([`app.log.${STAMP}-7.gz`])
+    }
+  )
 })
