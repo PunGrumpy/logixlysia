@@ -24,4 +24,11 @@ describe('userAgentEnricher Android devices', () => {
     expect(ua.device).toBe('mobile')
     expect(ua.os).toBe('Android')
   })
+
+  test.each([
+    'Dalvik/2.1.0 (Linux; U; Android 13; Pixel 7 Build/TD1A.220804.031)',
+    'MyApp/2.1.0 (Android 14; Pixel 8)'
+  ])('leaves a native app client alone: %s', userAgent => {
+    expect(parse(userAgent).device).toBe('desktop')
+  })
 })

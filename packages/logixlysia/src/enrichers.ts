@@ -101,7 +101,7 @@ export const traceparentEnricher = (
 const BOT = /bot|crawl|spider|slurp|facebookexternalhit|preview|headless/iu
 const TABLET = /ipad|tablet|playbook|silk|kindle/iu
 const MOBILE = /mobi|iphone|ipod|windows phone/iu
-const ANDROID = /android/iu
+const ANDROID_BROWSER = /^mozilla\/.*android/iu
 
 const MAX_USER_AGENT_LENGTH = 512
 
@@ -147,7 +147,8 @@ const resolveDevice = (value: string, bot: boolean): string => {
     return 'mobile'
   }
   // Chrome on Android sends "Mobile" only on phones, so the rest are tablets.
-  if (ANDROID.test(value)) {
+  // Native app clients (Dalvik, custom agents) follow no such rule.
+  if (ANDROID_BROWSER.test(value)) {
     return 'tablet'
   }
   return 'desktop'
