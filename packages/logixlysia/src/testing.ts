@@ -201,8 +201,17 @@ export const createMemoryTransport = (
     'maxRecords',
     options.maxRecords ?? DEFAULT_MAX_RECORDS
   )
-  let kept: MemoryRecord[] = []
+  let slots: MemoryRecord[] = []
+  let oldest = 0
   const waiters = new Set<Waiter>()
+
+  const readKept = (): MemoryRecord[] => {
+    const records: MemoryRecord[] = []
+    for (let index = 0; index < slots.length; index += 1) {
+      records.push(slots[(oldest + index) % slots.length])
+    }
+    return records
+  }
 
   const settleWaiter = (waiter: Waiter): void => {
     clearTimeout(waiter.timer)
@@ -240,7 +249,7 @@ export const createMemoryTransport = (
     const { promise, reject, resolve }: PromiseWithResolvers<MemoryRecord> =
       Promise.withResolvers()
     try {
-      const existing = kept.find(predicate)
+      const existing = readKept().find(predicate)
       if (existing) {
         resolve(existing)
         return promise
@@ -257,7 +266,7 @@ export const createMemoryTransport = (
         waiters.delete(waiter)
         reject(
           new Error(
-            `[logixlysia] memory transport: no record matched within ${timeoutMs}ms; ${describeSeen(kept)}`
+            `[logixlysia] memory transport: no record matched within ${timeoutMs}ms; ${describeSeen(readKept())}`
           )
         )
       }, timeoutMs)
@@ -268,21 +277,27 @@ export const createMemoryTransport = (
 
   return {
     clear: () => {
-      kept = []
+      slots = []
+      oldest = 0
     },
-    filter: predicate => kept.filter(predicate),
-    find: predicate => kept.find(predicate),
-    last: () => kept.at(-1),
+    filter: predicate => readKept().filter(predicate),
+    find: predicate => readKept().find(predicate),
+    last: () =>
+      slots.length === 0
+        ? undefined
+        : slots[(oldest + slots.length - 1) % slots.length],
     log: (level, message, meta, details) => {
       const record = toMemoryRecord(level, message, meta, details)
-      kept.push(record)
-      if (kept.length > maxRecords) {
-        kept = kept.slice(kept.length - maxRecords)
+      if (slots.length < maxRecords) {
+        slots.push(record)
+      } else {
+        slots[oldest] = record
+        oldest = (oldest + 1) % maxRecords
       }
       offer(record)
     },
     get records() {
-      return [...kept]
+      return readKept()
     },
     waitFor
   }
