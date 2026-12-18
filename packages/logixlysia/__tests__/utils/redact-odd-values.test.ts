@@ -119,3 +119,75 @@ describe('logging an error whose message is an object', () => {
     expect(transport).toHaveBeenCalledTimes(1)
   })
 })
+
+const ADDRESS = 'alice@example.com'
+const BOXED_TEXT = `mail ${ADDRESS}`
+
+// A String subclass's prototype with a tag getter, built without a class.
+const TAGGED_STRING_PROTO: object = Object.create(String.prototype, {
+  [Symbol.toStringTag]: {
+    get(this: string): string {
+      return `Tagged${this.length}`
+    }
+  }
+})
+
+const boxedStringsWithOddTags = (): [string, () => object][] => [
+  [
+    'an own tag',
+    () => {
+      const box = new Object(BOXED_TEXT)
+      Object.defineProperty(box, Symbol.toStringTag, { value: 'Custom' })
+      return box
+    }
+  ],
+  [
+    'a tag getter that throws',
+    () => {
+      const box = new Object(BOXED_TEXT)
+      Object.defineProperty(box, Symbol.toStringTag, {
+        get() {
+          throw new Error('no tag')
+        }
+      })
+      return box
+    }
+  ],
+  [
+    'a String subclass with a tag getter',
+    () => Object.setPrototypeOf(new Object(BOXED_TEXT), TAGGED_STRING_PROTO)
+  ]
+]
+
+describe('redact with a boxed string whose tag is not String', () => {
+  test.each(boxedStringsWithOddTags())('masks one with %s', (_, make) => {
+    expect(redact(make())).toBe('mail [REDACTED]')
+  })
+
+  test.each(boxedStringsWithOddTags())(
+    'masks one with %s under a key',
+    (_, make) => {
+      const written = stringifyForLog(redact({ s: make() }))
+      expect(written).not.toContain(ADDRESS)
+      expect(written).toContain('mail ')
+    }
+  )
+
+  test.each(boxedStringsWithOddTags())(
+    'masks one with %s as an error message',
+    (_, make) => {
+      const error = new Error('placeholder')
+      ;(error as { message: unknown }).message = make()
+      const { message } = redact(error)
+      expect(message).not.toContain(ADDRESS)
+      expect(message).toContain('mail ')
+    }
+  )
+
+  test('walks an object with a tag as a record', () => {
+    const tagged = { [Symbol.toStringTag]: 'Custom', password: SECRET }
+    expect(stringifyForLog(redact({ tagged }))).toBe(
+      '{"tagged":{"password":"[REDACTED]"}}'
+    )
+  })
+})

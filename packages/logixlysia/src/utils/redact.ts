@@ -1429,6 +1429,8 @@ const BOX_VALUE_OF: Record<string, (this: unknown) => unknown> = {
   '[object String]': String.prototype.valueOf
 }
 
+const BOX_VALUES_OF = Object.values(BOX_VALUE_OF)
+
 /**
  * The primitive in a String, Number or Boolean box. The key walk would see a
  * boxed string as one record per character, and no pattern would match.
@@ -1438,10 +1440,25 @@ const BOX_VALUE_OF: Record<string, (this: unknown) => unknown> = {
 const unboxPrimitive = (value: object): unknown => {
   try {
     const valueOf = BOX_VALUE_OF[Object.prototype.toString.call(value)]
-    return valueOf === undefined ? NOT_BOXED : valueOf.call(value)
+    if (valueOf !== undefined) {
+      return valueOf.call(value)
+    }
+    if (!(Symbol.toStringTag in value)) {
+      return NOT_BOXED
+    }
   } catch {
-    return NOT_BOXED
+    // The tag could not be read, or names a box this is not: probe the slot.
   }
+  // A box with its own tag hides from the table, yet JSON still writes its
+  // slot. A plain object has no tag, so it never pays for a thrown probe.
+  for (const valueOf of BOX_VALUES_OF) {
+    try {
+      return valueOf.call(value)
+    } catch {
+      // Not this kind of box.
+    }
+  }
+  return NOT_BOXED
 }
 
 const walker = {
