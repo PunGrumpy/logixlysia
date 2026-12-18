@@ -69,6 +69,7 @@ const serve = (path: string, hooks: WsHandlerHooks): string => {
 
 const exchange = async (
   url: string,
+  expectedReplies: number,
   message?: string
 ): Promise<{ messages: unknown[]; openBeforeClose: boolean }> => {
   const socket = new WebSocket(url)
@@ -83,7 +84,9 @@ const exchange = async (
   if (message !== undefined) {
     socket.send(message)
   }
-  await sleep(REPLY_WINDOW_MS)
+  await (expectedReplies > 0
+    ? waitFor(() => messages.length >= expectedReplies)
+    : sleep(REPLY_WINDOW_MS))
 
   const openBeforeClose = socket.readyState === WebSocket.OPEN
   socket.close()
@@ -100,7 +103,7 @@ test('a wrapped hook that returns a string replies', async () => {
     }
   })
 
-  const { messages } = await exchange(url, 'hi')
+  const { messages } = await exchange(url, 1, 'hi')
 
   expect(messages).toEqual(['echo:hi'])
 })
@@ -113,7 +116,7 @@ test('a wrapped async hook replies after it resolves', async () => {
     }
   })
 
-  const { messages } = await exchange(url, 'hi')
+  const { messages } = await exchange(url, 1, 'hi')
 
   expect(messages).toEqual(['late:hi'])
 })
@@ -126,7 +129,7 @@ test('a wrapped generator hook sends every value', async () => {
     }
   })
 
-  const { messages } = await exchange(url, 'hi')
+  const { messages } = await exchange(url, 2, 'hi')
 
   expect(messages).toEqual(['hi-1', 'hi-2'])
 })
@@ -139,7 +142,7 @@ test('a wrapped async hook that rejects reaches Elysia instead of becoming an un
     }
   })
 
-  const { openBeforeClose } = await exchange(url, 'hi')
+  const { openBeforeClose } = await exchange(url, 0, 'hi')
 
   expect(errors).toHaveLength(1)
   expect(errors[0]).toBeInstanceOf(Error)
@@ -163,7 +166,7 @@ test('the message line is written after an async hook settles', async () => {
     }
   })
 
-  await exchange(url, 'hi')
+  await exchange(url, 0, 'hi')
 
   expect(finishedWhenLogged).toEqual([true])
 })
@@ -175,7 +178,7 @@ test('a synchronous throw still reaches Elysia and is still logged', async () =>
     }
   })
 
-  await exchange(url, 'hi')
+  await exchange(url, 0, 'hi')
 
   expect(errors).toHaveLength(1)
   expect(errors[0]).toBeInstanceOf(Error)
@@ -191,7 +194,7 @@ test('a wrapped open hook that returns a value replies', async () => {
     }
   })
 
-  const { messages } = await exchange(url)
+  const { messages } = await exchange(url, 1)
 
   expect(messages).toEqual(['welcome'])
 })
@@ -204,7 +207,7 @@ test('an async close hook still sees the request context', async () => {
     }
   })
 
-  await exchange(url)
+  await exchange(url, 0)
   await waitFor(() => recordsNamed('WebSocket closed').length > 0)
 
   const [closed] = recordsNamed('WebSocket closed')
