@@ -292,6 +292,12 @@ const normalizeExtraKeys = (extraKeys: readonly string[]): Set<string> => {
   return names
 }
 
+/** True when `key` is one of the caller's `redactKeys`, built in or not. */
+const isListedKey = (key: string, extraKeys?: readonly string[]): boolean =>
+  extraKeys !== undefined &&
+  extraKeys.length > 0 &&
+  normalizeExtraKeys(extraKeys).has(normalizeKeyName(key))
+
 export const isSensitiveKey = (
   key: string,
   extraKeys?: readonly string[]
@@ -306,10 +312,7 @@ export const isSensitiveKey = (
       sensitiveByDefault.set(key, sensitive)
     }
   }
-  if (sensitive || extraKeys === undefined || extraKeys.length === 0) {
-    return sensitive
-  }
-  return normalizeExtraKeys(extraKeys).has(normalizeKeyName(key))
+  return sensitive || isListedKey(key, extraKeys)
 }
 
 const PINO_PLAIN_PATH_REGEX = /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$/u
@@ -1378,6 +1381,45 @@ const readToJson = (value: object): unknown => {
   }
 }
 
+const holdsNoSecret = (value: unknown): boolean =>
+  value === null || value === undefined || typeof value === 'boolean'
+
+/**
+ * A flag such as `hasPassword: true` keeps its type, so a boolean column in a
+ * log backend stays a boolean. A name the caller listed in `redactKeys` is
+ * masked whatever it holds: they asked for that field by name.
+ */
+const masksKeyValue = (
+  key: string,
+  value: unknown,
+  rules?: RedactRules
+): boolean =>
+  isSensitiveKey(key, rules?.keys) &&
+  (!holdsNoSecret(value) || isListedKey(key, rules?.keys))
+
+const isAccessor = (record: object, key: string): boolean => {
+  try {
+    return Object.getOwnPropertyDescriptor(record, key)?.get !== undefined
+  } catch {
+    return true
+  }
+}
+
+/**
+ * A record is returned uncopied when nothing in it changes, so a sink reads a
+ * getter again: one that gave `null` here could give a secret then.
+ */
+const masksRecordValue = (
+  record: Record<string, unknown>,
+  key: string,
+  value: unknown,
+  rules?: RedactRules
+): boolean =>
+  masksKeyValue(key, value, rules) ||
+  (holdsNoSecret(value) &&
+    isSensitiveKey(key, rules?.keys) &&
+    isAccessor(record, key))
+
 const walker = {
   array: (
     value: unknown[],
@@ -1451,7 +1493,7 @@ const walker = {
         }
       }
 
-      const redactedValue = isSensitiveKey(key, rules?.keys)
+      const redactedValue = masksKeyValue(key, current, rules)
         ? REDACTED_TEXT
         : walker.value(current, inProgress, rules)
 
@@ -1474,7 +1516,7 @@ const walker = {
     const result = new Map<unknown, unknown>()
     for (const [key, entry] of value) {
       const sensitive =
-        typeof key === 'string' && isSensitiveKey(key, rules?.keys)
+        typeof key === 'string' && masksKeyValue(key, entry, rules)
       result.set(
         key,
         sensitive ? REDACTED_TEXT : walker.value(entry, inProgress, rules)
@@ -1504,7 +1546,7 @@ const walker = {
       } catch {
         unreadable = true
       }
-      const sensitive = isSensitiveKey(key, rules?.keys)
+      const sensitive = masksRecordValue(recordValue, key, original, rules)
       let redacted: unknown = REDACTED_TEXT
       if (unreadable) {
         redacted = UNSERIALIZABLE_TEXT
