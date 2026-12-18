@@ -335,11 +335,13 @@ export const createDatadogTransport = (
     if (
       entry.level === 'ERROR' &&
       isPlainObject(error) &&
-      typeof error.name === 'string' &&
-      error.name !== '' &&
       error.kind === undefined
     ) {
-      event.error = { ...error, kind: error.name }
+      const kind =
+        typeof error.name === 'string' && error.name !== ''
+          ? error.name
+          : 'Error'
+      event.error = { ...error, kind }
     }
     if (ddtags) {
       event.ddtags = ddtags

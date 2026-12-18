@@ -83,14 +83,39 @@ describe('Datadog error.kind', () => {
     ).toEqual({ kind: 'OrderError', message: 'Order failed', name: 'Error' })
   })
 
-  test('an error without a string name is sent as before', async () => {
-    expect(await sentError('ERROR', 'boom')).toBe('boom')
+  test('a thrown string is sent with the kind Error', async () => {
+    expect(
+      await sentError('ERROR', {
+        message: 'Order failed',
+        value: 'Order failed'
+      })
+    ).toEqual({ kind: 'Error', message: 'Order failed', value: 'Order failed' })
+  })
+
+  test('a thrown plain object is sent with the kind Error', async () => {
+    expect(
+      await sentError('ERROR', { code: 'E_FAIL', message: 'Order failed' })
+    ).toEqual({ code: 'E_FAIL', kind: 'Error', message: 'Order failed' })
+  })
+
+  test('an error without a string name gets the kind Error', async () => {
     expect(await sentError('ERROR', { message: 'boom' })).toEqual({
+      kind: 'Error',
       message: 'boom'
     })
     expect(await sentError('ERROR', { message: 'boom', name: '' })).toEqual({
+      kind: 'Error',
       message: 'boom',
       name: ''
     })
+    expect(await sentError('ERROR', { message: 'boom', name: 42 })).toEqual({
+      kind: 'Error',
+      message: 'boom',
+      name: 42
+    })
+  })
+
+  test('an error that is not a plain object is sent as before', async () => {
+    expect(await sentError('ERROR', 'boom')).toBe('boom')
   })
 })
