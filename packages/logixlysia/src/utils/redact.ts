@@ -232,15 +232,12 @@ const SENSITIVE_KEY_QUALIFIERS: ReadonlySet<string> = new Set([
   'signing'
 ])
 
-// Flattened attributes join with `.`, form and query names with `[ ]`.
-const KEY_PART_SEPARATOR_REGEX = /[-.:[\]\s]+/u
-
-const isSensitiveByDefault = (key: string): boolean => {
+const isSensitiveName = (key: string): boolean => {
   const normalized = normalizeKeyName(key)
   if (DEFAULT_REDACT_KEYS.includes(normalized)) {
     return true
   }
-  const parts = normalized.split(KEY_PART_SEPARATOR_REGEX).filter(Boolean)
+  const parts = normalized.split('-')
   const lastPart = parts.at(-1)
   const qualifier = parts.at(-2)
   const endsInQualifiedKey =
@@ -252,6 +249,27 @@ const isSensitiveByDefault = (key: string): boolean => {
     (lastPart !== undefined && SENSITIVE_LAST_KEY_PARTS.has(lastPart)) ||
     endsInQualifiedKey
   )
+}
+
+const KEY_SEGMENT_SEPARATOR_REGEX = /[.:[\]]/u
+const INDEX_SEGMENT_REGEX = /^\d+$/u
+
+/**
+ * Flattened attributes join with `.` and form or query names with `[ ]`, so
+ * only the last segment names the value: `k8s.secret.name` is a name, while
+ * `user.password` and `token[0]` hold a secret.
+ */
+const leafOfKey = (key: string): string => {
+  const leaf = key
+    .split(KEY_SEGMENT_SEPARATOR_REGEX)
+    .findLast(segment => segment !== '' && !INDEX_SEGMENT_REGEX.test(segment))
+  return leaf ?? key
+}
+
+// The whole name is still checked, so no key masked before is let through.
+const isSensitiveByDefault = (key: string): boolean => {
+  const leaf = leafOfKey(key)
+  return isSensitiveName(key) || (leaf !== key && isSensitiveName(leaf))
 }
 
 /**
