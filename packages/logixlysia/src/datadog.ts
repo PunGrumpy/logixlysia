@@ -232,18 +232,23 @@ const VERCEL_GIT_HOSTS: Record<string, string> = {
 const URL_SCHEME = /^[a-z][a-z0-9+.-]*:\/\//iu
 const PATH_START = /[/?#]/u
 const TAG_SEPARATOR = /[\s,]/u
+// The user of an SSH remote, not a secret.
+const SSH_USER = 'git'
 
 // A value with a separator in it would add tags of its own.
 const isTagValue = (value: unknown): value is string =>
   typeof value === 'string' && value !== '' && !TAG_SEPARATOR.test(value)
 
 // Cut at the last `@` before the path, as a password can hold a raw `@`.
-const withoutUserinfo = (url: string): string => {
+// Undefined when no more than a scheme is left.
+const withoutUserinfo = (url: string): string | undefined => {
   const scheme = URL_SCHEME.exec(url)?.[0] ?? ''
   const rest = url.slice(scheme.length)
   const pathStart = rest.search(PATH_START)
   const at = rest.lastIndexOf('@', pathStart === -1 ? undefined : pathStart)
-  return at === -1 ? url : `${scheme}${rest.slice(at + 1)}`
+  const kept =
+    at === -1 || rest.slice(0, at) === SSH_USER ? rest : rest.slice(at + 1)
+  return kept === '' ? undefined : `${scheme}${kept}`
 }
 
 const platformRepositoryUrl = (): string | undefined => {
@@ -304,12 +309,10 @@ const renderTags = (
   const sentUrl = merged
     .get(GIT_REPOSITORY_TAG)
     ?.slice(GIT_REPOSITORY_TAG.length + 1)
-  if (isTagValue(sentUrl)) {
-    // A clone URL can hold a token, and ddtags go out on every log.
-    merged.set(
-      GIT_REPOSITORY_TAG,
-      `${GIT_REPOSITORY_TAG}:${withoutUserinfo(sentUrl)}`
-    )
+  // A clone URL can hold a token, and ddtags go out on every log.
+  const cleanUrl = isTagValue(sentUrl) ? withoutUserinfo(sentUrl) : undefined
+  if (cleanUrl) {
+    merged.set(GIT_REPOSITORY_TAG, `${GIT_REPOSITORY_TAG}:${cleanUrl}`)
   } else {
     merged.delete(GIT_REPOSITORY_TAG)
   }
@@ -351,13 +354,16 @@ export interface DatadogTransportOptions extends BatchTransportOptions {
    * Merged over the tags from `DD_TAGS` (comma or space separated), `DD_ENV`
    * (as `env`), `DD_VERSION` (as `version`), `DD_GIT_COMMIT_SHA` (as
    * `git.commit.sha`) and `DD_GIT_REPOSITORY_URL` (as `git.repository_url`);
-   * this option wins per key. Without `DD_GIT_COMMIT_SHA`, a record's
-   * `context.deployment.commit` is sent as `git.commit.sha`. Without
-   * `DD_GIT_REPOSITORY_URL`, the repository comes from GitHub Actions'
-   * `GITHUB_SERVER_URL` and `GITHUB_REPOSITORY`, then Vercel's `VERCEL_GIT_*`
-   * variables, unless `DD_TAGS` names one. Whatever the source, credentials
-   * are removed from `git.repository_url`, and a commit or repository URL
-   * with a comma or whitespace in it is left out.
+   * this option wins per key. When none of `DD_GIT_COMMIT_SHA`, `DD_TAGS`
+   * and this option gives a `git.commit.sha`, a record's
+   * `context.deployment.commit` is sent as `git.commit.sha`. When neither
+   * `DD_GIT_REPOSITORY_URL` nor `DD_TAGS` gives a `git.repository_url`, the
+   * repository comes from GitHub Actions' `GITHUB_SERVER_URL` and
+   * `GITHUB_REPOSITORY`, then Vercel's `VERCEL_GIT_*` variables. Whatever
+   * the source, credentials other than the SSH user `git` are removed from
+   * `git.repository_url`, and a commit or repository URL with a comma or
+   * whitespace in it, or with nothing left once credentials are removed, is
+   * left out.
    */
   tags?: Record<string, string>
 }

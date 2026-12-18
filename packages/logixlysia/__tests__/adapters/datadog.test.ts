@@ -706,6 +706,33 @@ describe('logixlysia/datadog', () => {
       })
       expect(event?.ddtags).toBe(`env:prod,git.commit.sha:${COMMIT}`)
     })
+
+    test.each([
+      ['an SSH remote', 'git@github.com:acme/api.git'],
+      ['an ssh:// URL', 'ssh://git@github.com/acme/api.git']
+    ])('the git user of %s is kept', async (_name, url) => {
+      const event = await sentEvent({ DD_GIT_REPOSITORY_URL: url })
+      expect(event?.ddtags).toBe(`git.repository_url:${url}`)
+    })
+
+    test.each([
+      ['a token as the user name', 'https://ghp_x@github.com/acme/api'],
+      ['the git user with a password', 'https://git:s3cret@github.com/acme/api']
+    ])('%s is removed', async (_name, url) => {
+      const event = await sentEvent({ DD_GIT_REPOSITORY_URL: url })
+      expect(event?.ddtags).toBe(
+        'git.repository_url:https://github.com/acme/api'
+      )
+    })
+
+    test.each(['ci:s3cret@', 'https://ci:s3cret@'])(
+      'a repository URL that is only credentials, %s, is left out',
+      async url => {
+        const event = await sentEvent({ DD_GIT_REPOSITORY_URL: url })
+        expect(event).toBeDefined()
+        expect(event).not.toHaveProperty('ddtags')
+      }
+    )
   })
 
   describe('trace correlation', () => {
