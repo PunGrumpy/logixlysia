@@ -205,11 +205,17 @@ export const flushTransports = async (
   options: Options,
   signal?: AbortSignal
 ): Promise<void> => {
+  const hadPending = pendingTransportWork.size > 0
   const logged = Promise.allSettled(pendingTransportWork)
   await Promise.allSettled([
     signal ? untilSettledOrAborted(logged, signal) : logged,
     ...runTransportLifecycle(options, 'flush', signal)
   ])
+  // A log() that settled after the first flush() started may have buffered
+  // an entry that flush() never saw.
+  if (hadPending && !signal?.aborted) {
+    await Promise.allSettled(runTransportLifecycle(options, 'flush', signal))
+  }
 }
 
 export const closeTransports = async (
