@@ -166,6 +166,37 @@ interface FileStat {
   stat: Stats
 }
 
+const ROTATION_ORDER_REGEX =
+  /\.\d{4}-\d{2}-\d{2}-\d{2}-\d{2}-\d{2}-\d{3}-(?<order>\d+)(?:\.gz)?$/u
+
+const rotationOrder = (filePath: string): bigint | undefined => {
+  const match = ROTATION_ORDER_REGEX.exec(filePath)
+  const order = match?.groups?.order
+  return order === undefined ? undefined : BigInt(order)
+}
+
+// Files rotated within one clock tick share an mtime, so the hrtime suffix
+// rotateFile appends breaks the tie. Its digits vary in length, so it is
+// compared as a number, never as text.
+const newestFirst = (a: FileStat, b: FileStat): number => {
+  const byMtime = b.stat.mtimeMs - a.stat.mtimeMs
+  if (byMtime !== 0) {
+    return byMtime
+  }
+  const orderA = rotationOrder(a.path)
+  const orderB = rotationOrder(b.path)
+  if (orderA === orderB) {
+    return 0
+  }
+  if (orderA === undefined) {
+    return 1
+  }
+  if (orderB === undefined) {
+    return -1
+  }
+  return orderA < orderB ? 1 : -1
+}
+
 const isFulfilled = <T>(
   result: PromiseSettledResult<T>
 ): result is PromiseFulfilledResult<T> => result.status === 'fulfilled'
@@ -200,7 +231,7 @@ const cleanupRotated = async (
     if (stats.length <= retention.value) {
       return
     }
-    stats.sort((a, b) => b.stat.mtimeMs - a.stat.mtimeMs)
+    stats.sort(newestFirst)
     toDelete = stats.slice(retention.value)
   } else {
     const now = Date.now()
