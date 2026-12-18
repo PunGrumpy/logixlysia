@@ -330,6 +330,17 @@ export const createDatadogTransport = (
         delete event.span_id
       }
     }
+    const { error } = entry.meta
+    // Error Tracking skips an error log with neither error.kind nor error.stack.
+    if (
+      entry.level === 'ERROR' &&
+      isPlainObject(error) &&
+      typeof error.name === 'string' &&
+      error.name !== '' &&
+      error.kind === undefined
+    ) {
+      event.error = { ...error, kind: error.name }
+    }
     if (ddtags) {
       event.ddtags = ddtags
     }
