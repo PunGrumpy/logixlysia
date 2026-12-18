@@ -1698,7 +1698,10 @@ const unboxString = (value: object): string | undefined => {
   }
 }
 
-/** The text of `length` one-character indices, or `undefined` if any is not. */
+/**
+ * The text of `length` one-character indices, or `undefined` unless those
+ * indices are the object's only own enumerable keys, as on a String box.
+ */
 const readIndexedText = (
   value: object,
   length: unknown
@@ -1714,9 +1717,17 @@ const readIndexedText = (
   const record = value as Record<number, unknown>
   let text = ''
   try {
+    const keys = Object.keys(value)
+    if (keys.length !== length) {
+      return undefined
+    }
     for (let index = 0; index < length; index += 1) {
       const char = record[index]
-      if (typeof char !== 'string' || char.length !== 1) {
+      if (
+        keys[index] !== String(index) ||
+        typeof char !== 'string' ||
+        char.length !== 1
+      ) {
         return undefined
       }
       text += char

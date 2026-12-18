@@ -385,3 +385,15 @@ describe('redact with a Proxy around a String box', () => {
     expect(stringifyForLog(redact(args))).toBe('{"0":{"a":1},"1":"xy"}')
   })
 })
+
+describe('redact with a record shaped like a string box', () => {
+  test('walks one with keys beyond its indices as a record', () => {
+    const record = Object.freeze(
+      Object.defineProperty({ 0: 'a', 1: 'b', ok: true }, 'length', {
+        value: 2
+      })
+    )
+
+    expect(stringifyForLog(redact(record))).toBe('{"0":"a","1":"b","ok":true}')
+  })
+})
