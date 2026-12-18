@@ -30,6 +30,7 @@ const MAX_RETRY_HOLD_MS = 3_600_000
 /** `setTimeout` runs a timer above 2^31 - 1 ms after 1 ms. */
 const MAX_TIMER_DELAY_MS = 2_147_483_647
 const MILLIS_PER_SECOND = 1000
+const HTTP_REDIRECT_MIN = 300
 const HTTP_BAD_REQUEST = 400
 const HTTP_REQUEST_TIMEOUT = 408
 const HTTP_PAYLOAD_TOO_LARGE = 413
@@ -514,6 +515,24 @@ const httpErrorOf = (
   )
 }
 
+const isRedirect = (status: number): boolean =>
+  status >= HTTP_REDIRECT_MIN && status < HTTP_BAD_REQUEST
+
+/** Releases a redirect's body and returns its error, which is not retried. */
+const redirectError = async (
+  name: string,
+  response: Response
+): Promise<Error> => {
+  if (response.body) {
+    await settle(response.body.cancel())
+  }
+  // The Location stays out of the error: it can hold a key in its query.
+  return transportError(
+    name,
+    `HTTP ${response.status}, a redirect, which is not followed`
+  )
+}
+
 const isRetryableStatus = (status: number): boolean =>
   status === HTTP_REQUEST_TIMEOUT ||
   status === HTTP_TOO_MANY_REQUESTS ||
@@ -542,7 +561,10 @@ const attemptPost = async (
       body: input.body,
       headers: input.headers,
       method: 'POST',
-      redirect: 'error',
+      // A followed redirect could carry the credentials to another host.
+      // 'manual' hands back the 3xx so it fails once, by its status, instead
+      // of as a network error that is retried.
+      redirect: 'manual',
       signal: input.signal ? AbortSignal.any([input.signal, timeout]) : timeout
     })
   } catch (fetchError) {
@@ -565,6 +587,9 @@ const attemptPost = async (
       await settle(response.body.cancel())
     }
     return
+  }
+  if (isRedirect(response.status)) {
+    throw await redirectError(input.name, response)
   }
   // Some backends quote the request's credentials back in an error body, so
   // the body reaches an error only when debugging asks for it.
@@ -1531,6 +1556,24 @@ const assertSendableHeaders = (
 }
 
 /**
+ * Copies the time from the date's own value. A caller can pass anything as
+ * `time`, and encoding a bad one would fail every entry in its batch;
+ * `Date.prototype.getTime` throws for a non-Date from any realm and ignores
+ * overrides, and the copy ignores later changes to the caller's Date.
+ */
+const entryTime = (time: unknown): Date => {
+  try {
+    const ms = Date.prototype.getTime.call(time)
+    if (Number.isFinite(ms)) {
+      return new Date(ms)
+    }
+  } catch {
+    // Not a Date: fall through to now.
+  }
+  return new Date()
+}
+
+/**
  * `createHttpTransport` for a built-in adapter whose backend may answer
  * `failureStatus`, a 2xx status, when it stored none of the batch (that
  * status fails the batch like an HTTP error and is not retried), or a 400
@@ -1696,7 +1739,7 @@ export const createAdapterTransport = (
         level,
         message,
         meta: snapshotMeta(meta ?? {}),
-        timestamp: details?.time ?? new Date()
+        timestamp: entryTime(details?.time)
       }),
     minLevel
   }

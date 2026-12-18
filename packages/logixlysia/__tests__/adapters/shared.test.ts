@@ -747,24 +747,60 @@ describe('a 413 response', () => {
   })
 })
 
-describe('postWithRetry', () => {
-  test('sends ingest requests with redirect: error', async () => {
-    const stub = stubFetch([{ status: 200 }])
-    try {
-      await postWithRetry({
-        body: '{}',
-        headers: {},
-        name: 'Test',
-        retries: 2,
-        timeout: 1000,
-        url: 'https://example.com/ingest'
-      })
-      expect(stub.calls[0]?.redirect).toBe('error')
-    } finally {
-      stub.restore()
-    }
-  })
+describe('an endpoint that answers with a redirect', () => {
+  // Points back at the same server, so a followed redirect would be counted.
+  const LOCATION = '/moved?api_key=from-location'
 
+  test.each([301, 302, 307, 308])(
+    'a %i fails the batch after one request and names the redirect',
+    async status => {
+      let requests = 0
+      let forwarded = 0
+      const server = Bun.serve({
+        fetch(request) {
+          if (new URL(request.url).pathname === '/moved') {
+            forwarded += 1
+            return new Response('')
+          }
+          requests += 1
+          return new Response('moved', {
+            headers: { Location: LOCATION },
+            status
+          })
+        },
+        port: 0
+      })
+      try {
+        const transport = createHttpTransport({
+          body: entries => JSON.stringify(entries),
+          headers: { Authorization: 'Bearer token' },
+          name: 'Test',
+          options: { flushIntervalMs: 60_000, onError: () => {} },
+          url: `http://127.0.0.1:${server.port}/ingest`
+        })
+        transport.log('INFO', 'hello')
+        let flushed: Error | undefined
+        try {
+          await transport.flush()
+        } catch (error) {
+          flushed = error as Error
+        }
+
+        expect(requests).toBe(1)
+        expect(forwarded).toBe(0)
+        expect(flushed?.message).toBe(
+          `[logixlysia] Test transport: HTTP ${status}, a redirect, which is not followed`
+        )
+        expect(flushed?.message).not.toContain('/moved')
+        expect(flushed?.message).not.toContain('from-location')
+      } finally {
+        await server.stop(true)
+      }
+    }
+  )
+})
+
+describe('postWithRetry', () => {
   test('retries a 408 response and succeeds', async () => {
     const stub = stubFetch([{ status: 408 }, { status: 200 }])
     try {

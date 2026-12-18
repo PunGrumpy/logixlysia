@@ -426,6 +426,7 @@ interface SentryEvent {
   event_id: string
   exception: {
     values: {
+      mechanism?: { handled: boolean; type: string }
       stacktrace?: { frames: Record<string, unknown>[] }
       type: string
       value: string
@@ -574,6 +575,7 @@ describe('logixlysia/sentry issues', () => {
     expect(payload?.extra.status).toBe(500)
     expect(payload?.exception.values).toEqual([
       {
+        mechanism: { handled: true, type: 'generic' },
         stacktrace: {
           frames: [
             {
@@ -618,7 +620,11 @@ describe('logixlysia/sentry issues', () => {
     )
     const [event] = eventEnvelopes(calls)
     expect(event?.payload.exception.values).toEqual([
-      { type: 'Error', value: 'kaput' }
+      {
+        mechanism: { handled: true, type: 'generic' },
+        type: 'Error',
+        value: 'kaput'
+      }
     ])
     expect(event?.payload).not.toHaveProperty('contexts')
     expect(event?.payload).not.toHaveProperty('user')

@@ -3,13 +3,32 @@ import path from 'node:path'
 
 const SIZE_REGEX = /^(?<amount>\d+(?:\.\d+)?)(?<unit>[GKMgkm][Bb]?)$/u
 const INTERVAL_REGEX = /^(?<amount>\d+)(?<unit>[dhw])$/iu
+const DIGITS_REGEX = /^\d+$/u
 const ROTATED_SUFFIX_REGEX =
   /^\.\d{4}-\d{2}-\d{2}-\d{2}-\d{2}-\d{2}(?:-\d{3})?(?:-\d+)?(?:\.gz)?$/u
 
-export const parseSize = (value: number | string): number => {
+const describeValue = (value: number | string): string =>
+  typeof value === 'string' ? `'${value}'` : String(value)
+
+const invalidSize = (option: string, value: number | string): never => {
+  throw new Error(
+    `${option} must be a positive number of bytes or a size such as '10m' (units k, m or g, optionally followed by b), got ${describeValue(value)}`
+  )
+}
+
+const invalidInterval = (option: string, value: string): never => {
+  throw new Error(
+    `${option} must be a positive whole number followed by h, d or w, such as '12h', '7d' or '1w', got ${describeValue(value)}`
+  )
+}
+
+export const parseSize = (
+  value: number | string,
+  option = 'logRotation.maxSize'
+): number => {
   if (typeof value === 'number') {
     if (!Number.isFinite(value) || value <= 0) {
-      throw new Error(`Invalid size: ${value}`)
+      return invalidSize(option, value)
     }
     return value
   }
@@ -19,7 +38,7 @@ export const parseSize = (value: number | string): number => {
     const asNumber = Number(trimmed)
     if (Number.isFinite(asNumber)) {
       if (asNumber <= 0) {
-        throw new Error(`Invalid size: ${value}`)
+        return invalidSize(option, value)
       }
       return asNumber
     }
@@ -27,7 +46,7 @@ export const parseSize = (value: number | string): number => {
 
   const match = trimmed.match(SIZE_REGEX)
   if (!match) {
-    throw new Error(`Invalid size format: ${value}`)
+    return invalidSize(option, value)
   }
 
   const amount = Number(match[1])
@@ -42,20 +61,23 @@ export const parseSize = (value: number | string): number => {
 
   const bytes = Math.floor(amount * base)
   if (bytes < 1) {
-    throw new Error(`Invalid size format: ${value}`)
+    return invalidSize(option, value)
   }
   return bytes
 }
 
-export const parseInterval = (value: string): number => {
+export const parseInterval = (
+  value: string,
+  option = 'logRotation.interval'
+): number => {
   const match = value.trim().match(INTERVAL_REGEX)
   if (!match) {
-    throw new Error(`Invalid interval format: ${value}`)
+    return invalidInterval(option, value)
   }
 
   const amount = Number(match[1])
   if (!(amount > 0)) {
-    throw new Error(`Invalid interval format: ${value}`)
+    return invalidInterval(option, value)
   }
   const unit = match[2].toLowerCase()
 
@@ -74,11 +96,24 @@ export const parseRetention = (
 ): { type: 'count' | 'time'; value: number } => {
   if (typeof value === 'number') {
     if (!(Number.isInteger(value) && value > 0)) {
-      throw new Error(`maxFiles must be a positive integer, got ${value}`)
+      throw new Error(
+        `logRotation.maxFiles must be a positive integer count such as 10, or a duration string such as '7d', got ${value}`
+      )
     }
     return { type: 'count', value }
   }
-  return { type: 'time', value: parseInterval(value) }
+  if (DIGITS_REGEX.test(value.trim())) {
+    const count = Number(value.trim())
+    if (Number.isSafeInteger(count) && count > 0) {
+      throw new Error(
+        `logRotation.maxFiles got the string '${value}', which is read as a duration: use a string like '7d' to keep files for a time, or the number ${count} to keep that many files`
+      )
+    }
+    throw new Error(
+      `logRotation.maxFiles got the string '${value}', which is read as a duration: a count must be a positive integer such as 10, and a duration is a string such as '7d'`
+    )
+  }
+  return { type: 'time', value: parseInterval(value, 'logRotation.maxFiles') }
 }
 
 export const shouldRotateBySize = async (

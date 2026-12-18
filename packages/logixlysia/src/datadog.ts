@@ -221,14 +221,65 @@ const recordService = (entry: LogEntry): string | undefined => {
   return typeof service === 'string' && service !== '' ? service : undefined
 }
 
-const renderTags = (tags: Record<string, string> = {}): string => {
+const GIT_COMMIT_TAG = 'git.commit.sha'
+const GIT_REPOSITORY_TAG = 'git.repository_url'
+const DEPLOYMENT_COMMIT_PATH = 'context.deployment.commit'
+const VERCEL_GIT_HOSTS: Record<string, string> = {
+  bitbucket: 'https://bitbucket.org',
+  github: 'https://github.com',
+  gitlab: 'https://gitlab.com'
+}
+const URL_SCHEME = /^[a-z][a-z0-9+.-]*:\/\//iu
+const PATH_START = /[/?#]/u
+const TAG_SEPARATOR = /[\s,]/u
+const TAG_SEPARATORS = /[\s,]+/u
+// The user of an SSH remote, not a secret.
+const SSH_USER = 'git'
+
+const tagKey = (tag: string): string => {
+  const colon = tag.indexOf(':')
+  return colon === -1 ? tag : tag.slice(0, colon)
+}
+
+// A value with a separator in it would add tags of its own.
+const isTagValue = (value: unknown): value is string =>
+  typeof value === 'string' && value !== '' && !TAG_SEPARATOR.test(value)
+
+// Cut at the last `@` before the path, as a password can hold a raw `@`.
+// Undefined when no more than a scheme is left.
+const withoutUserinfo = (url: string): string | undefined => {
+  const scheme = URL_SCHEME.exec(url)?.[0] ?? ''
+  const rest = url.slice(scheme.length)
+  const pathStart = rest.search(PATH_START)
+  const at = rest.lastIndexOf('@', pathStart === -1 ? undefined : pathStart)
+  const kept =
+    at === -1 || rest.slice(0, at) === SSH_USER ? rest : rest.slice(at + 1)
+  return kept === '' ? undefined : `${scheme}${kept}`
+}
+
+const platformRepositoryUrl = (): string | undefined => {
+  const githubServer = envString('GITHUB_SERVER_URL')
+  const githubRepository = envString('GITHUB_REPOSITORY')
+  if (githubServer && githubRepository) {
+    return `${githubServer}/${githubRepository}`
+  }
+  const vercelHost = VERCEL_GIT_HOSTS[envString('VERCEL_GIT_PROVIDER') ?? '']
+  const owner = envString('VERCEL_GIT_REPO_OWNER')
+  const slug = envString('VERCEL_GIT_REPO_SLUG')
+  return vercelHost && owner && slug
+    ? `${vercelHost}/${owner}/${slug}`
+    : undefined
+}
+
+const renderTags = (
+  tags: Record<string, string> = {}
+): { ddtags: string; hasCommit: boolean } => {
   // Keyed by tag key so each later source wins per key and keeps the
   // first source's position.
   const merged = new Map<string, string>()
-  for (const piece of (envString('DD_TAGS') ?? '').split(/[\s,]+/u)) {
+  for (const piece of (envString('DD_TAGS') ?? '').split(TAG_SEPARATORS)) {
     if (piece) {
-      const colon = piece.indexOf(':')
-      merged.set(colon === -1 ? piece : piece.slice(0, colon), piece)
+      merged.set(tagKey(piece), piece)
     }
   }
   const env = envString('DD_ENV')
@@ -239,10 +290,41 @@ const renderTags = (tags: Record<string, string> = {}): string => {
   if (version) {
     merged.set('version', `version:${version}`)
   }
+  const commit = envString('DD_GIT_COMMIT_SHA')
+  if (commit) {
+    merged.set(GIT_COMMIT_TAG, `${GIT_COMMIT_TAG}:${commit}`)
+  }
+  // A guess from the platform yields to a repository named in DD_TAGS.
+  const repository =
+    envString('DD_GIT_REPOSITORY_URL') ??
+    (merged.has(GIT_REPOSITORY_TAG) ? undefined : platformRepositoryUrl())
+  if (repository) {
+    merged.set(GIT_REPOSITORY_TAG, `${GIT_REPOSITORY_TAG}:${repository}`)
+  }
   for (const [key, value] of Object.entries(tags)) {
     merged.set(key, `${key}:${value}`)
   }
-  return [...merged.values()].join(',')
+  // Checked once every source is merged, so a hand-written tag is covered.
+  const sentCommit = merged
+    .get(GIT_COMMIT_TAG)
+    ?.slice(GIT_COMMIT_TAG.length + 1)
+  if (sentCommit !== undefined && !isTagValue(sentCommit)) {
+    merged.delete(GIT_COMMIT_TAG)
+  }
+  const sentUrl = merged
+    .get(GIT_REPOSITORY_TAG)
+    ?.slice(GIT_REPOSITORY_TAG.length + 1)
+  // A clone URL can hold a token, and ddtags go out on every log.
+  const cleanUrl = isTagValue(sentUrl) ? withoutUserinfo(sentUrl) : undefined
+  if (cleanUrl) {
+    merged.set(GIT_REPOSITORY_TAG, `${GIT_REPOSITORY_TAG}:${cleanUrl}`)
+  } else {
+    merged.delete(GIT_REPOSITORY_TAG)
+  }
+  return {
+    ddtags: [...merged.values()].join(','),
+    hasCommit: merged.has(GIT_COMMIT_TAG)
+  }
 }
 
 export interface DatadogTransportOptions extends BatchTransportOptions {
@@ -275,7 +357,18 @@ export interface DatadogTransportOptions extends BatchTransportOptions {
   /**
    * Tags rendered into `ddtags` as `key:value,key2:value2`.
    * Merged over the tags from `DD_TAGS` (comma or space separated), `DD_ENV`
-   * (as `env`) and `DD_VERSION` (as `version`); this option wins per key.
+   * (as `env`), `DD_VERSION` (as `version`), `DD_GIT_COMMIT_SHA` (as
+   * `git.commit.sha`) and `DD_GIT_REPOSITORY_URL` (as `git.repository_url`);
+   * this option wins per key. When none of `DD_GIT_COMMIT_SHA`, `DD_TAGS`
+   * and this option gives a `git.commit.sha`, a record's
+   * `context.deployment.commit` is sent as `git.commit.sha`. When neither
+   * `DD_GIT_REPOSITORY_URL` nor `DD_TAGS` gives a `git.repository_url`, the
+   * repository comes from GitHub Actions' `GITHUB_SERVER_URL` and
+   * `GITHUB_REPOSITORY`, then Vercel's `VERCEL_GIT_*` variables. Whatever
+   * the source, credentials other than the SSH user `git` are removed from
+   * `git.repository_url`, and a commit or repository URL with a comma or
+   * whitespace in it, or with nothing left once credentials are removed, is
+   * left out.
    */
   tags?: Record<string, string>
 }
@@ -309,8 +402,31 @@ export const createDatadogTransport = (
   const configuredService = options.service ?? envString('DD_SERVICE')
   const hostname = options.hostname ?? envString('DD_HOSTNAME')
   const source = options.source ?? DEFAULT_SOURCE
-  const ddtags = renderTags(options.tags)
+  const { ddtags, hasCommit } = renderTags(options.tags)
   const { maxEntriesPerRequest } = options
+
+  const recordTags = (entry: LogEntry): string => {
+    const commit = hasCommit
+      ? undefined
+      : getPath(entry.meta, DEPLOYMENT_COMMIT_PATH)
+    if (!isTagValue(commit)) {
+      return ddtags
+    }
+    const tag = `${GIT_COMMIT_TAG}:${commit}`
+    if (ddtags) {
+      return `${ddtags},${tag}`
+    }
+    // With no tags of its own the transport keeps the record's ddtags.
+    const { ddtags: own } = entry.meta
+    if (typeof own !== 'string' || own === '') {
+      return tag
+    }
+    return own
+      .split(TAG_SEPARATORS)
+      .some(piece => tagKey(piece) === GIT_COMMIT_TAG)
+      ? own
+      : `${own},${tag}`
+  }
 
   const toEvent = (entry: LogEntry): Record<string, unknown> => {
     const event: Record<string, unknown> = {
@@ -330,8 +446,22 @@ export const createDatadogTransport = (
         delete event.span_id
       }
     }
-    if (ddtags) {
-      event.ddtags = ddtags
+    const { error } = entry.meta
+    // Error Tracking skips an error log with neither error.kind nor error.stack.
+    if (
+      entry.level === 'ERROR' &&
+      isPlainObject(error) &&
+      error.kind === undefined
+    ) {
+      const kind =
+        typeof error.name === 'string' && error.name !== ''
+          ? error.name
+          : 'Error'
+      event.error = { ...error, kind }
+    }
+    const eventTags = recordTags(entry)
+    if (eventTags) {
+      event.ddtags = eventTags
     }
     if (hostname) {
       event.hostname = hostname
