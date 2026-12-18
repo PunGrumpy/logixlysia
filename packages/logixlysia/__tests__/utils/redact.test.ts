@@ -1422,6 +1422,25 @@ describe('isSensitiveKey: names that start with an acronym', () => {
     expect(isSensitiveKey('DBHost', ['db_host'])).toBe(true)
     expect(isSensitiveKey('DBHost', ['db_port'])).toBe(false)
   })
+
+  test.each(['PASSWord', 'SECRet', 'AUTHOrization', 'ApiKEY'])(
+    '%s, a name with a run of capitals inside a word, is still sensitive',
+    name => {
+      expect(redact({ [name]: 'opaque' })).toEqual({ [name]: '[REDACTED]' })
+      expect(redact(`https://example.com/x?${name}=opaque`)).not.toContain(
+        'opaque'
+      )
+    }
+  )
+
+  test('matches a redactKeys entry that reads as one word in either spelling', () => {
+    expect(redact({ dbhost: 'opaque' }, { keys: ['DBHost'] })).toEqual({
+      dbhost: '[REDACTED]'
+    })
+    expect(redact({ DBHost: 'opaque' }, { keys: ['dbhost'] })).toEqual({
+      DBHost: '[REDACTED]'
+    })
+  })
 })
 
 describe('isSensitiveKey: signatures and session ids', () => {
@@ -1711,7 +1730,12 @@ describe('trace and span ids', () => {
   })
 
   test('keeps a traceparent whose span id reads as a card', () => {
-    for (const key of ['traceparent', 'traceParent', 'trace_parent']) {
+    for (const key of [
+      'traceparent',
+      'traceParent',
+      'trace_parent',
+      'TRACEparent'
+    ]) {
       expect(redact({ [key]: traceparent })).toEqual({ [key]: traceparent })
     }
     const request = new Request('http://h/', { headers: { traceparent } })

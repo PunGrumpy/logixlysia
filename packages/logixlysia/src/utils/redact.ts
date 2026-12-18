@@ -216,6 +216,17 @@ const normalizeKeyName = (key: string): string =>
     .replaceAll('_', '-')
     .toLowerCase()
 
+/**
+ * A capital run inside a word, as in `PASSWord`, reads as one word only
+ * without the acronym split, so a name is also checked this way and no name
+ * matched before the split is let through.
+ */
+const normalizeKeyNameWithoutAcronyms = (key: string): string =>
+  key
+    .replaceAll(CAMEL_CASE_BOUNDARY_REGEX, '$<before>-$<after>')
+    .replaceAll('_', '-')
+    .toLowerCase()
+
 const SENSITIVE_KEY_PARTS: ReadonlySet<string> = new Set([
   'authorization',
   'jwt',
@@ -264,6 +275,7 @@ const SENSITIVE_BY_DEFAULT_KEY_LENGTH = 64
 
 interface KeyName {
   normalized: string
+  normalizedWithoutAcronyms: string
   sensitiveByDefault: boolean
 }
 
@@ -272,9 +284,14 @@ const keyNameCache = new Map<string, KeyName>()
 const readKeyName = (key: string): KeyName => {
   let name = keyNameCache.get(key)
   if (name === undefined) {
+    const normalizedWithoutAcronyms = normalizeKeyNameWithoutAcronyms(key)
     name = {
       normalized: normalizeKeyName(key),
-      sensitiveByDefault: isSensitiveByDefault(key)
+      normalizedWithoutAcronyms,
+      // A normalized name normalizes to itself, so this checks the old form.
+      sensitiveByDefault:
+        isSensitiveByDefault(key) ||
+        isSensitiveByDefault(normalizedWithoutAcronyms)
     }
     if (key.length <= SENSITIVE_BY_DEFAULT_KEY_LENGTH) {
       if (keyNameCache.size >= SENSITIVE_BY_DEFAULT_MAX) {
@@ -288,6 +305,7 @@ const readKeyName = (key: string): KeyName => {
 
 interface NormalizedExtraKeys {
   names: Set<string>
+  namesWithoutAcronyms: Set<string>
   source: readonly string[]
 }
 
@@ -308,21 +326,36 @@ const sameNames = (
   current.length === cached.length &&
   current.every((name, index) => name === cached[index])
 
-const normalizeExtraKeys = (extraKeys: readonly string[]): Set<string> => {
+const normalizeExtraKeys = (
+  extraKeys: readonly string[]
+): NormalizedExtraKeys => {
   const cached = normalizedExtraKeys.get(extraKeys)
   if (cached !== undefined && sameNames(extraKeys, cached.source)) {
-    return cached.names
+    return cached
   }
-  const names = new Set(extraKeys.map(normalizeKeyName))
-  normalizedExtraKeys.set(extraKeys, { names, source: [...extraKeys] })
-  return names
+  const normalized = {
+    names: new Set(extraKeys.map(normalizeKeyName)),
+    namesWithoutAcronyms: new Set(
+      extraKeys.map(normalizeKeyNameWithoutAcronyms)
+    ),
+    source: [...extraKeys]
+  }
+  normalizedExtraKeys.set(extraKeys, normalized)
+  return normalized
 }
 
 /** True when `key` is one of the caller's `redactKeys`, built in or not. */
-const isListedKey = (key: string, extraKeys?: readonly string[]): boolean =>
-  extraKeys !== undefined &&
-  extraKeys.length > 0 &&
-  normalizeExtraKeys(extraKeys).has(readKeyName(key).normalized)
+const isListedKey = (key: string, extraKeys?: readonly string[]): boolean => {
+  if (extraKeys === undefined || extraKeys.length === 0) {
+    return false
+  }
+  const listed = normalizeExtraKeys(extraKeys)
+  const name = readKeyName(key)
+  return (
+    listed.names.has(name.normalized) ||
+    listed.namesWithoutAcronyms.has(name.normalizedWithoutAcronyms)
+  )
+}
 
 export const isSensitiveKey = (
   key: string,
@@ -1180,7 +1213,11 @@ const isTraceId = (key: unknown, value: unknown): value is string => {
   } else if (ID_REGEX.test(value)) {
     keys = ID_KEYS
   }
-  return keys?.has(normalizeKeyName(key)) === true
+  if (keys === undefined) {
+    return false
+  }
+  const name = readKeyName(key)
+  return keys.has(name.normalized) || keys.has(name.normalizedWithoutAcronyms)
 }
 
 const redactCallerPatterns = (text: string, rules?: RedactRules): string => {
