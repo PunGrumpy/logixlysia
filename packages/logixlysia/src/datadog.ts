@@ -402,7 +402,11 @@ export const createDatadogTransport = (
       return ddtags
     }
     const tag = `${GIT_COMMIT_TAG}:${commit}`
-    return ddtags ? `${ddtags},${tag}` : tag
+    // With no tags of its own the transport keeps the record's ddtags.
+    const { ddtags: recordDdtags } = entry.meta
+    const base =
+      ddtags || (typeof recordDdtags === 'string' ? recordDdtags : '')
+    return base ? `${base},${tag}` : tag
   }
 
   const toEvent = (entry: LogEntry): Record<string, unknown> => {

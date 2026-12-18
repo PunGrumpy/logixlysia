@@ -690,6 +690,22 @@ describe('logixlysia/datadog', () => {
       )
       expect(event?.ddtags).toBe(`git.commit.sha:${COMMIT}`)
     })
+
+    test("the commit is added to the record's ddtags when the transport has no tags", async () => {
+      const event = await sentEvent({}, undefined, {
+        ...DEPLOYED,
+        ddtags: 'team:backend'
+      })
+      expect(event?.ddtags).toBe(`team:backend,git.commit.sha:${COMMIT}`)
+    })
+
+    test("the transport's tags still replace the record's ddtags", async () => {
+      const event = await sentEvent({ DD_ENV: 'prod' }, undefined, {
+        ...DEPLOYED,
+        ddtags: 'team:backend'
+      })
+      expect(event?.ddtags).toBe(`env:prod,git.commit.sha:${COMMIT}`)
+    })
   })
 
   describe('trace correlation', () => {
