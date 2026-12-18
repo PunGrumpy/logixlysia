@@ -51,12 +51,14 @@ const JWT_REGEX = new RegExp(
 /**
  * `name=` after `?`, `&`, `;` or `#`, so a path parameter
  * (`/page;jsessionid=…`) and a fragment (`#access_token=…`) are read like a
- * query. A name holds no `/`, so a hash route or a URL after a separator is
- * not read as one. The value is left out of the match: a harmless value can
- * hold a whole URL with its own query (`?next=/cb?token=…`), so the scan goes
- * on right after `=`.
+ * query. A query name may hold `/` (`?config/db.password=…`), but a name after
+ * `#` or `;` may not, so a hash route or a URL after a `;` is not read as one.
+ * The value is left out of the match: a harmless value can hold a whole URL
+ * with its own query (`?next=/cb?token=…`), so the scan goes on right after
+ * `=`.
  */
-const QUERY_NAME_REGEX = /[?&;#](?<name>[^\s=&;#?"'<>/]+)=/gu
+const QUERY_NAME_REGEX =
+  /(?:[?&](?<name>[^\s=&;#?"'<>]+)|[;#](?<pathName>[^\s=&;#?"'<>/]+))=/gu
 /**
  * The first name of form pairs (`grant_type=…&client_secret=…`), which has
  * no separator before it. Only checked in text that holds a `&`. A field
@@ -1098,7 +1100,10 @@ const replaceSensitiveQueryValues = (
     // A match that starts before `copied` lies inside a value already masked.
     if (
       match.index >= copied &&
-      isSensitiveQueryName(match.groups?.name ?? '', keys)
+      isSensitiveQueryName(
+        match.groups?.name ?? match.groups?.pathName ?? '',
+        keys
+      )
     ) {
       maskValueFrom(
         match.index + match[0].length,

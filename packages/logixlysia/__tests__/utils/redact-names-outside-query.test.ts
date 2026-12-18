@@ -194,10 +194,27 @@ describe('redact: a path parameter in plain text', () => {
   })
 })
 
-describe('redact: a name holds no /', () => {
+describe('redact: a name after # or ; holds no /', () => {
+  test.each([
+    [
+      'GET /api?config/db.password=SECRET&x=1',
+      'GET /api?config/db.password=[REDACTED]&x=1'
+    ],
+    ['/cb?a/b[token]=SECRET', '/cb?a/b[token]=[REDACTED]'],
+    ['/cb?x/y:secret=SECRET', '/cb?x/y:secret=[REDACTED]'],
+    ['/cb?a=1&path/to.token=SECRET', '/cb?a=1&path/to.token=[REDACTED]'],
+    [
+      'https://x.com/api?config/db.password=SECRET',
+      'https://x.com/api?config/db.password=[REDACTED]'
+    ]
+  ])('masks a name with / after ? or &: %s', (input, expected) => {
+    expect(redact(input)).toBe(expected)
+  })
+
   test.each([
     'https://example.com/#/user-password-reset/page=1',
-    'error;https://my-secret-host.example/v1/items=10'
+    'error;https://my-secret-host.example/v1/items=10',
+    'https://example.com/page?a=1&secret.example.com/x=2'
   ])('does not read a path in %s as a field name', text => {
     expect(redact(text)).toBe(text)
   })
