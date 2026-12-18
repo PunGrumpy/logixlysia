@@ -1661,9 +1661,21 @@ describe('trace and span ids', () => {
   })
 
   test('keeps a traceparent whose span id reads as a card', () => {
-    expect(redact({ traceparent })).toEqual({ traceparent })
+    for (const key of ['traceparent', 'traceParent', 'trace_parent']) {
+      expect(redact({ [key]: traceparent })).toEqual({ [key]: traceparent })
+    }
     const request = new Request('http://h/', { headers: { traceparent } })
     expect(redactRequest(request).headers.get('traceparent')).toBe(traceparent)
+  })
+
+  test('masks a bare card-shaped id under traceparent', () => {
+    expect(redact({ traceparent: cardShapedId })).toEqual({
+      traceparent: '[REDACTED]'
+    })
+    const request = new Request('http://h/', {
+      headers: { traceparent: cardShapedId }
+    })
+    expect(redactRequest(request).headers.get('traceparent')).toBe('[REDACTED]')
   })
 
   test('keeps an id field in a Map and on an error', () => {

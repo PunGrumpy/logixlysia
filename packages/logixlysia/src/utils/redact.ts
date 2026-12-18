@@ -1133,26 +1133,38 @@ export const redactString = (
 const redactText = (text: string, rules?: RedactRules): string =>
   redactString(text, rules?.patterns, rules?.keys)
 
-const TRACE_ID_KEYS: ReadonlySet<string> = new Set([
+const ID_KEYS: ReadonlySet<string> = new Set([
   'parent-span-id',
   'span-id',
-  'trace-id',
+  'trace-id'
+])
+/** Hex ids, or decimal ids up to 64 bits. */
+const ID_REGEX = /^(?:[\da-f]{16}|[\da-f]{32}|\d{1,20})$/iu
+const TRACEPARENT_KEYS: ReadonlySet<string> = new Set([
+  'trace-parent',
   'traceparent'
 ])
-/** Hex ids, decimal ids up to 64 bits, or a whole W3C `traceparent`. */
-const TRACE_ID_REGEX =
-  /^(?:[\da-f]{16}|[\da-f]{32}|\d{1,20}|[\da-f]{2}-[\da-f]{32}-[\da-f]{16}-[\da-f]{2})$/iu
+const TRACEPARENT_REGEX = /^[\da-f]{2}-[\da-f]{32}-[\da-f]{16}-[\da-f]{2}$/iu
 
 /**
  * A span id can be all digits that pass the card check, and a masked id no
  * longer links the line to its trace, so the built-in value patterns skip an
  * id under one of these names. The caller's own patterns still run.
  */
-const isTraceId = (key: unknown, value: unknown): value is string =>
-  typeof value === 'string' &&
-  typeof key === 'string' &&
-  TRACE_ID_REGEX.test(value) &&
-  TRACE_ID_KEYS.has(normalizeKeyName(key))
+const isTraceId = (key: unknown, value: unknown): value is string => {
+  if (typeof value !== 'string' || typeof key !== 'string') {
+    return false
+  }
+  // The value is checked first: it rules out most fields without
+  // normalising the key.
+  let keys: ReadonlySet<string> | undefined
+  if (TRACEPARENT_REGEX.test(value)) {
+    keys = TRACEPARENT_KEYS
+  } else if (ID_REGEX.test(value)) {
+    keys = ID_KEYS
+  }
+  return keys?.has(normalizeKeyName(key)) === true
+}
 
 const redactCallerPatterns = (text: string, rules?: RedactRules): string => {
   let result = text
