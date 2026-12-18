@@ -38,7 +38,7 @@ All redirects are defined in `blume.config.ts` — not `vercel.json` — because
 
 `/changelog` is built from the GitHub Releases of `PunGrumpy/logixlysia` via Blume's `github-releases` content source at build time. Two things keep it healthy:
 
-- The `docs-redeploy.yml` workflow triggers a Vercel deploy on every published release (requires the `VERCEL_DEPLOY_HOOK_DOCS` repository secret).
+- The `deploy-docs` job in `.github/workflows/release.yml` deploys the docs after every published release.
 - Setting `GITHUB_TOKEN` in the Vercel environment avoids GitHub API rate limits during builds.
 
 ## Built-ins
