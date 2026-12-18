@@ -311,3 +311,31 @@ describe('redact with an error message that walks to a string', () => {
     expect(redact(error).message).toBe('mail [REDACTED]')
   })
 })
+
+describe('redact with a tagged object that is not a string box', () => {
+  test('walks an instance with a tag getter as a record, as main does', () => {
+    const readTag = mock(() => 'Account')
+    // A class's layout: the tag getter on the prototype, fields on the instance.
+    const accountProto = {
+      get [Symbol.toStringTag](): string {
+        return readTag()
+      }
+    }
+    const account = Object.assign(Object.create(accountProto) as object, {
+      password: SECRET
+    })
+
+    const written = stringifyForLog(redact({ account }))
+
+    expect(written).toBe('{"account":{"password":"[REDACTED]"}}')
+    expect(readTag).not.toHaveBeenCalled()
+  })
+
+  test('writes a tagged Number box as its number', () => {
+    const box = new Object(5)
+    Object.defineProperty(box, Symbol.toStringTag, { value: 'Custom' })
+
+    expect(() => redact({ n: box })).not.toThrow()
+    expect(stringifyForLog(redact({ n: box }))).toBe('{"n":5}')
+  })
+})

@@ -1486,44 +1486,28 @@ const masksRecordValue = (
     isSensitiveKey(key, rules?.keys) &&
     isAccessor(record, key))
 
-const NOT_BOXED = Symbol('not boxed')
-
-const BOX_VALUE_OF: Record<string, (this: unknown) => unknown> = {
-  '[object Boolean]': Boolean.prototype.valueOf,
-  '[object Number]': Number.prototype.valueOf,
-  '[object String]': String.prototype.valueOf
-}
-
-const BOX_VALUES_OF = Object.values(BOX_VALUE_OF)
-
 /**
- * The primitive in a String, Number or Boolean box. The key walk would see a
- * boxed string as one record per character, and no pattern would match.
- * The prototype's `valueOf` reads the box's slot, so an object that only
- * claims the tag throws and is walked as a record.
+ * The text in a String box, which the key walk would see as one record per
+ * character, so no pattern would match while JSON writes the whole text.
+ * Every String box has this own `length`; a class instance has none and an
+ * array's is writable, so a tagged object is never probed or its tag read.
+ * A Number or Boolean box is walked as a record and JSON writes its value.
  */
-const unboxPrimitive = (value: object): unknown => {
+const unboxString = (value: object): string | undefined => {
   try {
-    const valueOf = BOX_VALUE_OF[Object.prototype.toString.call(value)]
-    if (valueOf !== undefined) {
-      return valueOf.call(value)
+    const length = Object.getOwnPropertyDescriptor(value, 'length')
+    if (
+      length === undefined ||
+      length.writable !== false ||
+      length.enumerable ||
+      length.configurable
+    ) {
+      return undefined
     }
-    if (!(Symbol.toStringTag in value)) {
-      return NOT_BOXED
-    }
+    return String.prototype.valueOf.call(value)
   } catch {
-    // The tag could not be read, or names a box this is not: probe the slot.
+    return undefined
   }
-  // A box with its own tag hides from the table, yet JSON still writes its
-  // slot. A plain object has no tag, so it never pays for a thrown probe.
-  for (const valueOf of BOX_VALUES_OF) {
-    try {
-      return valueOf.call(value)
-    } catch {
-      // Not this kind of box.
-    }
-  }
-  return NOT_BOXED
 }
 
 const readOrUnserializable = (read: () => unknown): unknown => {
@@ -1761,9 +1745,9 @@ const walker = {
     inProgress: WeakSet<object>,
     rules?: RedactRules
   ): unknown => {
-    const boxed = unboxPrimitive(recordValue)
-    if (boxed !== NOT_BOXED) {
-      return typeof boxed === 'string' ? redactText(boxed, rules) : boxed
+    const boxed = unboxString(recordValue)
+    if (boxed !== undefined) {
+      return redactText(boxed, rules)
     }
     let keys: string[]
     try {
