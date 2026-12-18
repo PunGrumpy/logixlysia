@@ -161,7 +161,7 @@ const boxedStringsWithOddTags = (): [string, () => object][] => [
 
 describe('redact with a boxed string whose tag is not String', () => {
   test.each(boxedStringsWithOddTags())('masks one with %s', (_, make) => {
-    expect(redact(make())).toBe('mail [REDACTED]')
+    expect(redact<unknown>(make())).toBe('mail [REDACTED]')
   })
 
   test.each(boxedStringsWithOddTags())(
