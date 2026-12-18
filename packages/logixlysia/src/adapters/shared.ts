@@ -1556,6 +1556,24 @@ const assertSendableHeaders = (
 }
 
 /**
+ * Copies the time from the date's own value. A caller can pass anything as
+ * `time`, and encoding a bad one would fail every entry in its batch;
+ * `Date.prototype.getTime` throws for a non-Date from any realm and ignores
+ * overrides, and the copy ignores later changes to the caller's Date.
+ */
+const entryTime = (time: unknown): Date => {
+  try {
+    const ms = Date.prototype.getTime.call(time)
+    if (Number.isFinite(ms)) {
+      return new Date(ms)
+    }
+  } catch {
+    // Not a Date: fall through to now.
+  }
+  return new Date()
+}
+
+/**
  * `createHttpTransport` for a built-in adapter whose backend may answer
  * `failureStatus`, a 2xx status, when it stored none of the batch (that
  * status fails the batch like an HTTP error and is not retried), or a 400
@@ -1721,7 +1739,7 @@ export const createAdapterTransport = (
         level,
         message,
         meta: snapshotMeta(meta ?? {}),
-        timestamp: details?.time ?? new Date()
+        timestamp: entryTime(details?.time)
       }),
     minLevel
   }

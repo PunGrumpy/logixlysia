@@ -1639,6 +1639,91 @@ describe('redactRequest', () => {
   })
 })
 
+describe('trace and span ids', () => {
+  // All digits, Luhn-valid and with a Visa prefix: a span id that reads as a card.
+  const cardShapedId = '4111111111111111'
+  const traceId = '4bf92f3577b34da6a3ce929d0e0e4736'
+  const traceparent = `00-${traceId}-${cardShapedId}-01`
+  const idKeys = [
+    'trace_id',
+    'span_id',
+    'parent_span_id',
+    'traceId',
+    'spanId',
+    'parentSpanId'
+  ]
+
+  test('keeps a card-shaped id under a trace or span id field', () => {
+    for (const key of idKeys) {
+      expect(redact({ [key]: cardShapedId })).toEqual({ [key]: cardShapedId })
+    }
+    expect(redact({ trace_id: traceId })).toEqual({ trace_id: traceId })
+  })
+
+  test('keeps a traceparent whose span id reads as a card', () => {
+    for (const key of ['traceparent', 'traceParent', 'trace_parent']) {
+      expect(redact({ [key]: traceparent })).toEqual({ [key]: traceparent })
+    }
+    const request = new Request('http://h/', { headers: { traceparent } })
+    expect(redactRequest(request).headers.get('traceparent')).toBe(traceparent)
+  })
+
+  test('masks a bare card-shaped id under traceparent', () => {
+    expect(redact({ traceparent: cardShapedId })).toEqual({
+      traceparent: '[REDACTED]'
+    })
+    const request = new Request('http://h/', {
+      headers: { traceparent: cardShapedId }
+    })
+    expect(redactRequest(request).headers.get('traceparent')).toBe('[REDACTED]')
+  })
+
+  test('keeps an id field in a Map and on an error', () => {
+    const map = redact(new Map([['span_id', cardShapedId]]))
+    expect(map.get('span_id')).toBe(cardShapedId)
+    const error = redact(
+      Object.assign(new Error('boom'), { span_id: cardShapedId })
+    )
+    expect(error.span_id).toBe(cardShapedId)
+  })
+
+  test('masks the same value under another field', () => {
+    expect(
+      redact({ note: cardShapedId, traceparent_note: traceparent })
+    ).toEqual({
+      note: '[REDACTED]',
+      traceparent_note: `00-${traceId}-[REDACTED]-01`
+    })
+  })
+
+  test('masks a value under an id field that is not shaped like an id', () => {
+    expect(
+      redact({
+        span_id: 'card 4111 1111 1111 1111',
+        traceparent: `${traceparent} ${cardShapedId}`
+      })
+    ).toEqual({
+      span_id: 'card [REDACTED]',
+      traceparent: `00-${traceId}-[REDACTED]-01 [REDACTED]`
+    })
+  })
+
+  test("applies the caller's redactKeys and redactPatterns to an id", () => {
+    expect(redact({ span_id: cardShapedId }, { keys: ['span_id'] })).toEqual({
+      span_id: '[REDACTED]'
+    })
+    expect(
+      redact({ span_id: cardShapedId }, { patterns: [/^4111/gu] })
+    ).toEqual({ span_id: '[REDACTED]111111111111' })
+    const request = new Request('http://h/', { headers: { traceparent } })
+    expect(
+      redactRequest(request, { patterns: [/-01$/gu] }).headers.get(
+        'traceparent'
+      )
+    ).toBe(`00-${traceId}-${cardShapedId}[REDACTED]`)
+  })
+})
+
 describe('error.cause redaction', () => {
   test('preserves and redacts error.cause instead of dropping it', () => {
     const outer = new Error('outer', { cause: new Error('a@b.co') })
