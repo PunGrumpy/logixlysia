@@ -332,6 +332,43 @@ describe('waitUntil', () => {
     await Promise.all(promises)
   })
 
+  test('hands off a late line a timer started by a flush writes after it settles', async () => {
+    const promises: Promise<void>[] = []
+    const buffered: string[] = []
+    const sent: string[] = []
+    let jobLog: RequestScopedLogger | undefined
+    let timerStarted = false
+    const transport: Transport = {
+      flush: () => {
+        sent.push(...buffered.splice(0))
+        if (!timerStarted) {
+          timerStarted = true
+          setTimeout(() => jobLog?.info('from timer'), 5)
+        }
+      },
+      log: (_level, message) => {
+        buffered.push(message)
+      }
+    }
+    const plugin = logixlysia({
+      config: {
+        ...baseConfig,
+        transports: [transport],
+        waitUntil: promise => promises.push(promise)
+      }
+    })
+    await plugin.runJob('job', log => {
+      jobLog = log
+    })
+    await promises[0]
+    await waitFor(() => buffered.includes('from timer'))
+    await sleep(0)
+
+    expect(promises).toHaveLength(2)
+    await Promise.all(promises)
+    expect(sent).toContain('from timer')
+  })
+
   test('hands off a late line written while an earlier late flush runs', async () => {
     const gate: PromiseWithResolvers<void> = Promise.withResolvers()
     const { sent, transport } = batchingTransport(gate.promise)

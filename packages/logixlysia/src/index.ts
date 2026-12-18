@@ -214,8 +214,11 @@ const requestIdHeaderKey = (
 
 type WaitUntil = (promise: Promise<void>) => void
 
-/** Holds `true` inside a flush handed to `waitUntil`. */
-const handOffFlushes = new AsyncLocalStorage<true>()
+/**
+ * Inside a flush handed to `waitUntil`, and in anything it starts, holds that
+ * flush, `running` until it settles.
+ */
+const handOffFlushes = new AsyncLocalStorage<{ running: boolean }>()
 
 interface RequestRecord {
   /**
@@ -660,13 +663,18 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     if (!waitUntil) {
       return
     }
+    const flush = { running: true }
     try {
       waitUntil(
-        handOffFlushes.run(true, () =>
-          flushWithinDeadline(
-            options.config?.flushTimeoutMs ?? DEFAULT_FLUSH_TIMEOUT_MS
-          )
-        )
+        handOffFlushes.run(flush, async () => {
+          try {
+            await flushWithinDeadline(
+              options.config?.flushTimeoutMs ?? DEFAULT_FLUSH_TIMEOUT_MS
+            )
+          } finally {
+            flush.running = false
+          }
+        })
       )
     } catch (error) {
       reportWaitUntilError(error, onSinkError)
@@ -682,7 +690,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     if (
       !record.finalFlushHandedOff ||
       record.lateFlushQueued ||
-      handOffFlushes.getStore() === true
+      handOffFlushes.getStore()?.running === true
     ) {
       return
     }
