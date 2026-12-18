@@ -167,13 +167,21 @@ const stringAt = (
 // The server caught the error and answered with a 5xx, so it was handled.
 const HANDLED_MECHANISM = { handled: true, type: 'generic' } as const
 
+const PLACEHOLDER_BASE = 'http://placeholder.invalid'
+
+// Only a parsed URL yields a path; cutting the raw string could leak a
+// fragment, a host or credentials into the transaction.
+const pathnameOf = (url: string): string | undefined =>
+  URL.canParse(url, PLACEHOLDER_BASE)
+    ? new URL(url, PLACEHOLDER_BASE).pathname
+    : undefined
+
 const transactionOf = (
   method: string | undefined,
   route: string | undefined,
   url: string | undefined
 ): string | undefined => {
-  const path =
-    route ?? (url && (tryParseUrl(url)?.pathname ?? url.split('?')[0]))
+  const path = route ?? (url && pathnameOf(url))
   return method && path ? `${method} ${path}` : undefined
 }
 

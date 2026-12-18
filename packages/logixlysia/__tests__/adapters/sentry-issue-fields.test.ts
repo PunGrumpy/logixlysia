@@ -73,6 +73,26 @@ describe('logixlysia/sentry issue fields', () => {
     expect(event?.transaction).toBe('GET /orders/8231')
   })
 
+  test.each<[string, string | undefined]>([
+    ['/orders/8231#access_token=secret', 'GET /orders/8231'],
+    ['//user:secret@example.com/orders/8231?ref=mail', 'GET /orders/8231'],
+    ['http://user:secret@bad host/orders?x=1', undefined]
+  ])('takes the path of %s only from a parsed URL', async (url, expected) => {
+    const event = await eventFor({
+      ...SERVER_ERROR,
+      request: { method: 'GET', url }
+    })
+
+    expect(event).toBeDefined()
+    expect(event?.transaction).toBe(expected)
+    if (expected === undefined) {
+      expect(event).not.toHaveProperty('transaction')
+    }
+    const transaction = JSON.stringify(event?.transaction ?? '')
+    expect(transaction).not.toContain('secret')
+    expect(transaction).not.toContain('#')
+  })
+
   test('a log made outside a request has no transaction', async () => {
     const event = await eventFor(SERVER_ERROR)
 
