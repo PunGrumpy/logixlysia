@@ -110,7 +110,9 @@ export interface BatchTransportOptions {
    */
   onError?: (error: unknown) => void
   /**
-   * Retry attempts on network errors and on 408, 429 and 5xx responses.
+   * Retry attempts on network errors and on 408, 429 and 5xx responses. The
+   * OTLP and HyperDX adapters and the PostHog Logs transport follow the OTLP
+   * specification instead and retry only 408, 429, 502, 503 and 504.
    * @default 2
    */
   retries?: number
