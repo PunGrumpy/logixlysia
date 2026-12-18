@@ -71,6 +71,14 @@ const PAIR_SEPARATOR_REGEX = /[?&;#]/u
  */
 const QUERY_VALUE_REGEX = /[^\s&;#"<>]*/uy
 /**
+ * The value of a `;name=` path parameter, one that sits before any `?` or `#`
+ * of its token. A path parameter's value can hold `&`, so it ends at the next
+ * `;`, `/` or `#` instead. Like a query value it keeps `?`.
+ */
+const PATH_PARAMETER_VALUE_REGEX = /[^\s;/#"<>]*/uy
+/** Whitespace starts a new token, and a `?` or `#` ends a token's path. */
+const TOKEN_MARK_REGEX = /[\s?#]/gu
+/**
  * `://user:password@` in free text (the user part may be empty, as in a Redis
  * URL); a password is a secret whatever it looks like. The scheme in front is
  * checked by `endsWithUrlScheme` instead of matched here: a pattern that
@@ -1037,19 +1045,32 @@ const replaceSensitiveQueryValues = (
 ): string => {
   let result = ''
   let copied = 0
-  const maskValueFrom = (valueStart: number): void => {
-    QUERY_VALUE_REGEX.lastIndex = valueStart
-    QUERY_VALUE_REGEX.test(text)
-    if (QUERY_VALUE_REGEX.lastIndex > valueStart) {
+  const maskValueFrom = (valueStart: number, value: RegExp): void => {
+    value.lastIndex = valueStart
+    value.test(text)
+    if (value.lastIndex > valueStart) {
       result += `${text.slice(copied, valueStart)}${REDACTED_TEXT}`
-      copied = QUERY_VALUE_REGEX.lastIndex
+      copied = value.lastIndex
     }
+  }
+  // Each mark is read once as the matches move forward, so this stays linear.
+  let inPath = true
+  let nextMark = -1
+  const isInPath = (index: number): boolean => {
+    while (nextMark < index) {
+      if (nextMark >= 0) {
+        inPath = text[nextMark] !== '?' && text[nextMark] !== '#'
+      }
+      TOKEN_MARK_REGEX.lastIndex = nextMark + 1
+      nextMark = TOKEN_MARK_REGEX.exec(text)?.index ?? text.length
+    }
+    return inPath
   }
   const [first] = text.includes('&')
     ? (FORM_FIRST_NAME_REGEX.exec(text) ?? [])
     : []
   if (first !== undefined && isSensitiveQueryName(first.slice(0, -1), keys)) {
-    maskValueFrom(first.length)
+    maskValueFrom(first.length, QUERY_VALUE_REGEX)
   }
   for (const match of text.matchAll(QUERY_NAME_REGEX)) {
     // A match that starts before `copied` lies inside a value already masked.
@@ -1057,7 +1078,12 @@ const replaceSensitiveQueryValues = (
       match.index >= copied &&
       isSensitiveQueryName(match.groups?.name ?? '', keys)
     ) {
-      maskValueFrom(match.index + match[0].length)
+      maskValueFrom(
+        match.index + match[0].length,
+        match[0].startsWith(';') && isInPath(match.index)
+          ? PATH_PARAMETER_VALUE_REGEX
+          : QUERY_VALUE_REGEX
+      )
     }
   }
   return copied === 0 ? text : `${result}${text.slice(copied)}`

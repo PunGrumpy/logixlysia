@@ -71,11 +71,18 @@ describe('redact: a sensitive name=value outside a query', () => {
     expect(redact(text)).toBe(text)
   })
 
-  test('stays linear on a long run of ;a', () => {
-    const input = `${';a'.repeat(50_000)}=`
-    const start = performance.now()
-    redact(input)
-    expect(performance.now() - start).toBeLessThan(500)
+  test('stays linear on long runs of pairs', () => {
+    for (const input of [
+      `${';a'.repeat(50_000)}=`,
+      ';token=a'.repeat(12_500),
+      `${';token=a&'.repeat(10_000)}?`,
+      `${'a/'.repeat(50_000)};token=a`,
+      `${'?;token=a'.repeat(11_000)}`
+    ]) {
+      const start = performance.now()
+      redact(input)
+      expect(performance.now() - start).toBeLessThan(500)
+    }
   })
 })
 
@@ -151,6 +158,39 @@ describe('redact: a path parameter on every URL route', () => {
       syntheticRequest('JOB', '/jobs/sync;token=abc&def')
     )
     expect(url).toBe('http://logixlysia.local/jobs/sync;token=[REDACTED]')
+  })
+})
+
+describe('redact: a path parameter in plain text', () => {
+  test.each([
+    [
+      'http://h.example/app/page;password=my&secret',
+      'http://h.example/app/page;password=[REDACTED]'
+    ],
+    [
+      'http://h.example/app/page;jsessionid=1A2B3C4D/orders?x=1&y=2',
+      'http://h.example/app/page;jsessionid=[REDACTED]/orders?x=1&y=2'
+    ],
+    [
+      'GET /cb?x=1 then /a;token=abc&def',
+      'GET /cb?x=1 then /a;token=[REDACTED]'
+    ]
+  ])(
+    'masks the value of %s up to the end of the parameter',
+    (input, expected) => {
+      expect(redact(input)).toBe(expected)
+    }
+  )
+
+  test('keeps the segments after a parameter in a job path', () => {
+    const { url } = redactRequest(
+      syntheticRequest('JOB', '/jobs/sync;token=abc&def/run')
+    )
+    expect(url).toBe('http://logixlysia.local/jobs/sync;token=[REDACTED]/run')
+  })
+
+  test('keeps ; as a query separator after a ?', () => {
+    expect(redact('/cb?a=1;token=abc&x=2')).toBe('/cb?a=1;token=[REDACTED]&x=2')
   })
 })
 
