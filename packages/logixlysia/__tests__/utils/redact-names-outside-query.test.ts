@@ -2,6 +2,7 @@ import { describe, expect, mock, test } from 'bun:test'
 import { Elysia } from 'elysia'
 import { logixlysia } from '../../src'
 import { redact, redactRequest } from '../../src/utils/redact'
+import { syntheticRequest } from '../../src/utils/synthetic-request'
 
 const SESSION_ID = '1A2B3C4D5E6F'
 
@@ -127,6 +128,29 @@ describe('redact: the first pair of form pairs', () => {
 
   test('masks a sensitive first field', () => {
     expect(redact('client_secret=abc&x=1')).toBe('client_secret=[REDACTED]&x=1')
+  })
+})
+
+describe('redact: a path parameter on every URL route', () => {
+  test('masks it in a request URL the parser leaves as written', () => {
+    const { url } = redactRequest(
+      new Request('http://h.example/app/page;password=&secret_tail')
+    )
+    expect(url).toBe('http://h.example/app/page;password=[REDACTED]')
+  })
+
+  test('masks it in a relative URL header', () => {
+    const headers = redact(
+      new Headers({ location: '/app/page;password=my&secret?x=1' })
+    )
+    expect(headers.get('location')).toBe('/app/page;password=redacted?x=1')
+  })
+
+  test('masks it in a job path', () => {
+    const { url } = redactRequest(
+      syntheticRequest('JOB', '/jobs/sync;token=abc&def')
+    )
+    expect(url).toBe('http://logixlysia.local/jobs/sync;token=[REDACTED]')
   })
 })
 

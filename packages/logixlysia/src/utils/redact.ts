@@ -1206,6 +1206,30 @@ const maskPathParameters = (
   return changed ? [base, ...masked].join(';') : segment
 }
 
+const PATH_END_REGEX = /[?#]/u
+
+/**
+ * {@link maskPathParameters} on each segment of the path of a raw relative URL
+ * or job path, which ends at its first `?` or `#`.
+ */
+const maskPathParametersInPath = (
+  url: string,
+  keys?: readonly string[]
+): string => {
+  if (!url.includes(';')) {
+    return url
+  }
+  const pathEnd = url.search(PATH_END_REGEX)
+  const path = pathEnd === -1 ? url : url.slice(0, pathEnd)
+  const masked = path
+    .split('/')
+    .map(segment =>
+      segment.includes(';') ? maskPathParameters(segment, keys) : segment
+    )
+    .join('/')
+  return masked === path ? url : `${masked}${url.slice(path.length)}`
+}
+
 const redactPathSegment = (segment: string, rules?: RedactRules): string => {
   const raw = segment.includes(';')
     ? maskPathParameters(segment, rules?.keys)
@@ -1298,17 +1322,18 @@ const isQueryUnchanged = (query: string, rules?: RedactRules): boolean => {
 }
 
 /**
- * Most request URLs have no userinfo, fragment or escape. Such a URL is a host,
- * plain path segments and perhaps a plain query, so each is checked as text
- * and the URL is parsed only when one of them would change. A server can hand
- * over a request line it did not normalise, so only a URL that parsing leaves
- * as written takes this path.
+ * Most request URLs have no userinfo, fragment, escape or path parameter. Such
+ * a URL is a host, plain path segments and perhaps a plain query, so each is
+ * checked as text and the URL is parsed only when one of them would change. A
+ * server can hand over a request line it did not normalise, so only a URL that
+ * parsing leaves as written takes this path.
  */
 const redactSerializedUrl = (url: string, rules?: RedactRules): string => {
   const [, secure, host, port, path, query] = PLAIN_URL_REGEX.exec(url) ?? []
   const isPlain =
     host !== undefined &&
     path !== undefined &&
+    !path.includes(';') &&
     isPortKept(port, secure === 's') &&
     !REWRITTEN_HOST_REGEX.test(host) &&
     !DOT_SEGMENT_REGEX.test(path)
@@ -1340,7 +1365,7 @@ const normalizedHref = (value: string): string => {
   }
 }
 
-const redactRelativeUrl = (value: string, rules?: RedactRules): string => {
+const redactRelativeUrlQuery = (value: string, rules?: RedactRules): string => {
   const hash = value.indexOf('#')
   const queryEnd = hash === -1 ? value.length : hash
   const question = value.indexOf('?')
@@ -1366,6 +1391,25 @@ const redactRelativeUrl = (value: string, rules?: RedactRules): string => {
     `${value.slice(0, question + 1)}${query}${value.slice(queryEnd)}`,
     rules
   )
+}
+
+/**
+ * A path that holds a parameter is redacted apart from its query and
+ * fragment, so the masked parameter value cannot run on into them.
+ */
+const redactRelativeUrl = (value: string, rules?: RedactRules): string => {
+  const pathEnd = value.search(PATH_END_REGEX)
+  const path = pathEnd === -1 ? value : value.slice(0, pathEnd)
+  if (!path.includes(';')) {
+    return redactRelativeUrlQuery(value, rules)
+  }
+  const redactedPath = redactUrlAuthoritySegment(
+    maskPathParametersInPath(path, rules?.keys),
+    rules
+  )
+  return pathEnd === -1
+    ? redactedPath
+    : `${redactedPath}${redactRelativeUrlQuery(value.slice(pathEnd), rules)}`
 }
 
 const redactHeaderValue = (
@@ -1750,7 +1794,10 @@ export const redactRequest = (
 ): LoggedRequest => {
   let headers: Headers | undefined
   const path = jobPath(request)
-  const redactedPath = path === undefined ? undefined : redactText(path, rules)
+  const redactedPath =
+    path === undefined
+      ? undefined
+      : redactText(maskPathParametersInPath(path, rules?.keys), rules)
   const copy = {
     get headers() {
       headers ??= redactHeaders(request.headers, rules)
