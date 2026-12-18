@@ -232,12 +232,15 @@ const SENSITIVE_KEY_QUALIFIERS: ReadonlySet<string> = new Set([
   'signing'
 ])
 
+// Flattened attributes join with `.`, form and query names with `[ ]`.
+const KEY_PART_SEPARATOR_REGEX = /[-.:[\]\s]+/u
+
 const isSensitiveByDefault = (key: string): boolean => {
   const normalized = normalizeKeyName(key)
   if (DEFAULT_REDACT_KEYS.includes(normalized)) {
     return true
   }
-  const parts = normalized.split('-')
+  const parts = normalized.split(KEY_PART_SEPARATOR_REGEX).filter(Boolean)
   const lastPart = parts.at(-1)
   const qualifier = parts.at(-2)
   const endsInQualifiedKey =
