@@ -1698,6 +1698,9 @@ const unboxString = (value: object): string | undefined => {
   }
 }
 
+/** Longer than any log string; a Proxy can claim any length at all. */
+const MAX_INDEXED_TEXT = 65_536
+
 /**
  * The text of `length` one-character indices, or `undefined` unless those
  * indices are the object's only own enumerable keys, as on a String box.
@@ -1713,6 +1716,10 @@ const readIndexedText = (
     length < 1
   ) {
     return undefined
+  }
+  // A key walk would be as long, and would write the characters unmasked.
+  if (length > MAX_INDEXED_TEXT) {
+    return UNSERIALIZABLE_TEXT
   }
   const record = value as Record<number, unknown>
   let text = ''

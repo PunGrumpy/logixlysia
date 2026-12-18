@@ -397,3 +397,16 @@ describe('redact with a record shaped like a string box', () => {
     expect(stringifyForLog(redact(record))).toBe('{"0":"a","1":"b","ok":true}')
   })
 })
+
+describe('redact with a Proxy whose hidden length is huge', () => {
+  test('writes it as unserializable without reading every index', () => {
+    const target = Object.defineProperty({}, 'length', { value: 1e9 })
+    const proxy = new Proxy(target, { get: () => 'a' })
+
+    const started = performance.now()
+    const out = redact<unknown>(proxy)
+
+    expect(performance.now() - started).toBeLessThan(1000)
+    expect(out).toBe('[Unserializable]')
+  })
+})
