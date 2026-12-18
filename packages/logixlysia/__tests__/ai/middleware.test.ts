@@ -1019,6 +1019,36 @@ describe('aiMiddleware', () => {
 
     expect(text).toBe('hi')
   })
+
+  test('calls outside a request keep no totals between them', async () => {
+    const middleware = aiMiddleware(useLogger)
+    const call = () =>
+      middleware.wrapGenerate({
+        doGenerate: () =>
+          Promise.resolve({
+            content: [{ toolName: 'search', type: 'tool-call' }],
+            finishReason,
+            usage
+          }),
+        model: { modelId: 'mock-model', provider: 'mock-provider' }
+      })
+    await Promise.all(Array.from({ length: 2000 }, call))
+
+    const noop = useLogger()
+    const original = noop.mergeContext
+    const mergeContext = mock()
+    noop.mergeContext = mergeContext
+    try {
+      await call()
+    } finally {
+      noop.mergeContext = original
+    }
+
+    expect(mergeContext.mock.calls[0]?.[0]?.ai).toMatchObject({
+      calls: 1,
+      toolCalls: ['search']
+    })
+  })
 })
 
 describe('mergeAIMetrics', () => {

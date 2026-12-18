@@ -259,6 +259,40 @@ describe('aiTelemetry', () => {
     })
   })
 
+  test('tools run outside a request keep no totals between them', () => {
+    const telemetry = aiTelemetry(useLogger)
+    const run = () =>
+      telemetry.onToolExecutionEnd({
+        toolCall: { toolName: 'slow' },
+        toolExecutionMs: 1,
+        toolOutput: { type: 'tool-result' }
+      })
+    for (let index = 0; index < 2000; index += 1) {
+      run()
+    }
+
+    const noop = useLogger()
+    const original = noop.mergeContext
+    const merged: unknown[] = []
+    noop.mergeContext = partial => {
+      merged.push(partial)
+    }
+    try {
+      run()
+    } finally {
+      noop.mergeContext = original
+    }
+
+    expect(merged).toEqual([
+      {
+        ai: {
+          calls: 0,
+          tools: [{ durationMs: 1, name: 'slow', ok: true }]
+        }
+      }
+    ])
+  })
+
   test('a logger or resolver that throws fails neither the tool nor the call', async () => {
     const integrations = [
       aiTelemetry({ info: throwing, mergeContext: throwing, warn: throwing }),
