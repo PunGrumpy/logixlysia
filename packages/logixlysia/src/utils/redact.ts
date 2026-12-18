@@ -1,3 +1,4 @@
+import { stringifyForLog } from './json'
 import { jobPath, jobUrl, markJobCopy } from './synthetic-request'
 
 export const REDACTED_TEXT = '[REDACTED]'
@@ -1667,6 +1668,100 @@ const masksRecordValue = (
     isSensitiveKey(key, rules?.keys) &&
     isAccessor(record, key))
 
+/**
+ * The text in a String box, which the key walk would see as one record per
+ * character, so no pattern would match while JSON writes the whole text.
+ * Every String box has this own `length`; a class instance has none and an
+ * array's is writable, so a tagged object is never probed or its tag read.
+ * A Number or Boolean box is walked as a record and JSON writes its value.
+ */
+const unboxString = (value: object): string | undefined => {
+  let length: PropertyDescriptor | undefined
+  try {
+    length = Object.getOwnPropertyDescriptor(value, 'length')
+  } catch {
+    return undefined
+  }
+  if (
+    length === undefined ||
+    length.writable !== false ||
+    length.enumerable ||
+    length.configurable
+  ) {
+    return undefined
+  }
+  try {
+    return String.prototype.valueOf.call(value)
+  } catch {
+    // A Proxy has no slot, yet its indices still spell out the text.
+    return readIndexedText(value, length.value)
+  }
+}
+
+/** Longer than any log string; a Proxy can claim any length at all. */
+const MAX_INDEXED_TEXT = 65_536
+
+/**
+ * The text of `length` one-character indices, or `undefined` unless those
+ * indices are the object's only own enumerable keys, as on a String box.
+ */
+const readIndexedText = (
+  value: object,
+  length: unknown
+): string | undefined => {
+  // Empty, it holds nothing to mask, and stays a record as before.
+  if (
+    typeof length !== 'number' ||
+    !Number.isSafeInteger(length) ||
+    length < 1
+  ) {
+    return undefined
+  }
+  // A key walk would be as long, and would write the characters unmasked.
+  if (length > MAX_INDEXED_TEXT) {
+    return UNSERIALIZABLE_TEXT
+  }
+  const record = value as Record<number, unknown>
+  let text = ''
+  try {
+    const keys = Object.keys(value)
+    if (keys.length !== length) {
+      return undefined
+    }
+    for (let index = 0; index < length; index += 1) {
+      const char = record[index]
+      if (
+        keys[index] !== String(index) ||
+        typeof char !== 'string' ||
+        char.length !== 1
+      ) {
+        return undefined
+      }
+      text += char
+    }
+  } catch {
+    return undefined
+  }
+  return text
+}
+
+const readOrUnserializable = (read: () => unknown): unknown => {
+  try {
+    return read()
+  } catch {
+    return UNSERIALIZABLE_TEXT
+  }
+}
+
+/** A Proxy's `ownKeys` trap can throw; the fields read so far are kept. */
+const ownNamesOrNone = (value: object): string[] => {
+  try {
+    return Object.getOwnPropertyNames(value)
+  } catch {
+    return []
+  }
+}
+
 const walker = {
   array: (
     value: unknown[],
@@ -1691,7 +1786,18 @@ const walker = {
     inProgress: WeakSet<object>,
     rules?: RedactRules
   ): Error & Record<string, unknown> => {
-    const redactedMessage = redactText(originalError.message, rules)
+    // Libraries set `message` to an object; sinks expect text.
+    const toText = (raw: unknown): string => {
+      const walked = walker.value(raw, inProgress, rules)
+      // A `toJSON` the walk leaves in place, as on a Date, writes new text.
+      return typeof walked === 'string'
+        ? walked
+        : redactText(stringifyForLog(walked), rules)
+    }
+    // Each read once: a getter may throw, or return something else next time.
+    const message = readOrUnserializable(() => originalError.message)
+    const name = readOrUnserializable(() => originalError.name)
+    const stack = readOrUnserializable(() => originalError.stack)
     const proto = Object.getPrototypeOf(originalError) as object
     const newError = Object.create(proto) as Error & Record<string, unknown>
 
@@ -1706,25 +1812,34 @@ const walker = {
         writable: true
       })
     }
-    defineOwn('message', redactedMessage)
-    defineOwn('name', originalError.name)
-    if (originalError.stack !== undefined) {
-      defineOwn('stack', redactText(originalError.stack, rules))
+    defineOwn('message', toText(message))
+    defineOwn('name', name === undefined ? name : toText(name))
+    if (stack !== undefined) {
+      defineOwn('stack', toText(stack))
     }
     if (originalError instanceof DOMException) {
       // The copy has no DOMException internal slot, so the prototype's `code`
       // getter would throw on it; the console tree reads `.code` on errors.
-      defineOwn('code', originalError.code)
+      // A Proxy or an object made from the prototype has no slot either.
+      defineOwn(
+        'code',
+        readOrUnserializable(() => originalError.code)
+      )
     }
 
     const errorRecord = originalError as unknown as Record<string, unknown>
 
-    for (const key of Object.getOwnPropertyNames(errorRecord)) {
+    for (const key of ownNamesOrNone(errorRecord)) {
       if (key === 'message' || key === 'name' || key === 'stack') {
         continue
       }
 
-      const descriptor = Object.getOwnPropertyDescriptor(errorRecord, key)
+      let descriptor: PropertyDescriptor | undefined
+      try {
+        descriptor = Object.getOwnPropertyDescriptor(errorRecord, key)
+      } catch {
+        descriptor = { enumerable: true, value: UNSERIALIZABLE_TEXT }
+      }
       if (descriptor === undefined) {
         continue
       }
@@ -1782,11 +1897,93 @@ const walker = {
     return result
   },
 
+  object: (
+    value: object,
+    inProgress: WeakSet<object>,
+    rules?: RedactRules
+  ): unknown => {
+    if (value instanceof Date) {
+      return value
+    }
+
+    if (inProgress.has(value)) {
+      return CIRCULAR_REF
+    }
+
+    if (depth >= MAX_DEPTH) {
+      return DEPTH_TEXT
+    }
+
+    // These types expose their contents only through iteration or toJSON(),
+    // so the key walk below would return them unchanged.
+    if (value instanceof Headers) {
+      return redactHeaders(value, rules)
+    }
+
+    if (value instanceof URLSearchParams) {
+      return redactSearchParams(value, rules)
+    }
+
+    if (value instanceof URL) {
+      try {
+        return new URL(redactRequestUrl(value.href, rules))
+      } catch {
+        return REDACTED_TEXT
+      }
+    }
+
+    if (value instanceof Map) {
+      return withReentrancyGuard(value, inProgress, () =>
+        walker.map(value, inProgress, rules)
+      )
+    }
+
+    if (value instanceof Set) {
+      return withReentrancyGuard(value, inProgress, () =>
+        walker.set(value, inProgress, rules)
+      )
+    }
+
+    if (value instanceof Error) {
+      return withReentrancyGuard(value, inProgress, () =>
+        walker.error(value, inProgress, rules)
+      )
+    }
+
+    if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer) {
+      return value
+    }
+
+    const toJSON = readToJson(value)
+    if (toJSON === UNREADABLE) {
+      return UNSERIALIZABLE_TEXT
+    }
+    if (typeof toJSON === 'function') {
+      return withReentrancyGuard(value, inProgress, () =>
+        walker.toJson(value as { toJSON: () => unknown }, inProgress, rules)
+      )
+    }
+
+    if (Array.isArray(value)) {
+      return withReentrancyGuard(value, inProgress, () =>
+        walker.array(value, inProgress, rules)
+      )
+    }
+
+    return withReentrancyGuard(value, inProgress, () =>
+      walker.record(value as Record<string, unknown>, inProgress, rules)
+    )
+  },
+
   record: (
     recordValue: Record<string, unknown>,
     inProgress: WeakSet<object>,
     rules?: RedactRules
-  ): Record<string, unknown> | string => {
+  ): unknown => {
+    const boxed = unboxString(recordValue)
+    if (boxed !== undefined) {
+      return redactText(boxed, rules)
+    }
     let keys: string[]
     try {
       keys = Object.keys(recordValue)
@@ -1870,77 +2067,12 @@ const walker = {
       return value
     }
 
-    if (value instanceof Date) {
-      return value
-    }
-
-    if (inProgress.has(value)) {
-      return CIRCULAR_REF
-    }
-
-    if (depth >= MAX_DEPTH) {
-      return DEPTH_TEXT
-    }
-
-    // These types expose their contents only through iteration or toJSON(),
-    // so the key walk below would return them unchanged.
-    if (value instanceof Headers) {
-      return redactHeaders(value, rules)
-    }
-
-    if (value instanceof URLSearchParams) {
-      return redactSearchParams(value, rules)
-    }
-
-    if (value instanceof URL) {
-      try {
-        return new URL(redactRequestUrl(value.href, rules))
-      } catch {
-        return REDACTED_TEXT
-      }
-    }
-
-    if (value instanceof Map) {
-      return withReentrancyGuard(value, inProgress, () =>
-        walker.map(value, inProgress, rules)
-      )
-    }
-
-    if (value instanceof Set) {
-      return withReentrancyGuard(value, inProgress, () =>
-        walker.set(value, inProgress, rules)
-      )
-    }
-
-    if (value instanceof Error) {
-      return withReentrancyGuard(value, inProgress, () =>
-        walker.error(value, inProgress, rules)
-      )
-    }
-
-    if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer) {
-      return value
-    }
-
-    const toJSON = readToJson(value)
-    if (toJSON === UNREADABLE) {
+    // A revoked Proxy, or one whose traps throw, fails the first type check.
+    try {
+      return walker.object(value, inProgress, rules)
+    } catch {
       return UNSERIALIZABLE_TEXT
     }
-    if (typeof toJSON === 'function') {
-      return withReentrancyGuard(value, inProgress, () =>
-        walker.toJson(value as { toJSON: () => unknown }, inProgress, rules)
-      )
-    }
-
-    if (Array.isArray(value)) {
-      return withReentrancyGuard(value, inProgress, () =>
-        walker.array(value, inProgress, rules)
-      )
-    }
-
-    return withReentrancyGuard(value, inProgress, () =>
-      walker.record(value as Record<string, unknown>, inProgress, rules)
-    )
   }
 }
 
