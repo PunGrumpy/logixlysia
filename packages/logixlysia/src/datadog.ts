@@ -232,8 +232,14 @@ const VERCEL_GIT_HOSTS: Record<string, string> = {
 const URL_SCHEME = /^[a-z][a-z0-9+.-]*:\/\//iu
 const PATH_START = /[/?#]/u
 const TAG_SEPARATOR = /[\s,]/u
+const TAG_SEPARATORS = /[\s,]+/u
 // The user of an SSH remote, not a secret.
 const SSH_USER = 'git'
+
+const tagKey = (tag: string): string => {
+  const colon = tag.indexOf(':')
+  return colon === -1 ? tag : tag.slice(0, colon)
+}
 
 // A value with a separator in it would add tags of its own.
 const isTagValue = (value: unknown): value is string =>
@@ -271,10 +277,9 @@ const renderTags = (
   // Keyed by tag key so each later source wins per key and keeps the
   // first source's position.
   const merged = new Map<string, string>()
-  for (const piece of (envString('DD_TAGS') ?? '').split(/[\s,]+/u)) {
+  for (const piece of (envString('DD_TAGS') ?? '').split(TAG_SEPARATORS)) {
     if (piece) {
-      const colon = piece.indexOf(':')
-      merged.set(colon === -1 ? piece : piece.slice(0, colon), piece)
+      merged.set(tagKey(piece), piece)
     }
   }
   const env = envString('DD_ENV')
@@ -408,11 +413,19 @@ export const createDatadogTransport = (
       return ddtags
     }
     const tag = `${GIT_COMMIT_TAG}:${commit}`
+    if (ddtags) {
+      return `${ddtags},${tag}`
+    }
     // With no tags of its own the transport keeps the record's ddtags.
-    const { ddtags: recordDdtags } = entry.meta
-    const base =
-      ddtags || (typeof recordDdtags === 'string' ? recordDdtags : '')
-    return base ? `${base},${tag}` : tag
+    const { ddtags: own } = entry.meta
+    if (typeof own !== 'string' || own === '') {
+      return tag
+    }
+    return own
+      .split(TAG_SEPARATORS)
+      .some(piece => tagKey(piece) === GIT_COMMIT_TAG)
+      ? own
+      : `${own},${tag}`
   }
 
   const toEvent = (entry: LogEntry): Record<string, unknown> => {

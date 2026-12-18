@@ -733,6 +733,14 @@ describe('logixlysia/datadog', () => {
         expect(event).not.toHaveProperty('ddtags')
       }
     )
+
+    test("a commit already in the record's ddtags is not added again", async () => {
+      const event = await sentEvent({}, undefined, {
+        ...DEPLOYED,
+        ddtags: 'git.commit.sha:manual,team:backend'
+      })
+      expect(event?.ddtags).toBe('git.commit.sha:manual,team:backend')
+    })
   })
 
   describe('trace correlation', () => {
