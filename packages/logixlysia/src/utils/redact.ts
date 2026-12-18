@@ -1,3 +1,4 @@
+import { stringifyForLog } from './json'
 import { jobPath, jobUrl, markJobCopy } from './synthetic-request'
 
 export const REDACTED_TEXT = '[REDACTED]'
@@ -1420,6 +1421,29 @@ const masksRecordValue = (
     isSensitiveKey(key, rules?.keys) &&
     isAccessor(record, key))
 
+const NOT_BOXED = Symbol('not boxed')
+
+const BOX_VALUE_OF: Record<string, (this: unknown) => unknown> = {
+  '[object Boolean]': Boolean.prototype.valueOf,
+  '[object Number]': Number.prototype.valueOf,
+  '[object String]': String.prototype.valueOf
+}
+
+/**
+ * The primitive in a String, Number or Boolean box. The key walk would see a
+ * boxed string as one record per character, and no pattern would match.
+ * The prototype's `valueOf` reads the box's slot, so an object that only
+ * claims the tag throws and is walked as a record.
+ */
+const unboxPrimitive = (value: object): unknown => {
+  try {
+    const valueOf = BOX_VALUE_OF[Object.prototype.toString.call(value)]
+    return valueOf === undefined ? NOT_BOXED : valueOf.call(value)
+  } catch {
+    return NOT_BOXED
+  }
+}
+
 const walker = {
   array: (
     value: unknown[],
@@ -1444,7 +1468,22 @@ const walker = {
     inProgress: WeakSet<object>,
     rules?: RedactRules
   ): Error & Record<string, unknown> => {
-    const redactedMessage = redactText(originalError.message, rules)
+    // Each read once: a getter may throw, or return something else next time.
+    const readField = (key: 'message' | 'name' | 'stack'): unknown => {
+      try {
+        return originalError[key]
+      } catch {
+        return UNSERIALIZABLE_TEXT
+      }
+    }
+    // Libraries set `message` to an object; sinks expect text.
+    const toText = (raw: unknown): string =>
+      typeof raw === 'string'
+        ? redactText(raw, rules)
+        : stringifyForLog(walker.value(raw, inProgress, rules))
+    const message = readField('message')
+    const name = readField('name')
+    const stack = readField('stack')
     const proto = Object.getPrototypeOf(originalError) as object
     const newError = Object.create(proto) as Error & Record<string, unknown>
 
@@ -1459,10 +1498,13 @@ const walker = {
         writable: true
       })
     }
-    defineOwn('message', redactedMessage)
-    defineOwn('name', originalError.name)
-    if (originalError.stack !== undefined) {
-      defineOwn('stack', redactText(originalError.stack, rules))
+    defineOwn('message', toText(message))
+    defineOwn(
+      'name',
+      typeof name === 'string' || name === undefined ? name : toText(name)
+    )
+    if (stack !== undefined) {
+      defineOwn('stack', toText(stack))
     }
     if (originalError instanceof DOMException) {
       // The copy has no DOMException internal slot, so the prototype's `code`
@@ -1529,7 +1571,11 @@ const walker = {
     recordValue: Record<string, unknown>,
     inProgress: WeakSet<object>,
     rules?: RedactRules
-  ): Record<string, unknown> | string => {
+  ): unknown => {
+    const boxed = unboxPrimitive(recordValue)
+    if (boxed !== NOT_BOXED) {
+      return typeof boxed === 'string' ? redactText(boxed, rules) : boxed
+    }
     let keys: string[]
     try {
       keys = Object.keys(recordValue)
