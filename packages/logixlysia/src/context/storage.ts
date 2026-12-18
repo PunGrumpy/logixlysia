@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { LogFields, RequestScopedLogger } from '../interfaces'
 import { createErrorReporter } from '../utils/report'
+import { WRITES_NOTHING } from './writes-nothing'
 
 export const loggerStorage: AsyncLocalStorage<RequestScopedLogger> =
   new AsyncLocalStorage<RequestScopedLogger>()
@@ -55,6 +56,10 @@ export const noopRequestLogger: RequestScopedLogger = {
   mergeContext: writeNothing,
   warn: writeNothing
 }
+Object.defineProperty(noopRequestLogger, WRITES_NOTHING, {
+  enumerable: false,
+  value: true
+})
 
 let storageEnabled = false
 let storageDisabled = false
