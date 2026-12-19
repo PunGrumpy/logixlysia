@@ -7,9 +7,9 @@ import {
   resolveEnrichers
 } from './context/enrich'
 import { LINE_SETTLED } from './context/line-settled'
-import { createRequestContextStore } from './context/request-context'
+import { createRequestContextStore, keyOf } from './context/request-context'
 import { REQUEST_LOGGER } from './context/request-logger'
-import { rememberRoute } from './context/route'
+import { forgetRoute, rememberRoute, routeOf } from './context/route'
 import {
   assertForkArguments,
   loggerStorage,
@@ -110,7 +110,7 @@ const requestStarts = new WeakMap<Request, bigint>()
 /**
  * What `log.discard()` was called for: a dispatch, keyed like `lineOwners`
  * below so a Request forwarded to another app's `handle()` keeps its line
- * there, or the Request itself for a job and for a call made before the
+ * there, or the record itself for a job and for a call made before the
  * dispatch is known. Shared by every instance: the instance that writes the
  * line is not always the one whose `log` the handler held.
  */
@@ -228,19 +228,15 @@ const handOffFlushes = new AsyncLocalStorage<{
 const LAST_LATE_FLUSH_GENERATION = 1
 
 interface RequestRecord {
-  /**
-   * Set where the dispatch first enters the plugin and cleared when it
-   * finishes, so a later hook of the same dispatch is told from a new
-   * dispatch of the same `Request`.
-   */
-  entered: boolean
   error?: unknown
   /** The final line is written and its flush handed over, so a later line needs its own. */
   finalFlushHandedOff: boolean
   lateFlushQueued: boolean
+  log?: RequestScopedLogger
   phase: 'open' | 'streaming' | 'closed'
   scopeOpen: boolean
   seenByWrap: boolean
+  set?: object
   setHeaders?: Record<string, string | number>
   startedAt: bigint
   streamPulled: boolean
@@ -592,6 +588,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
 ): LogixlysiaPlugin<TFields> => {
   const options = resolveOptions(rawOptions)
   const records = new WeakMap<Request, RequestRecord>()
+  const previousBySet = new WeakMap<object, RequestRecord>()
   const instance = Symbol('logixlysia')
   const scope = parentScope()
   // Elysia 2 builds an `sse()` response before the body's first pull. 1.x
@@ -609,7 +606,6 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       requestStarts.set(request, startedAt)
     }
     const record: RequestRecord = {
-      entered: false,
       finalFlushHandedOff: false,
       lateFlushQueued: false,
       phase: 'open',
@@ -623,26 +619,40 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
   }
   const findWaitUntil = (): WaitUntil | undefined =>
     options.config?.waitUntil ?? platformWaitUntil()
-  /**
-   * Opens the record where a request enters the plugin, and keeps the
-   * `waitUntil` seen there for its hand-offs: one may run in no request's
-   * async context, such as an abort listener, or in another's. A later hook
-   * of the same dispatch keeps a function an earlier one found.
-   */
-  const openDispatch = (request: Request): RequestRecord => {
-    const record = openRecord(request)
-    if (record.entered) {
-      record.waitUntil ??= findWaitUntil()
-      return record
+  const contextStore = createRequestContextStore(key =>
+    key instanceof Request ? openRecord(key) : keyOf(key)
+  )
+
+  // Late hooks must still see the closed record. Only a new dispatch replaces it.
+  const openDispatch = (request: Request, set?: object): RequestRecord => {
+    const previous = records.get(request)
+    // An instance whose sibling wrote the line can still have an open record.
+    const nextDispatch = set && previous?.set && previous.set !== set
+    if (
+      previous &&
+      (previous.phase === 'closed' ||
+        (nextDispatch && previous.phase !== 'streaming'))
+    ) {
+      // An unwrapped error may still be waiting for its afterResponse hook.
+      if (previous.set) {
+        previousBySet.set(previous.set, previous)
+      }
+      rememberRoute(previous, routeOf(request))
+      records.delete(request)
+      // A later instance must not clear the new dispatch's route or clock.
+      if (requestStarts.get(request) === previous.startedAt) {
+        requestStarts.delete(request)
+        callerLoggers.delete(request)
+        upgradedRequests.delete(request)
+        forgetRoute(request)
+      }
     }
-    record.entered = true
-    record.waitUntil = findWaitUntil()
-    // A `Request` handled again keeps its closed record and writes no line,
-    // so its lines are not late ones either.
-    record.finalFlushHandedOff = false
+    const record = openRecord(request)
+    record.set ??= set
+    // Late lines and abort listeners may run in a different invocation.
+    record.waitUntil ??= findWaitUntil()
     return record
   }
-  const contextStore = createRequestContextStore()
   const sinks = resolveSinks(options.config)
   const baseLogger = createPluginLogger(options, contextStore, sinks)
   const wrapWs = createWsHandlerWrapper(
@@ -714,8 +724,8 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
   }
   const logFilter = options.config?.logFilter
   const hidesAccessLinePath = resolveAccessLineFilter(logFilter?.accessLine)
-  const isDiscarded = (request: Request, record: RequestRecord): boolean =>
-    discarded.has(request) ||
+  const isDiscarded = (record: RequestRecord): boolean =>
+    discarded.has(record) ||
     (record.setHeaders !== undefined && discarded.has(record.setHeaders))
   const hidesAccessLine = (
     request: Request,
@@ -723,7 +733,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     status: number
   ): boolean =>
     status < CLIENT_ERROR_STATUS &&
-    (isDiscarded(request, record) ||
+    (isDiscarded(record) ||
       hidesAccessLinePath?.(parseRequestUrlOnce(request).pathname) === true)
   const isExcluded = (request: Request): boolean =>
     isExcludedRequest(sinks, request)
@@ -733,18 +743,20 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     request: Request,
     message: string,
     context?: Record<string, unknown>,
-    error?: Record<string, unknown>
+    error?: Record<string, unknown>,
+    dispatch?: RequestRecord
   ): void => {
     if (isSuppressed(sinks, level, logFilter, request)) {
       return
     }
 
-    const record = openRecord(request)
+    const record = dispatch ?? openRecord(request)
+    const timing = { beforeTime: record.startedAt, dispatch: record }
     const outcome = baseLogger.log(
       level,
       request,
       error === undefined ? { context, message } : { context, error, message },
-      { beforeTime: record.startedAt }
+      timing
     )
     if (outcome === 'written') {
       handOffLateFlush(record)
@@ -788,22 +800,20 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
   // later instance's. A tagged object is stored by reference instead.
   Object.defineProperty(logger, Symbol.toStringTag, { value: 'Logixlysia' })
 
-  const requestLoggers = new WeakMap<Request, RequestScopedLogger>()
-
   const getRequestScopedLogger = (request: Request): RequestScopedLogger => {
-    const existing = requestLoggers.get(request)
-    if (existing) {
-      return existing
+    const record = openRecord(request)
+    if (record.log) {
+      return record.log
     }
     const log: RequestScopedLogger = {
       debug: (message, context) =>
-        emitCustomLog('DEBUG', request, message, context),
+        emitCustomLog('DEBUG', request, message, context, undefined, record),
       discard: () => {
-        discarded.add(records.get(request)?.setHeaders ?? request)
+        discarded.add(record.setHeaders ?? record)
       },
       error: (error, context) => {
         if (typeof error === 'string') {
-          emitCustomLog('ERROR', request, error, context)
+          emitCustomLog('ERROR', request, error, context, undefined, record)
           return
         }
         if (isSuppressed(sinks, 'ERROR', logFilter, request)) {
@@ -819,21 +829,22 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
           request,
           normalized.message,
           context,
-          normalized.error
+          normalized.error,
+          record
         )
       },
-      fork: (label, fn) => forkJob(request, label, fn),
+      fork: (label, fn) => forkJob(request, record, label, fn),
       info: (message, context) =>
-        emitCustomLog('INFO', request, message, context),
-      mergeContext: partial => contextStore.mergeContext(request, partial),
+        emitCustomLog('INFO', request, message, context, undefined, record),
+      mergeContext: partial => contextStore.mergeContext(record, partial),
       warn: (message, context) =>
-        emitCustomLog('WARNING', request, message, context)
+        emitCustomLog('WARNING', request, message, context, undefined, record)
     }
     Object.defineProperty(log, LINE_SETTLED, {
       enumerable: false,
-      value: (): boolean => records.get(request)?.phase === 'closed'
+      value: (): boolean => record.phase === 'closed'
     })
-    requestLoggers.set(request, log)
+    record.log = log
     return log
   }
   Object.defineProperty(logger, REQUEST_LOGGER, {
@@ -880,13 +891,14 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
    */
   const closeRequest = (
     request: Request,
-    setHeaders: Record<string, string | number>,
+    record: RequestRecord,
     status: number,
     responseHeaders?: Headers,
     error?: unknown
   ): StoreData => {
+    const setHeaders = record.setHeaders ?? {}
     if (requestIdConfig) {
-      const id = contextStore.peekContext(request).requestId as
+      const id = contextStore.peekContext(record).requestId as
         | string
         | undefined
       if (id) {
@@ -894,10 +906,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       }
     }
 
-    const record = records.get(request)
-    const store: StoreData = {
-      beforeTime: record?.startedAt ?? 0n
-    }
+    const store = { beforeTime: record.startedAt, dispatch: record }
 
     if (enrichers && enrichers.response.length > 0 && !isExcluded(request)) {
       applyResponseEnrichers(
@@ -909,7 +918,8 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
           request,
           status
         },
-        onSinkError
+        onSinkError,
+        record
       )
     }
 
@@ -950,8 +960,6 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     givenStatus: number,
     responseHeaders?: Headers
   ): void => {
-    // Also the end of a reused Request's later dispatch, which returns below.
-    record.entered = false
     if (record.phase === 'closed') {
       return
     }
@@ -983,7 +991,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     try {
       const store = closeRequest(
         request,
-        record.setHeaders ?? {},
+        record,
         status,
         responseHeaders,
         error
@@ -1125,10 +1133,10 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
   ): void => {
     record.phase = 'closed'
     try {
-      const store = closeRequest(request, {}, status, undefined, error)
+      const store = closeRequest(request, record, status, undefined, error)
       if (status >= CLIENT_ERROR_STATUS) {
         logger.handleHttpError(request, error, { ...store, status })
-      } else if (successLine && !isDiscarded(request, record)) {
+      } else if (successLine && !isDiscarded(record)) {
         emitAccessLine(request, status, store)
       }
     } catch (failure) {
@@ -1178,8 +1186,11 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     return value
   }
 
-  const parentLink = (parent: Request): Record<string, unknown> => {
-    const { requestId } = contextStore.peekContext(parent)
+  const parentLink = (
+    parent: Request,
+    dispatch: RequestRecord
+  ): Record<string, unknown> => {
+    const { requestId } = contextStore.peekContext(dispatch)
     return typeof requestId === 'string'
       ? { parentRequestId: requestId }
       : {
@@ -1214,6 +1225,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
 
   const forkJob = (
     parent: Request,
+    dispatch: RequestRecord,
     label: string,
     fn: (log: RequestScopedLogger) => unknown
   ): Promise<void> => {
@@ -1225,7 +1237,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     } catch (failure) {
       reportFormatError(failure, onSinkError)
     }
-    contextStore.pinContext(request, parentLink(parent))
+    contextStore.pinContext(request, parentLink(parent, dispatch))
     const lifetime = runForked(request, record, fn)
     if (record.waitUntil) {
       try {
@@ -1334,14 +1346,15 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     // merged global hook, which would remove the per-module derive below.
     .use(
       new Elysia({ name: 'Logixlysia/log' })
-        .derive(({ request, route }) => {
+        .derive(({ request, route, set }) => {
+          openDispatch(request, set)
           rememberRoute(request, route)
           return { log: getRequestScopedLogger(request) }
         })
         .as('global')
     )
     .derive(({ request, set }) => {
-      const record = openDispatch(request)
+      const record = openDispatch(request, set)
       record.setHeaders ??= set.headers
       openRequestScope(request, record, set.headers)
       return { log: getRequestScopedLogger(request) }
@@ -1358,7 +1371,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       )
     })
     .onRequest(({ request, set, store }) => {
-      const record = openDispatch(request)
+      const record = openDispatch(request, set)
       record.setHeaders = set.headers
       store.beforeTime = record.startedAt
       openRequestScope(request, record, set.headers)
@@ -1417,8 +1430,8 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     })
     .onAfterResponse(context => {
       const { request, response, responseValue, set } = context
-      const record = openRecord(request)
-      if (record.seenByWrap) {
+      const record = previousBySet.get(set) ?? openRecord(request)
+      if (record.seenByWrap || record.phase === 'closed') {
         return
       }
       const answered = responseValue ?? response

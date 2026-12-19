@@ -2,6 +2,8 @@ export type ContextKey = Request | object
 
 export interface RequestContextStore {
   clearContext: (key: ContextKey) => void
+  /** The current dispatch for a Request that can be handled more than once. */
+  dispatchKey?: (key: ContextKey) => object
   getContext: (key: ContextKey) => Readonly<Record<string, unknown>>
   mergeContext: (key: ContextKey, partial: Record<string, unknown>) => void
   /**
@@ -92,12 +94,14 @@ export const keyOf = (key: ContextKey): ContextKey => {
   return typeof raw === 'object' && raw !== null ? raw : key
 }
 
-export const createRequestContextStore = (): PinnableContextStore => {
+export const createRequestContextStore = (
+  dispatchKey: (key: ContextKey) => object = keyOf
+): PinnableContextStore => {
   const bags = new WeakMap<ContextKey, Record<string, unknown>>()
   const pinned = new WeakMap<ContextKey, Set<string>>()
 
   const getOrCreate = (key: ContextKey): Record<string, unknown> => {
-    const bagKey = keyOf(key)
+    const bagKey = dispatchKey(key)
     let bag = bags.get(bagKey)
     if (!bag) {
       bag = {}
@@ -108,12 +112,13 @@ export const createRequestContextStore = (): PinnableContextStore => {
 
   return {
     clearContext(key) {
-      const bagKey = keyOf(key)
+      const bagKey = dispatchKey(key)
       bags.delete(bagKey)
       pinned.delete(bagKey)
     },
+    dispatchKey,
     getContext(key) {
-      const bag = bags.get(keyOf(key))
+      const bag = bags.get(dispatchKey(key))
       return bag ? { ...bag } : {}
     },
     mergeContext(key, partial) {
@@ -127,7 +132,7 @@ export const createRequestContextStore = (): PinnableContextStore => {
         return
       }
       const bag = getOrCreate(key)
-      const pins = pinned.get(keyOf(key))
+      const pins = pinned.get(dispatchKey(key))
       for (const field of Object.keys(partial)) {
         if (pins?.has(field)) {
           continue
@@ -140,11 +145,11 @@ export const createRequestContextStore = (): PinnableContextStore => {
       }
     },
     peekContext(key) {
-      return bags.get(keyOf(key)) ?? EMPTY_CONTEXT
+      return bags.get(dispatchKey(key)) ?? EMPTY_CONTEXT
     },
     pinContext(key, fields) {
       const bag = getOrCreate(key)
-      const bagKey = keyOf(key)
+      const bagKey = dispatchKey(key)
       let pins = pinned.get(bagKey)
       if (!pins) {
         pins = new Set()

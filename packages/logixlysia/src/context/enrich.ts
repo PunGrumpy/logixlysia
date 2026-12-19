@@ -65,7 +65,7 @@ const runPhase = <TInput>(
   hooks: ((input: TInput) => EnricherFields)[],
   input: TInput,
   contextStore: RequestContextStore,
-  key: Request,
+  key: object,
   onError?: (context: SinkErrorContext) => void
 ): void => {
   for (const hook of hooks) {
@@ -99,7 +99,8 @@ export const applyResponseEnrichers = (
   enrichers: ResolvedEnrichers,
   contextStore: RequestContextStore,
   input: EnricherResponseInput,
-  onError?: (context: SinkErrorContext) => void
+  onError: ((context: SinkErrorContext) => void) | undefined,
+  dispatch: object
 ): void => {
-  runPhase(enrichers.response, input, contextStore, input.request, onError)
+  runPhase(enrichers.response, input, contextStore, dispatch, onError)
 }
