@@ -491,18 +491,27 @@ describe('logixlysia/desertant', () => {
         }
       }
     )
-    const fixed = new Date('2020-01-02T03:04:05.000Z')
+    const original = '2020-01-02T03:04:05.000Z'
+    const time = new Date(original)
 
     transport.log('INFO', 'no time given')
-    transport.log('INFO', 'time given', undefined, { time: fixed })
+    transport.log('INFO', 'time given', undefined, { time })
+    time.setTime(0)
+    const before = Date.now()
+    transport.log('INFO', 'invalid time', undefined, {
+      time: new Date(Number.NaN)
+    })
+    const after = Date.now()
     await transport.flush()
 
-    const [unstamped, stamped] = received
+    const [unstamped, stamped, invalid] = received
     expect(unstamped?.time).toBeInstanceOf(Date)
     expect(
       (unstamped?.calledAt ?? 0) - (unstamped?.time?.getTime() ?? 0)
     ).toBeGreaterThanOrEqual(30)
-    expect(stamped?.time).toEqual(fixed)
+    expect(stamped?.time).toEqual(new Date(original))
+    expect(invalid?.time?.getTime()).toBeGreaterThanOrEqual(before)
+    expect(invalid?.time?.getTime()).toBeLessThanOrEqual(after)
   })
 
   test('a forwarded record keeps the time it was logged', async () => {
@@ -516,12 +525,14 @@ describe('logixlysia/desertant', () => {
       { redaction: () => Promise.reject(new Error('model unavailable')) },
       { onError: () => {}, onFailure: 'forward' }
     )
-    const fixed = new Date('2020-01-02T03:04:05.000Z')
+    const original = '2020-01-02T03:04:05.000Z'
+    const time = new Date(original)
 
-    transport.log('INFO', 'Anna Müller', undefined, { time: fixed })
+    transport.log('INFO', 'Anna Müller', undefined, { time })
+    time.setTime(0)
     await transport.flush()
 
-    expect(times).toEqual([fixed])
+    expect(times).toEqual([new Date(original)])
   })
 
   test('reports delivery failures without retrying unredacted data', async () => {

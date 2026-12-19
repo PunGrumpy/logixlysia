@@ -1,5 +1,6 @@
 import type { AdapterTransport } from './adapters/shared'
 import type { LogDetails, LogLevel, Transport } from './interfaces'
+import { entryTime } from './utils/entry-time'
 
 const DEFAULT_MAX_DEPTH = 8
 const DEFAULT_MAX_QUEUE = 1000
@@ -798,7 +799,7 @@ export const withRedaction = (
       notifyDropped('closed')
       return
     }
-    const time = details?.time ?? new Date()
+    const time = entryTime(details?.time)
     const accepted = queue.push(() =>
       redactAndDeliver({ level, message, meta, time })
     )

@@ -1,5 +1,6 @@
 import { LOG_LEVELS, levelRank } from '../helpers/level'
 import type { LogLevel, Transport } from '../interfaces'
+import { entryTime } from '../utils/entry-time'
 import { stringifyForLog } from '../utils/json'
 import { REDACTED_TEXT } from '../utils/redact'
 import { describeFailure } from '../utils/report'
@@ -1553,24 +1554,6 @@ const assertSendableHeaders = (
       )
     }
   }
-}
-
-/**
- * Copies the time from the date's own value. A caller can pass anything as
- * `time`, and encoding a bad one would fail every entry in its batch;
- * `Date.prototype.getTime` throws for a non-Date from any realm and ignores
- * overrides, and the copy ignores later changes to the caller's Date.
- */
-const entryTime = (time: unknown): Date => {
-  try {
-    const ms = Date.prototype.getTime.call(time)
-    if (Number.isFinite(ms)) {
-      return new Date(ms)
-    }
-  } catch {
-    // Not a Date: fall through to now.
-  }
-  return new Date()
 }
 
 /**
