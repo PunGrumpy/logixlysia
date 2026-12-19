@@ -1,5 +1,6 @@
 import { snapshotMeta } from './adapters/shared'
 import type { LogDetails, LogLevel, Transport } from './interfaces'
+import { entryTime } from './utils/entry-time'
 import { jobPathOfRecord } from './utils/synthetic-request'
 
 const DEFAULT_MAX_RECORDS = 1000
@@ -146,7 +147,7 @@ const toMemoryRecord = (
     requestId: typeof requestId === 'string' ? requestId : undefined,
     route: typeof route === 'string' ? route : undefined,
     status: typeof status === 'number' ? status : undefined,
-    timestamp: details?.time ?? new Date()
+    timestamp: entryTime(details?.time)
   }
 }
 

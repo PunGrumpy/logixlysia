@@ -341,13 +341,26 @@ describe('createMemoryTransport', () => {
     expect(memory.last()?.status).toBe(200)
   })
 
-  test('the timestamp is the time the record was logged when the caller passes one', () => {
+  test('the timestamp keeps the logged time when the caller changes the Date', () => {
     const memory = createMemoryTransport()
-    const time = new Date('2020-01-02T03:04:05.000Z')
+    const original = '2020-01-02T03:04:05.000Z'
+    const time = new Date(original)
 
     memory.log('INFO', 'replayed', {}, { time })
+    time.setTime(0)
 
-    expect(memory.last()?.timestamp).toEqual(time)
+    expect(memory.last()?.timestamp).toEqual(new Date(original))
+  })
+
+  test('an invalid Date falls back to the time the record arrived', () => {
+    const memory = createMemoryTransport()
+    const before = Date.now()
+
+    memory.log('INFO', 'replayed', {}, { time: new Date(Number.NaN) })
+
+    const timestamp = memory.last()?.timestamp.getTime()
+    expect(timestamp).toBeGreaterThanOrEqual(before)
+    expect(timestamp).toBeLessThanOrEqual(Date.now())
   })
 
   test('a record without request details leaves those fields undefined', () => {
