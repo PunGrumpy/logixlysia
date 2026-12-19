@@ -24,7 +24,6 @@ import { handleHttpError } from './handle-http-error'
 import { loadPino, loadPretty } from './load-pino.cjs'
 import { maskPinoKeys } from './pino-key-mask'
 
-const ZERO_STORE: StoreData = { beforeTime: 0n }
 const NO_CONTEXT: Readonly<Record<string, unknown>> = Object.freeze({})
 
 type PinoHooks = NonNullable<pino.LoggerOptions['hooks']>
@@ -251,7 +250,7 @@ const buildLogger = (
 
   const finalizeRequest = (
     request: RequestInfo,
-    store: StoreData,
+    store: StoreData & { dispatch?: object },
     status: number,
     error?: unknown
   ): number => {
@@ -259,9 +258,10 @@ const buildLogger = (
       return 0
     }
 
+    const key = store.dispatch ?? contextStore.dispatchKey?.(request) ?? request
     const outcome: RequestOutcome = {
       context: config?.sampling?.tail?.keep
-        ? contextStore.getContext(request)
+        ? contextStore.getContext(key)
         : NO_CONTEXT,
       durationMs: elapsedMs(store.beforeTime),
       method: request.method,
@@ -272,7 +272,7 @@ const buildLogger = (
       outcome.error = error
     }
 
-    const replayed = sampling.finalize(request, outcome)
+    const replayed = sampling.finalize(key, outcome)
     for (const record of replayed) {
       emit({
         contextStore,
@@ -286,9 +286,7 @@ const buildLogger = (
         request,
         sampling,
         sinks,
-        // Unread on this path: `durationOverride` supplies the duration each
-        // record had when it was captured.
-        store: ZERO_STORE
+        store
       })
     }
     return replayed.length
@@ -310,7 +308,7 @@ const buildLogger = (
   return {
     beginRequest: request => {
       if (sampling && !isExcludedRequest(sinks, request)) {
-        sampling.begin(request)
+        sampling.begin(contextStore.dispatchKey?.(request) ?? request)
       }
     },
     debug: (request, message, context) => {

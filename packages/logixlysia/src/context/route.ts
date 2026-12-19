@@ -5,10 +5,14 @@
  */
 const routes = new WeakMap<object, string>()
 
-export const rememberRoute = (request: Request, route: unknown): void => {
+export const rememberRoute = (request: object, route: unknown): void => {
   if (typeof route === 'string' && route.length > 0) {
     routes.set(request, route)
   }
+}
+
+export const forgetRoute = (request: Request): void => {
+  routes.delete(request)
 }
 
 export const routeOf = (request: object): string | undefined =>

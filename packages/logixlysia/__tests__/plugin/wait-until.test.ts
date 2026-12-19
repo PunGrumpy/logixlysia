@@ -643,9 +643,7 @@ describe('waitUntil from the request context', () => {
     expect(sent).toHaveLength(2)
   })
 
-  // A reused Request gets no line of its own the second time; its lines must
-  // not reach the first invocation, nor add hand-offs.
-  test('a Request handled again hands nothing to the earlier invocation', async () => {
+  test('a reused Request hands one flush to each invocation', async () => {
     const { handedTo, inInvocation, promises } = stubScopedPlatformWaitUntil()
     const { transport } = batchingTransport()
     const app = new Elysia()
@@ -661,7 +659,7 @@ describe('waitUntil from the request context', () => {
     await inInvocation('A', () => app.handle(request))
     await inInvocation('B', () => app.handle(request))
     await sleep(0)
-    expect(handedTo).toEqual(['A'])
+    expect(handedTo).toEqual(['A', 'B'])
     await Promise.all(promises)
   })
 

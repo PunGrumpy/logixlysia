@@ -153,7 +153,7 @@ export interface EmitInput {
   request: RequestInfo
   sampling?: SamplingRuntime
   sinks: Sinks
-  store: StoreData
+  store: StoreData & { dispatch?: object }
 }
 
 /** What became of a record: written now, held for the tail verdict, or neither. */
@@ -203,7 +203,10 @@ const writeRecord = ({
 
   const dataWithContext = replayed
     ? data
-    : mergeLogDataContext(data, contextStore.peekContext(request))
+    : mergeLogDataContext(
+        data,
+        contextStore.peekContext(store.dispatch ?? request)
+      )
   const { redaction } = sinks
   const logData = redaction
     ? redact(dataWithContext, redaction.rules)
@@ -218,7 +221,7 @@ const writeRecord = ({
     loggedAt
   )
   // Read from `request`: the redacted copy is a different object.
-  const route = routeOf(request)
+  const route = routeOf(store.dispatch ?? request) ?? routeOf(request)
   if (route !== undefined) {
     precomputed.route = redaction
       ? redactString(route, redaction.rules.patterns)
@@ -292,19 +295,20 @@ export const emit = (input: EmitInput): EmitOutcome => {
   }
 
   if (sampling && !replayed) {
-    const decision = sampling.decide(level, request)
+    const key = store.dispatch ?? contextStore.dispatchKey?.(request) ?? request
+    const decision = sampling.decide(level, key)
     if (decision === 'drop') {
       return 'dropped'
     }
     if (decision === 'buffer') {
       let captured: Record<string, unknown>
       try {
-        captured = captureLogData(data, contextStore.peekContext(request))
+        captured = captureLogData(data, contextStore.peekContext(key))
       } catch (error) {
         reportFormatError(error, config?.onError)
         return 'dropped'
       }
-      sampling.buffer(request, {
+      sampling.buffer(key, {
         data: captured,
         durationMs: input.durationOverride ?? elapsedMs(store.beforeTime),
         level,
