@@ -238,16 +238,31 @@ describe('createMemoryTransport', () => {
   })
 
   test('keeps only the newest maxRecords records', () => {
-    const memory = createMemoryTransport({ maxRecords: 3 })
+    const memory = createMemoryTransport({ maxRecords: 4 })
 
-    for (const number of [1, 2, 3, 4, 5]) {
+    for (let number = 1; number <= 13; number += 1) {
       memory.log('INFO', `line ${number}`)
     }
 
+    const expected = ['line 10', 'line 11', 'line 12', 'line 13']
+    expect(memory.records.map(record => record.message)).toEqual(expected)
+    expect(
+      memory
+        .filter(record => record.level === 'INFO')
+        .map(record => record.message)
+    ).toEqual(expected)
+    expect(memory.find(record => record.level === 'INFO')?.message).toBe(
+      'line 10'
+    )
+    expect(memory.last()?.message).toBe('line 13')
+
+    memory.clear()
+    expect(memory.records).toHaveLength(0)
+    expect(memory.last()).toBeUndefined()
+
+    memory.log('INFO', 'after clear')
     expect(memory.records.map(record => record.message)).toEqual([
-      'line 3',
-      'line 4',
-      'line 5'
+      'after clear'
     ])
   })
 
