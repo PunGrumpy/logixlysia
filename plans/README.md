@@ -141,6 +141,22 @@ Status values: TODO | IN PROGRESS | DONE | BLOCKED (with one-line reason) | REJE
 
 Real vendor backends, a real Vercel deployment, and a full local run on the pinned Bun 1.3.14: local runs used 1.4.5 on a loaded two-core machine, so CI was the gate.
 
+## December 2026 twenty-second pass, set C (420-422): delivery, request reuse and memory retention
+
+Audited at `ccd2e160` on 2026-12-18. All three findings reproduced locally. The plans are independent.
+
+| Plan | Title | Priority | Effort | Depends on | Status |
+| --- | --- | --- | --- | --- | --- |
+| [420](420-flush-late-writes.md) | Drain late asynchronous writes | P1 | M | None | DONE - independently merged in [PR #928](https://github.com/PunGrumpy/logixlysia/pull/928) as `77ebeacd` |
+| [421](421-request-reuse.md) | Log successive dispatches of a completed Request | P1 | M | None | DONE - [PR #947](https://github.com/PunGrumpy/logixlysia/pull/947) |
+| [422](422-memory-eviction.md) | Evict a memory record without copying the buffer | P2 | S | None | DONE - [PR #946](https://github.com/PunGrumpy/logixlysia/pull/946) |
+
+**Verification.** A transport that releases its pending write from `flush()` sent the record exactly once; its synchronous sibling flushed once. Reusing a Request no longer loses the second line or the matched route on a later plugin instance. A 503 no longer rescues the next visit's 200 from sampling. The memory transport retained the newest records in order at seven capacities, including one and `Number.MAX_SAFE_INTEGER`.
+
+**Considered and rejected.** Waiting for all writes before starting any flush can deadlock a transport whose flush releases a write. Reopening a closed request on every lookup would also reopen it for late hooks. Adding a second memory transport would duplicate the testing API.
+
+**Scope.** This pass covers the request and delivery paths and testing transport. It does not cover overlapping uses of one Request, live vendor backends, the docs UI or a deployed serverless runtime.
+
 ## December 2026 twenty-first pass, set A (350–361): card networks, Datadog trimming, OTLP retries, exit tests, advisories, the first write's `maxSize`, streamed responses in tests, `waitUntil` on Vercel, AI tool runs, IBANs
 
 Written on 2026-12-17 from a read-only audit at commit `e0fb5114`. The maintainer asked for an audit against a sibling logging library, which by request is named only on the comparison and migration pages. This set uses the branches `improve/p21-*`. Set B, below, ran at the same time.
