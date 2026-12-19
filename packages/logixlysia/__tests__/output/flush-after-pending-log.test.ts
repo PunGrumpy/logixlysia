@@ -17,7 +17,7 @@ const baseConfig = {
 const releases: (() => void)[] = []
 
 afterEach(() => {
-  // A log() left pending would hold every later flush in this process.
+  // Release pending writes even when an assertion fails.
   for (const release of releases.splice(0)) {
     release()
   }
@@ -71,6 +71,21 @@ test('a flush sends what a transport buffered after its pending log() settled', 
   expect(slow.flushCalls()).toBeLessThanOrEqual(2)
 })
 
+test('a flush does not wait for a pending log() on an unrelated transport', async () => {
+  const slow = slowTransport()
+  await logOneLine({ config: { ...baseConfig, transports: [slow.transport] } })
+
+  const onError = mock((_context: SinkErrorContext) => {})
+  const flush = mock(() => {})
+  const options: Options = {
+    config: { ...baseConfig, onError, transports: [{ flush, log: () => {} }] }
+  }
+  await flushLogixlysia(options, { timeoutMs: DEADLINE_MS })
+
+  expect(flush).toHaveBeenCalledTimes(1)
+  expect(onError).not.toHaveBeenCalled()
+})
+
 test('a flush with nothing pending calls flush() once', async () => {
   const slow = slowTransport()
   const options: Options = {
@@ -82,20 +97,20 @@ test('a flush with nothing pending calls flush() once', async () => {
   expect(slow.flushCalls()).toBe(1)
 })
 
-test('a log() that never settles does not hold the flush past its deadline', async () => {
+test('a flush waits for a shared transport only until its deadline', async () => {
   const slow = slowTransport()
-  const options: Options = {
-    config: {
-      ...baseConfig,
-      onError: () => {},
-      transports: [slow.transport]
-    }
-  }
-  await logOneLine(options)
+  await logOneLine({ config: { ...baseConfig, transports: [slow.transport] } })
 
+  const onError = mock((_context: SinkErrorContext) => {})
+  const options: Options = {
+    config: { ...baseConfig, onError, transports: [slow.transport] }
+  }
   const flushing = flushLogixlysia(options, { timeoutMs: DEADLINE_MS })
 
   expect(await settlesWithin(flushing, SETTLES_MS)).toBe(true)
+  expect(onError.mock.calls.map(([context]) => context.sink)).toEqual([
+    'shutdown'
+  ])
   expect(slow.flushCalls()).toBe(1)
 })
 
