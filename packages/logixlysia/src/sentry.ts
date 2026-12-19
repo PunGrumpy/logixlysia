@@ -57,8 +57,8 @@ export interface SentryTransportOptions extends BatchTransportOptions {
   /**
    * Also send each server error as a Sentry error event, so it opens an
    * Issue with its stack trace. An event is sent for an `ERROR` record with
-   * an `error` field and a `status` of 500 or more, or no status. A 4xx
-   * never sends one.
+   * an `error` field and a status of 500 or more, or no numeric status.
+   * A numeric response `status` takes precedence over `error.status`.
    * @default false
    */
   issues?: boolean
@@ -148,7 +148,8 @@ const opensIssue = (
   if (level !== 'ERROR' || !isPlainObject(meta.error)) {
     return false
   }
-  const { status } = meta
+  const status =
+    typeof meta.status === 'number' ? meta.status : meta.error.status
   return typeof status !== 'number' || status >= SERVER_ERROR_MIN
 }
 

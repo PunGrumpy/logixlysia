@@ -630,6 +630,30 @@ describe('logixlysia/sentry issues', () => {
     expect(event?.payload).not.toHaveProperty('user')
   })
 
+  test.each([
+    { error: { message: 'Missing', status: 404 } },
+    { error: { message: 'Missing', status: 404 }, status: 'unknown' },
+    { error: { message: 'Failed', status: 500 }, status: 404 }
+  ])('sends only the log for a client error: %p', async meta => {
+    const calls = await sentWithIssues([['ERROR', meta.error.message, meta]], {
+      issues: true
+    })
+    expect(calls.map(itemType)).toEqual(['log'])
+    expect(parseEnvelope(calls[0]?.body ?? '').items).toMatchObject([
+      { body: meta.error.message }
+    ])
+  })
+
+  test.each([
+    { error: { message: 'Failed', status: 500 } },
+    { error: { message: 'Missing', status: 404 }, status: 500 }
+  ])('sends an event beside the log for a server error: %p', async meta => {
+    const calls = await sentWithIssues([['ERROR', meta.error.message, meta]], {
+      issues: true
+    })
+    expect(calls.map(itemType).toSorted()).toEqual(['event', 'log'])
+  })
+
   test('a masked user id sends no user on the event', async () => {
     const calls = await sentWithIssues(
       [
