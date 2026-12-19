@@ -252,13 +252,11 @@ export const flushTransports = async (
   signal?: AbortSignal
 ): Promise<void> => {
   const onError = options.config?.onError
-  const logged = Promise.allSettled(pendingTransportWork)
-  await Promise.allSettled([
-    signal ? untilSettledOrAborted(logged, signal) : logged,
-    ...(options.config?.transports ?? []).map(transport =>
+  await Promise.allSettled(
+    (options.config?.transports ?? []).map(transport =>
       flushTransport(transport, signal, onError)
     )
-  ])
+  )
 }
 
 export const closeTransports = async (
