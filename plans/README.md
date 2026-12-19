@@ -1,5 +1,21 @@
 # Implementation Plans
 
+## December 2026 twenty-third pass (423-425): transport isolation, Sentry Issues and record time
+
+Reproduced on Bun 1.3.14 at `2ea25225`. The three plans can run independently. The earlier request-reuse and late-write reports are covered by #947 and #928, respectively.
+
+| Plan | Title | Priority | Effort | Depends on | Status |
+| --- | --- | --- | --- | --- | --- |
+| [423](423-flush-configured-transports.md) | Wait only for the configured transports | P1 | S | None | DONE - verified on `improve/p23-423-flush` |
+| [424](424-sentry-error-status.md) | Keep logged client errors out of Sentry Issues | P1 | S | None | DONE - verified on `improve/p23-424-sentry` |
+| [425](425-record-time.md) | Snapshot the time before keeping or queuing a record | P2 | S | None | DONE - verified on `improve/p23-425-time` |
+
+**Verification.** With a write held open on A, B flushed without reporting a shutdown timeout. Logging an `HttpError` with status 404 in an Elysia handler sent only a log to a stubbed Sentry endpoint, not an event. Changing a Date from 123 to 321 ms after logging left both the stored and the forwarded record at 123 ms.
+
+**Considered and rejected.** Making the tracking bound per app would change the process memory limit. Inferring a response status on every handler log would change what other adapters receive. Neither is necessary.
+
+**Scope.** This pass checks delivery and error handling in the package, not live vendor ingestion, deployment, the docs UI or video rendering.
+
 ## December 2026 twenty-second pass, set A (362–368, 380–389): Sentry queues and issue fields, Datadog `error.kind`, an invalid entry time, five `autoRedact` changes, a late flush, retention ties, startup messages, Android tablets, the docs for 6.20
 
 Written on 2026-12-18 from a read-only audit at commit `ccd2e160`, run in four lanes: redaction, the adapters, the plugin core and output, and CI and docs. The maintainer asked for an audit against a sibling logging library, which by request is named only on the comparison and migration pages. This set uses the branches `improve/p22-*`. Set B, below, ran at the same time on `improve/p22b-*`. The plans 362–368 were first numbered 390–396 and were renumbered when set B's first pull request used 393.
