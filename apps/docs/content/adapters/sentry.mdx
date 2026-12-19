@@ -90,13 +90,13 @@ Logs alone do not open an Issue or fire an issue alert. Set `issues: true` to al
 const sentry = createSentryTransport({ issues: true })
 ```
 
-An event is sent for an `ERROR` record that has an `error` field and a `status` of 500 or more, or no `status`:
+For an `ERROR` record with an `error` field, the adapter checks the response `status` first. If it is missing or not a number, the adapter checks `error.status`. It sends an event if the status is at least 500 or neither field contains a number. Examples:
 
 - A request that fails with a 5xx: a route that throws, or an error with a 5xx status.
 - A failed `plugin.runJob()` or `log.fork()` job, logged with status 500.
-- `log.error(error)` inside a request, which carries no status.
+- `log.error(error)` with no status or with `error.status` of 500 or higher.
 
-A 4xx never sends one, nor does a `WARNING` or an `ERROR` record without an `error`. The record still goes to **Explore → Logs** as before; the event is sent in addition.
+For example, `log.error(new HttpError(404, 'Missing'))` sends only the log to **Explore → Logs**. A `WARNING` or an `ERROR` record without an `error` also sends only the log.
 
 The event carries:
 
