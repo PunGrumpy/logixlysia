@@ -134,7 +134,10 @@ const audioGraph = () => {
     path.join(voDir, `${cue.id}.mp3`)
   ])
   if (voiced.length === 0) {
-    return { filter: '[1:a]loudnorm=I=-16:TP=-1.5:LRA=11,aresample=48000[aout]', inputs }
+    return {
+      filter: '[1:a]loudnorm=I=-16:TP=-1.5:LRA=11,aresample=48000[aout]',
+      inputs
+    }
   }
   const delays = voiced
     .map((cue, i) => {
