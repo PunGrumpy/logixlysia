@@ -1,5 +1,18 @@
 # Changelog
 
+## 6.20.2
+
+### Patch Changes
+
+- e2ed4b2: Logging an error costs about a third of the CPU it did while a vendor is down. With `autoRedact` on and three batching transports timing out, 200 concurrent failing requests took 138 ms and now take 34 ms at the median. The IPv6 rule no longer scans a stack trace that cannot hold an address, a full queue of errors is no longer read whole for each new one, and an entry the queue drops is no longer copied first.
+- e2ed4b2: A long word outside Latin-1 no longer blocks the process on Bun. With `autoRedact` on, a logged string such as `https://` and 16,000 Thai letters took half a second, and time grew with the square of the length, so a request body that reached a log could stall the server. The same happened without `autoRedact` for an error message holding a line that starts with `at `. What is masked has not changed.
+- e2ed4b2: A handler that returns a promise Elysia does not await, such as `return query.x ? 'no' : work()`, is now logged when that promise settles, with its duration and the status it ended with. With the plugin inside `group()` or `guard()`, or on a later plugin instance's routes, the line was written at once as `200`, so a rejection the client saw as a 500 was logged as a success and its error was lost.
+- e2ed4b2: `logRotation.maxFiles` with a count no longer deletes the file it just rotated when the system clock was set back. Archives written before the change carry a later modification time, so the newest file ranked as the oldest and its lines were lost. The file just rotated is now always kept. Until the clock catches up, files rotated before it can still be deleted ahead of older ones.
+- e2ed4b2: A line that tail sampling replays now shows a `Date`, `Map` or `Set` as it was when the line was logged, and a value that cannot be read becomes `[Unserializable]` in its own place. Before, changing one of them afterwards changed the line, and an unreadable value dropped it.
+- e2ed4b2: With `autoRedact` on, `store.pino` no longer throws when a logged object holds a `URL`. Before, `store.pino.info({ target: new URL('https://example.com') })` threw a `TypeError` into the handler. The URL is printed as its text, with a password or token in it masked.
+- e2ed4b2: `log.mergeContext()` and `log.error()` no longer throw into the handler when they are given a value that cannot be read, such as a revoked Proxy or an object whose getter throws. A field that cannot be read is logged as `[Unserializable]` beside the others, and a line whose own context holds one is still written.
+- e2ed4b2: An error with a field that cannot be read, such as a `cause` that is a revoked Proxy or a `stack` getter that throws, is now logged with `[Unserializable]` in that field. Before, the whole error line of the request was lost and only a `format` failure was reported.
+
 ## 6.20.1
 
 ### Patch Changes
