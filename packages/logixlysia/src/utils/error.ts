@@ -399,7 +399,10 @@ const normalizeReadable = (
     }
   }
 
-  return { error: { message, value: message }, message }
+  return {
+    error: { message, value: readOrUnserializable(() => String(error)) },
+    message
+  }
 }
 
 /** The error as a record. It never throws, whatever `error` is. */

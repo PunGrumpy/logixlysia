@@ -4,6 +4,7 @@ import type {
   EnricherResponseInput,
   SinkErrorContext
 } from '../interfaces'
+import { isRecord } from '../utils/is-record'
 import { createErrorReporter } from '../utils/report'
 import type { RequestContextStore } from './request-context'
 
@@ -71,7 +72,7 @@ const runPhase = <TInput>(
   for (const hook of hooks) {
     try {
       const fields = hook(input)
-      if (!fields) {
+      if (!isRecord(fields)) {
         continue
       }
       if (isThenable(fields)) {
