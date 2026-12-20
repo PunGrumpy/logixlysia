@@ -118,4 +118,22 @@ describe.each(configs)('a line $label', ({ config }) => {
       proxy: UNREADABLE
     })
   })
+
+  test('keeps each unreadable member of a set', async () => {
+    const { record } = await logOnce(config, {
+      set: new Set([revokedProxy(), 1, revokedProxy()])
+    })
+
+    expect(record?.context).toEqual({ set: [UNREADABLE, 1, UNREADABLE] })
+  })
+
+  test('marks a value that cannot be listed wherever it is referenced', async () => {
+    const unlisted = new Proxy({}, { ownKeys: refuse })
+    const { record } = await logOnce(config, {
+      left: unlisted,
+      right: unlisted
+    })
+
+    expect(record?.context).toEqual({ left: UNREADABLE, right: UNREADABLE })
+  })
 })

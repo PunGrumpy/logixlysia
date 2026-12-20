@@ -1,4 +1,4 @@
-import { readOrUnserializable } from './unserializable'
+import { readOrUnserializable, UNSERIALIZABLE_TEXT } from './unserializable'
 
 const MAX_COPY_DEPTH = 64
 
@@ -7,6 +7,8 @@ const isBare = (value: object, prototype: object): boolean =>
   Object.getPrototypeOf(value) === prototype &&
   Reflect.ownKeys(value).length === 0
 
+// Each branch lists its members before it caches the copy: a value that cannot
+// be listed must fail again where it is referenced next, not turn up empty.
 const copyValue = (
   value: unknown,
   copies: Map<object, unknown>,
@@ -25,8 +27,9 @@ const copyValue = (
     copyItem(() => (value as Record<string, unknown>)[field])
   if (Array.isArray(value)) {
     const items: unknown[] = []
+    const { length } = value
     copies.set(value, items)
-    for (let index = 0; index < value.length; index += 1) {
+    for (let index = 0; index < length; index += 1) {
       items.push(copyField(index))
     }
     return items
@@ -38,8 +41,9 @@ const copyValue = (
   }
   if (isBare(value, Map.prototype)) {
     const map = new Map<unknown, unknown>()
+    const entries = [...(value as Map<unknown, unknown>)]
     copies.set(value, map)
-    for (const [key, item] of value as Map<unknown, unknown>) {
+    for (const [key, item] of entries) {
       map.set(
         copyItem(() => key),
         copyItem(() => item)
@@ -49,9 +53,12 @@ const copyValue = (
   }
   if (isBare(value, Set.prototype)) {
     const set = new Set<unknown>()
+    const members = [...(value as Set<unknown>)]
     copies.set(value, set)
-    for (const item of value as Set<unknown>) {
-      set.add(copyItem(() => item))
+    for (const item of members) {
+      const copy = copyItem(() => item)
+      // Boxed, since a set holds equal strings once and JSON unwraps the box.
+      set.add(copy === UNSERIALIZABLE_TEXT ? new Object(copy) : copy)
     }
     return set
   }
@@ -61,8 +68,9 @@ const copyValue = (
   }
   const fields: Record<string, unknown> =
     prototype === null ? Object.create(null) : {}
+  const names = Object.keys(value)
   copies.set(value, fields)
-  for (const field of Object.keys(value)) {
+  for (const field of names) {
     // defineProperty, not assignment: a `__proto__` key must become an own
     // property.
     Object.defineProperty(fields, field, {
