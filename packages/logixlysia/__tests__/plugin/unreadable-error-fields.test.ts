@@ -17,9 +17,18 @@ const revokedProxy = (): object => {
   return proxy
 }
 
+/**
+ * `replaced` tells whether Elysia failed to read the thrown value itself and
+ * handed the hooks the error from that instead, as some 2.0 prereleases do.
+ */
 const throwAndRead = async (
   error: unknown
-): Promise<{ record: MemoryRecord | undefined; reported: unknown[] }> => {
+): Promise<{
+  record: MemoryRecord | undefined
+  replaced: boolean
+  reported: unknown[]
+}> => {
+  let handed: unknown = error
   const transport = createMemoryTransport()
   const reported: SinkErrorContext[] = []
   const app = new Elysia()
@@ -33,6 +42,9 @@ const throwAndRead = async (
         }
       })
     )
+    .onError(context => {
+      handed = context.error
+    })
     .get('/', () => {
       throw error
     })
@@ -41,7 +53,11 @@ const throwAndRead = async (
   } catch {
     // Elysia itself rejects when it cannot read the thrown value.
   }
-  return { record: transport.records[0], reported }
+  return {
+    record: transport.records[0],
+    replaced: handed !== error,
+    reported
+  }
 }
 
 describe('a thrown error with a field that cannot be read', () => {
@@ -51,10 +67,14 @@ describe('a thrown error with a field that cannot be read', () => {
       const error = Object.defineProperty(new Error('broken'), field, {
         get: refuse
       })
-      const { record, reported } = await throwAndRead(error)
+      const { record, replaced, reported } = await throwAndRead(error)
 
       expect(reported).toEqual([])
       expect(record?.level).toBe('ERROR')
+      if (replaced) {
+        expect(record?.error?.message).toBe('unreadable')
+        return
+      }
       expect(record?.error?.[field]).toBe(UNREADABLE)
       if (field !== 'message') {
         expect(record?.error?.message).toBe('broken')
@@ -75,7 +95,7 @@ describe('a thrown error with a field that cannot be read', () => {
   })
 
   test('is still logged when nothing on it can be read', async () => {
-    const { record, reported } = await throwAndRead(
+    const { record, replaced, reported } = await throwAndRead(
       new Proxy(new Error('broken'), { getPrototypeOf: refuse })
     )
 
@@ -83,7 +103,9 @@ describe('a thrown error with a field that cannot be read', () => {
     expect(record?.level).toBe('ERROR')
     // It could be a validation error, whose message quotes what was submitted,
     // so it is logged as one and its own message is left out.
-    expect(record?.error?.message).toBe('Validation failed (request)')
+    expect(record?.error?.message).toBe(
+      replaced ? 'unreadable' : 'Validation failed (request)'
+    )
   })
 
   test('is still logged when it is a plain object', async () => {
