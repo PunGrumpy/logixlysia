@@ -204,7 +204,7 @@ export const checkDelivery = (fail: Fail, feed: Feed): void => {
     } else if (count > 0) {
       left.set(key, count - 1)
       delivered += 1
-    } else if (vendor.ambiguous === 0) {
+    } else if (!vendor.mayRepeat(key)) {
       fail('delivery', `${name}: stored twice: ${key}`)
     }
   }

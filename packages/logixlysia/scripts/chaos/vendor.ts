@@ -225,6 +225,8 @@ export class Vendor {
   /** Stored, with an answer the client never read: it may resend or count them lost. */
   ambiguous = 0
   mode: Mode
+  /** How many more times each ambiguous entry may have been stored. */
+  private readonly repeats = new Map<string, number>()
   sawSplit = false
   readonly wholeBatches: boolean
   private readonly attempts = new Map<string, number>()
@@ -240,6 +242,13 @@ export class Vendor {
     this.input = input
     this.wholeBatches = input.maxEntries >= MAX_ENTRIES
     this.mode = input.mode
+  }
+
+  /** Uses up one of the repeats an unread answer explains. */
+  mayRepeat(key: string): boolean {
+    const count = this.repeats.get(key) ?? 0
+    this.repeats.set(key, count - 1)
+    return count > 0
   }
 
   flushing(change: -1 | 1): void {
@@ -301,6 +310,14 @@ export class Vendor {
     this.stored.push(...seen.slice(Math.min(rejected, seen.length)))
   }
 
+  private allowRepeats(seen: Seen[]): void {
+    this.ambiguous += seen.length
+    for (const entry of seen) {
+      const key = keyOf(entry)
+      this.repeats.set(key, (this.repeats.get(key) ?? 0) + 1)
+    }
+  }
+
   private retryAfter(seconds: number, asDate: boolean): Response {
     const ms = asDate
       ? Math.floor((now() + seconds * 1000) / 1000) * 1000 - now()
@@ -342,7 +359,7 @@ export class Vendor {
       case 'ghost': {
         this.countAttempt(body)
         this.store(seen)
-        this.ambiguous += seen.length
+        this.allowRepeats(seen)
         return await until(forever(), signal)
       }
       case 'gone': {

@@ -25,6 +25,15 @@ const real = {
   setTimeout
 }
 
+const STUCK = 'StuckError'
+
+const stuckError = (message: string): Error =>
+  Object.assign(new Error(message), { name: STUCK })
+
+/** Whether the driver gave up with work still running, which a later seed would feel. */
+export const isStuck = (error: unknown): boolean =>
+  error instanceof Error && error.name === STUCK
+
 /** Prints past the captured console. */
 export const print = (line: string): void => real.log(line)
 
@@ -208,11 +217,11 @@ export const drive = (work: Promise<void>): Promise<void> => {
         resolveIdle()
       }
       if (state.fired > MAX_FIRED) {
-        reject(new Error(`livelock: ${MAX_FIRED} timers fired`))
+        reject(stuckError(`livelock: ${MAX_FIRED} timers fired`))
         return
       }
       if (idlers.length === 0 && !fireNext()) {
-        reject(new Error('stuck: work is pending and no timer is left'))
+        reject(stuckError('stuck: work is pending and no timer is left'))
         return
       }
     }
@@ -223,7 +232,7 @@ export const drive = (work: Promise<void>): Promise<void> => {
   // In real time, since the clock stands still for a file that never closes.
   const timer = real.setTimeout(() => {
     reject(
-      new Error(
+      stuckError(
         `stuck: a seed ran ${MAX_IO_MS}ms, with ${state.io} file operations open`
       )
     )

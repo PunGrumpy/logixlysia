@@ -24,7 +24,8 @@ import {
   nearNextDigit,
   now,
   reset,
-  sleep
+  sleep,
+  isStuck
 } from './sim'
 import type { Rng } from './sim'
 import {
@@ -412,9 +413,11 @@ const checkHostileCall = async (
   }
 }
 
+/** `stuck` when work of this seed still runs, so no other seed may follow. */
 interface Outcome {
   failures: { detail: string; invariant: string }[]
   notes: string[]
+  stuck: boolean
 }
 
 interface Printed {
@@ -558,9 +561,11 @@ export const play = async (seed: number): Promise<Outcome> => {
     fail('response', `an unhandled rejection: ${describe(reason)}`)
   }
   process.on('unhandledRejection', onRejection)
+  let stuck = false
   try {
     await drive(live(world, file, fresh !== undefined))
   } catch (error) {
+    stuck = isStuck(error)
     fail(
       'flush',
       error instanceof Error ? (error.stack ?? error.message) : String(error)
@@ -581,6 +586,7 @@ export const play = async (seed: number): Promise<Outcome> => {
     notes: world.apps.map(
       app =>
         `${app.name} ${describe(app.config)} lines=${app.lines.length} feeds=${app.feeds.map(feed => `${feed.name}:${feed.vendor.mode}:${feed.got.length}/${feed.vendor.stored.length}/${feed.dropped}`).join(',')}`
-    )
+    ),
+    stuck
   }
 }

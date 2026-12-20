@@ -38,17 +38,26 @@ const { inOrder } = await import('./sim')
 await warmUp()
 
 let failed = 0
+let stuck = false
 const seeds =
   named.length > 0
     ? named
     : Array.from({ length: count }, (_, index) => first + index)
 await inOrder(seeds, async seed => {
-  const { failures, notes } = await play(seed)
+  if (stuck) {
+    return
+  }
+  const outcome = await play(seed)
+  const { failures, notes } = outcome
+  stuck ||= outcome.stuck
   failed += failures.length > 0 ? 1 : 0
   for (const { detail, invariant } of failures) {
     print(
       `FAIL seed=${seed} invariant=${invariant} ${detail.replaceAll(/\s+/gu, ' ')}`
     )
+  }
+  if (stuck) {
+    print(`STOPPED seed=${seed} left work running, so no later seed was run`)
   }
   if (verbose) {
     print(notes.join('\n'))
