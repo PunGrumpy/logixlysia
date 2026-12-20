@@ -234,13 +234,15 @@ const cleanupRotated = async (
     }
     // The file just rotated is the newest whatever its mtime says: after the
     // clock is set back, older archives are dated later than it.
-    const others = stats.filter(
-      ({ path }) =>
-        path.replace(GZ_SUFFIX_REGEX, '') !== justRotated ||
-        rotationOrder(path) === undefined
-    )
+    // A compression that failed late leaves its archive beside it.
+    const newest =
+      rotationOrder(justRotated) === undefined
+        ? undefined
+        : (stats.find(({ path }) => path === justRotated) ??
+          stats.find(({ path }) => path === `${justRotated}.gz`))
+    const others = stats.filter(file => file !== newest)
     others.sort(newestFirst)
-    toDelete = others.slice(retention.value - (stats.length - others.length))
+    toDelete = others.slice(retention.value - (newest === undefined ? 0 : 1))
   } else {
     const now = Date.now()
     toDelete = stats.filter(({ stat }) => now - stat.mtimeMs > retention.value)

@@ -129,4 +129,16 @@ describe('count retention after the clock is set back', () => {
       ])
     }
   )
+
+  test('keeps one copy when the file just rotated is there twice', async () => {
+    const filePath = path.join(dir, 'app.log')
+    const rotated = `app.log.${STAMP}-1000`
+    for (const name of [rotated, `${rotated}.gz`, `app.log.${STAMP}-2000`]) {
+      writeFileSync(path.join(dir, name), name)
+    }
+
+    expect(
+      await runCountRetention(filePath, path.join(dir, rotated), 1)
+    ).toEqual([rotated])
+  })
 })
