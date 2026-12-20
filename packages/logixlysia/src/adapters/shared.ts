@@ -1416,59 +1416,84 @@ export const createBatchQueue = (input: {
    */
   let quietestBound = Number.POSITIVE_INFINITY
 
-  /** Drops the oldest entry at the quietest waiting level when `level` outranks it. */
-  const evictQuieter = (level: LogLevel): boolean => {
+  /** Where the oldest entry at the quietest waiting level is, when `level` outranks it. */
+  const findQuieter = (level: LogLevel): number | undefined => {
     // Without this, a full queue of errors is read whole for each new error.
     if (levelRank(level) <= quietestBound) {
-      return false
+      return
     }
     let quietest = Number.POSITIVE_INFINITY
-    let index = -1
+    let index: number | undefined
     for (const [position, waiting] of buffer.entries()) {
       const rank = levelRank(waiting.level)
       if (rank < quietest) {
         quietest = rank
         index = position
       }
+      if (rank === quietestBound) {
+        break
+      }
     }
     quietestBound = quietest
-    if (index === -1 || levelRank(level) <= quietest) {
-      return false
-    }
-    buffer.splice(index, 1)
-    return true
+    return levelRank(level) > quietest ? index : undefined
   }
 
-  const push = (entry: LogEntry): Promise<void> | undefined => {
+  const isFull = (): boolean =>
+    (inFlight.size > 0 || holdsOwnSends()) && buffer.length >= maxWaiting
+
+  const countDropped = (): void => {
+    dropped += 1
+    notifyDropped(input.onDropped, 1, 'queue-full')
+    // With nothing in flight no send ends to report this, during a
+    // `Retry-After` wait or once the exit budget is spent.
+    if (
+      inFlight.size === 0 &&
+      Date.now() - dropsReportedAt >= REPORT_INTERVAL_MS
+    ) {
+      dropsReportedAt = Date.now()
+      reportDropped()
+    }
+  }
+
+  /** Whether an entry gets a place; one that does not is counted here. */
+  const admits = (level: LogLevel): boolean => {
     if (closed) {
       notifyDropped(input.onDropped, 1, 'closed')
-      return
+      return false
     }
     if (processExited) {
       loggedAfterExit += 1
       lateQueues.add(held)
+      return false
+    }
+    if (isFull() && findQuieter(level) === undefined) {
+      countDropped()
+      return false
+    }
+    return true
+  }
+
+  const push = (entry: LogEntry): Promise<void> | undefined => {
+    if (!admits(entry.level)) {
       return
     }
-    if ((inFlight.size > 0 || holdsOwnSends()) && buffer.length >= maxWaiting) {
-      dropped += 1
-      notifyDropped(input.onDropped, 1, 'queue-full')
-      // With nothing in flight no send ends to report this, during a
-      // `Retry-After` wait or once the exit budget is spent.
-      if (
-        inFlight.size === 0 &&
-        Date.now() - dropsReportedAt >= REPORT_INTERVAL_MS
-      ) {
-        dropsReportedAt = Date.now()
-        reportDropped()
-      }
-      if (!evictQuieter(entry.level)) {
-        return
-      }
+    // Copied only for an entry that has a place: during an outage most have
+    // none, and the copy is the expensive part of logging. It runs the
+    // caller's getters and `toJSON`, which can throw or log here themselves,
+    // so nothing is evicted before it and the place is checked again after.
+    const copied = { ...entry, meta: snapshotMeta(entry.meta) }
+    if (!admits(entry.level)) {
+      return
+    }
+    const evicted = isFull() ? findQuieter(entry.level) : undefined
+    if (evicted !== undefined) {
+      buffer.splice(evicted, 1)
     }
     quietestBound = Math.min(quietestBound, levelRank(entry.level))
-    // Copied once the entry has a place: during an outage most have none, and
-    // the copy is the expensive part of logging.
-    buffer.push({ ...entry, meta: snapshotMeta(entry.meta) })
+    buffer.push(copied)
+    if (evicted !== undefined) {
+      countDropped()
+    }
     holdBeforeExit(held)
     if (!timer) {
       armTimer()
