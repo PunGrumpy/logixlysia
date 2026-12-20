@@ -801,11 +801,32 @@ describe('a URL given to store.pino', () => {
     ])
   })
 
-  test('is printed as its own toJSON says', () => {
-    const target = Object.assign(new URL(address), { toJSON: () => 'short' })
-    const lines = viaPlugin({}, log => log.info({ target }))
+  test('is printed as its own toJSON says, called once with its key', () => {
+    let calls = 0
+    const target = Object.assign(new URL(address), {
+      toJSON: (key: string) => {
+        calls += 1
+        return `${key} ${calls}`
+      }
+    })
+    const lines = viaPlugin({}, log => log.info({ nested: { target } }))
 
-    expect(parsed(lines)).toEqual([{ level: 30, target: 'short' }])
+    expect(parsed(lines)).toEqual([
+      { level: 30, nested: { target: 'target 1' } }
+    ])
+  })
+
+  test.each([
+    { label: 'a field', logged: (target: URL) => ({ target }) },
+    { label: 'a nested field', logged: (target: URL) => ({ to: { target } }) },
+    { label: 'an array', logged: (target: URL) => ({ targets: [target] }) }
+  ])('does not print its credentials ($label)', ({ logged }) => {
+    const target = new URL(`https://app:${FAKE}@example.com/?token=${FAKE}`)
+    const lines = viaPlugin({}, log => log.info(logged(target)))
+
+    expect(lines).toHaveLength(1)
+    expect(lines[0]).toContain('example.com')
+    expect(lines[0]).not.toContain(FAKE)
   })
 
   test('is masked under a sensitive key', () => {

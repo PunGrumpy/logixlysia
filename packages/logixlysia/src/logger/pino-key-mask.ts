@@ -1,4 +1,4 @@
-import { isSensitiveKey, REDACTED_TEXT } from '../utils/redact'
+import { isSensitiveKey, REDACTED_TEXT, redactString } from '../utils/redact'
 
 type Entry = [key: string, value: unknown, descriptor: PropertyDescriptor]
 type Carried = [key: string | symbol, descriptor: PropertyDescriptor]
@@ -75,18 +75,29 @@ const emptyLike = (plain: Plain): object => {
   return plain.nullPrototype ? Object.create(null) : {}
 }
 
-/**
- * The text JSON prints for a URL. pino's redaction copies the objects on its
- * paths onto their prototype, and a URL's `password` getter throws on a copy.
- */
-const urlText = (value: object): string | undefined => {
+const isUrl = (value: object): value is URL => {
   try {
-    const text: unknown = value instanceof URL ? value.toJSON() : undefined
-    return typeof text === 'string' ? text : undefined
+    return value instanceof URL
   } catch {
     // A Proxy can refuse to be inspected.
+    return false
   }
 }
+
+/**
+ * Stands for a URL in a masked copy. pino's redaction copies the objects on
+ * its paths onto their prototype, and a URL's `password` getter throws on a
+ * copy. No path reaches into the text either, so it is masked here. JSON
+ * calls `toJSON` as it would the URL's own, which an app can replace.
+ */
+const printedUrl = (url: URL, extraKeys: MaskWalk['extraKeys']): object => ({
+  toJSON: (key: string): unknown => {
+    const text: unknown = (url.toJSON as (key: string) => unknown)(key)
+    return typeof text === 'string'
+      ? redactString(text, undefined, extraKeys)
+      : text
+  }
+})
 
 interface MaskWalk {
   extraKeys: readonly string[] | undefined
@@ -135,7 +146,7 @@ const collectPlain = (
       const read = target === walk.inner ? root : readPlain(value)
       if (read === undefined) {
         opaque.add(target)
-        found ||= urlText(value) !== undefined
+        found ||= isUrl(value)
         continue
       }
       plain.set(target, read)
@@ -159,7 +170,9 @@ const maskedCopies = (walk: MaskWalk, plain: Map<object, Plain>): unknown => {
       } else if (isSensitive(walk, node, key)) {
         printed = value === undefined ? value : REDACTED_TEXT
       } else if (isObject(value)) {
-        printed = copies.get(nodeOf(walk, value)) ?? urlText(value) ?? value
+        printed =
+          copies.get(nodeOf(walk, value)) ??
+          (isUrl(value) ? printedUrl(value, walk.extraKeys) : value)
       }
       Object.defineProperty(copy, key, { ...descriptor, value: printed })
     }
@@ -172,9 +185,10 @@ const maskedCopies = (walk: MaskWalk, plain: Map<object, Plain>): unknown => {
 
 /**
  * The object a `store.pino` call was given, with every sensitive key in its
- * plain data masked and every URL as text. The same object is returned when
- * there is nothing to change or when it is not plain data. `isSerialized` names the top-level keys
- * pino hands to a serializer, which is owed the value as it was logged.
+ * plain data masked and every URL as masked text. The same object is returned
+ * when there is nothing to change or when it is not plain data. `isSerialized`
+ * names the top-level keys pino hands to a serializer, which is owed the value
+ * as it was logged.
  */
 export const maskPinoKeys = (
   logged: unknown,
