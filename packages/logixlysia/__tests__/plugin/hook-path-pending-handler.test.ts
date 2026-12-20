@@ -3,6 +3,7 @@ import { Elysia } from 'elysia'
 import { logixlysia } from '../../src/index'
 import type { MemoryTransport } from '../../src/testing'
 import { createMemoryTransport } from '../../src/testing'
+import { isElysia2 } from '../_helpers/elysia'
 
 const HANDLER_MS = 30
 
@@ -54,12 +55,20 @@ const mounts = [
   }
 ]
 
-test.each([
+// Elysia 2 awaits every handler before `mapResponse`, so there a promise that
+// rejects or never settles is the answer itself.
+const replacedPromises = [
   { ms: 0, outcome: 'response' },
   { ms: 10, outcome: 'response' },
-  { ms: 10, outcome: 'reject' },
-  { ms: 60_000, outcome: 'response' }
-])(
+  ...(isElysia2
+    ? []
+    : [
+        { ms: 10, outcome: 'reject' },
+        { ms: 60_000, outcome: 'response' }
+      ])
+]
+
+test.each(replacedPromises)(
   'a mapResponse that answers instead of the promise decides the line ($outcome after $ms ms)',
   async ({ ms, outcome }) => {
     const transport = createMemoryTransport()
