@@ -147,7 +147,7 @@ app.use(
 
 ## Graceful Shutdown
 
-When the app stops, the plugin starts flushing every transport and the file sink. Elysia's `app.stop()` does not wait for plugin stop hooks, so a process that exits right after `await app.stop()` can cut that flush short. Before you exit, await `flushLogixlysia` with the same `options` object you passed to the plugin. The stop hook's own wait is bounded by [`flushTimeoutMs`](/docs/configuration) (5000 ms by default; `0` starts the flush without waiting), and a flush that runs out of time is reported through `onError` with `sink: 'shutdown'`.
+When the app stops, the plugin starts flushing every transport and the file sink. With the plugin mounted inside `group()` or `guard()` it does not, because Elysia drops stop hooks registered there: mount it with `.use()`, or call `flushLogixlysia` yourself. Elysia's `app.stop()` does not wait for plugin stop hooks, so a process that exits right after `await app.stop()` can cut that flush short. Before you exit, await `flushLogixlysia` with the same `options` object you passed to the plugin. The stop hook's own wait is bounded by [`flushTimeoutMs`](/docs/configuration) (5000 ms by default; `0` starts the flush without waiting), and a flush that runs out of time is reported through `onError` with `sink: 'shutdown'`.
 
 What that does not cover:
 
