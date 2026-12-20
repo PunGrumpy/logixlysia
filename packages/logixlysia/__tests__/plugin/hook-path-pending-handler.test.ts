@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { Elysia } from 'elysia'
-import { logixlysia } from '../../src/index'
+import { flushLogixlysia, logixlysia } from '../../src/index'
 import type { MemoryTransport } from '../../src/testing'
 import { createMemoryTransport } from '../../src/testing'
 import { isElysia2 } from '../_helpers/elysia'
@@ -88,6 +88,32 @@ test.each(replacedPromises)(
     expect(transport.records).toHaveLength(1)
     expect(record).toMatchObject({ level: 'INFO', status: 202 })
     expect(record.error).toBeUndefined()
+  }
+)
+
+test.each([
+  { label: 'the settled promise', mapped: undefined, status: 201 },
+  { label: 'a mapResponse', mapped: 202, status: 202 }
+])(
+  'a flush right after the answer waits for the line ($label)',
+  async ({ mapped, status }) => {
+    const transport = createMemoryTransport()
+    const app = new Elysia().group('', group =>
+      group
+        .use(plugin(transport))
+        .mapResponse(() =>
+          mapped === undefined
+            ? undefined
+            : new Response('mapped', { status: mapped })
+        )
+        .get('/slow', ({ query }) =>
+          query.skip ? 'skipped' : work('response', 0)
+        )
+    )
+    await app.handle(new Request('http://localhost/slow'))
+    await flushLogixlysia({ config: { transports: [transport] } })
+
+    expect(transport.records).toMatchObject([{ status }])
   }
 )
 

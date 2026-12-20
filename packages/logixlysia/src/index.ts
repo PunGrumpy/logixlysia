@@ -46,7 +46,12 @@ import {
 import type { ResolvedRequestIdConfig } from './middleware/request-id'
 import { closeTransports } from './output'
 import { closeAllFileSinks } from './output/file-sink'
-import { flushAll, shutdownWithin, startDeadline } from './output/shutdown'
+import {
+  flushAll,
+  holdFlushes,
+  shutdownWithin,
+  startDeadline
+} from './output/shutdown'
 import { resolveAccessLineFilter } from './sampling/access-line'
 import { elapsedMs } from './utils/duration'
 import { normalizeLoggedError } from './utils/error'
@@ -235,8 +240,6 @@ interface RequestRecord {
   log?: RequestScopedLogger
   /** The promise a handler returned unawaited; the line waits for it. */
   pendingHandler?: Promise<unknown>
-  /** Elysia has sent that promise on, with no `mapResponse` in its place. */
-  pendingAnswers?: boolean
   phase: 'open' | 'streaming' | 'closed'
   scopeOpen: boolean
   seenByWrap: boolean
@@ -1130,6 +1133,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     pending: Promise<unknown>
   ): Promise<void> => {
     record.pendingHandler = pending
+    const hooksRan = holdFlushes(afterResponseHooks())
     claimLine(record, set.headers)
     exitRequestScope(request)
     let status = SERVER_ERROR_STATUS
@@ -1142,9 +1146,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     } catch (error) {
       failure = error
     }
-    if (record.pendingAnswers !== true) {
-      await afterResponseHooks()
-    }
+    await hooksRan
     if (record.phase === 'closed') {
       return
     }
@@ -1494,7 +1496,6 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
         record.pendingHandler !== undefined &&
         record.pendingHandler === answered
       ) {
-        record.pendingAnswers = true
         return
       }
       // An exit that reached neither hook above (a resolve short-circuit, or an
