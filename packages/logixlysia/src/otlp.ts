@@ -1,15 +1,6 @@
 import { createOtlpCore, logsUrl, mergeHeaders } from './adapters/otlp-core'
-import { envString, transportError } from './adapters/shared'
+import { decodeOrKeep, envString, transportError } from './adapters/shared'
 import type { AdapterTransport, BatchTransportOptions } from './adapters/shared'
-
-/** W3C Baggage values are percent-encoded; keep the raw value if decoding fails. */
-const decodeValue = (value: string): string => {
-  try {
-    return decodeURIComponent(value)
-  } catch {
-    return value
-  }
-}
 
 const parseKeyValueList = (raw: string): Record<string, string> => {
   const entries: Record<string, string> = {}
@@ -20,7 +11,7 @@ const parseKeyValueList = (raw: string): Record<string, string> => {
     }
     const key = pair.slice(0, separator).trim()
     if (key) {
-      entries[key] = decodeValue(pair.slice(separator + 1).trim())
+      entries[key] = decodeOrKeep(pair.slice(separator + 1).trim())
     }
   }
   return entries
@@ -147,7 +138,7 @@ export const createOtlpTransport = (
     Object.fromEntries(
       Object.entries(
         parseKeyValueList(envString('OTEL_RESOURCE_ATTRIBUTES') ?? '')
-      ).map(([key, value]) => [decodeValue(key), value])
+      ).map(([key, value]) => [decodeOrKeep(key), value])
     )
 
   return createOtlpCore({

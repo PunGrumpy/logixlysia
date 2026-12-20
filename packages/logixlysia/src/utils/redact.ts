@@ -1,6 +1,11 @@
 import { stringifyForLog } from './json'
 import { jobPath, jobUrl, markJobCopy } from './synthetic-request'
-import { readOrUnserializable, UNSERIALIZABLE_TEXT } from './unserializable'
+import {
+  CIRCULAR_TEXT,
+  DEPTH_TEXT,
+  readOrUnserializable,
+  UNSERIALIZABLE_TEXT
+} from './unserializable'
 
 export const REDACTED_TEXT = '[REDACTED]'
 const REGEX_SYNTAX_REGEX = /[\\^$.*+?()[\]{}|]/gu
@@ -191,8 +196,6 @@ const redactHttpCredentials = (text: string): string => {
 
 const PAN_MIN_LEN = 13
 const PAN_MAX_LEN = 19
-
-const CIRCULAR_REF = '[Circular]'
 
 export interface RedactRules {
   keys?: readonly string[]
@@ -1650,7 +1653,6 @@ const redactHeaders = (headers: Headers, rules?: RedactRules): Headers => {
 }
 
 const MAX_DEPTH = 64
-const DEPTH_TEXT = '[Depth]'
 /** Containers open on the walk. `redact` is synchronous, so one counter serves nested calls too. */
 let depth = 0
 
@@ -1950,7 +1952,7 @@ const walker = {
     }
 
     if (inProgress.has(value)) {
-      return CIRCULAR_REF
+      return CIRCULAR_TEXT
     }
 
     if (depth >= MAX_DEPTH) {

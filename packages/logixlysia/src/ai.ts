@@ -2,6 +2,7 @@ import { LINE_SETTLED } from './context/line-settled'
 import { REQUEST_LOGGER } from './context/request-logger'
 import { WRITES_NOTHING } from './context/writes-nothing'
 import type { Logger, RequestScopedLogger } from './interfaces'
+import { isRecord } from './utils/is-record'
 
 /** One tool execution, as `aiTelemetry` records it. */
 export interface AIToolRun {
@@ -403,15 +404,12 @@ const describeType = (value: unknown): string => {
   return typeof value
 }
 
-const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value)
-
 const describeRate = (value: unknown): string =>
   typeof value === 'string' ? `'${value}'` : String(value)
 
 const checkPrice = (modelId: string, entry: unknown): AIModelPrice => {
   const label = `prices['${modelId}']`
-  if (!isPlainRecord(entry)) {
+  if (!isRecord(entry)) {
     return invalidAIConfig(
       `${label} must be an object, got ${describeType(entry)}`
     )
@@ -446,7 +444,7 @@ const checkPrices = (
   if (prices === undefined) {
     return
   }
-  if (!isPlainRecord(prices)) {
+  if (!isRecord(prices)) {
     return invalidAIConfig(
       `prices must be an object, got ${describeType(prices)}`
     )

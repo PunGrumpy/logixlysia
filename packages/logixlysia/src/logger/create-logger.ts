@@ -7,7 +7,7 @@ import { isStructuredError, parseError } from '../utils/error'
 import type { LoggedRequest } from '../utils/redact'
 import { sanitizeLogText } from '../utils/sanitize'
 import { STATUS_TEXT } from '../utils/status-text'
-import { UNSERIALIZABLE_TEXT } from '../utils/unserializable'
+import { CIRCULAR_TEXT, UNSERIALIZABLE_TEXT } from '../utils/unserializable'
 
 const pad2 = (value: number): string => String(value).padStart(2, '0')
 const pad3 = (value: number): string => String(value).padStart(3, '0')
@@ -469,8 +469,6 @@ const shortenForTty = (value: unknown, text: string): string =>
     ? `${text.slice(0, MAX_TTY_VALUE_LENGTH)}… (${value.length} chars)`
     : text
 
-const CIRCULAR_REF = '[Circular]'
-
 /** `ancestors` holds only the objects on the current path, so a shared sibling still expands. */
 const collectContextEntries = (
   obj: Record<string, unknown>,
@@ -515,7 +513,7 @@ const collectFieldEntries = (
 ): [string, string][] => {
   const expandable = isExpandableObject(value) && depthRemaining > 1
   if (expandable && ancestors.has(value)) {
-    return [[key, CIRCULAR_REF]]
+    return [[key, CIRCULAR_TEXT]]
   }
   if (expandable) {
     return collectContextEntries(

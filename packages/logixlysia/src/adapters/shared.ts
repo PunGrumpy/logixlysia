@@ -6,6 +6,7 @@ import { REDACTED_TEXT } from '../utils/redact'
 import { describeFailure } from '../utils/report'
 import { sanitizeLogText } from '../utils/sanitize'
 import { settle } from '../utils/settle'
+import { settlesBefore } from '../utils/settles-before'
 import { jobPathOfRecord } from '../utils/synthetic-request'
 import { UNSERIALIZABLE_TEXT } from '../utils/unserializable'
 
@@ -182,6 +183,11 @@ export const snapshotMeta = (
   return Object.fromEntries(entries)
 }
 
+export const recordService = (entry: LogEntry): string | undefined => {
+  const { service } = entry.meta
+  return typeof service === 'string' && service !== '' ? service : undefined
+}
+
 export const stripTrailingSlashes = (url: string): string => {
   let end = url.length
   while (end > 0 && url[end - 1] === '/') {
@@ -248,7 +254,8 @@ interface Endpoint {
   url: string
 }
 
-const decodeUserinfo = (value: string): string => {
+/** The raw value when it is not valid percent-encoding. */
+export const decodeOrKeep = (value: string): string => {
   try {
     return decodeURIComponent(value)
   } catch {
@@ -262,7 +269,7 @@ const splitCredentials = (url: string): Endpoint => {
   if (!(parsed.username || parsed.password)) {
     return { url }
   }
-  const credentials = `${decodeUserinfo(parsed.username)}:${decodeUserinfo(parsed.password)}`
+  const credentials = `${decodeOrKeep(parsed.username)}:${decodeOrKeep(parsed.password)}`
   parsed.username = ''
   parsed.password = ''
   return {
@@ -708,32 +715,6 @@ interface DrainCaller {
    */
   explicit: boolean
   waiting: boolean
-}
-
-/**
- * Waits for `work` until `signal` aborts, and tells whether `work` settled
- * first. A rejection of `work` before the abort passes through.
- */
-const settlesBefore = async (
-  work: Promise<void>,
-  signal: AbortSignal | undefined
-): Promise<boolean> => {
-  if (!signal) {
-    await work
-    return true
-  }
-  if (signal.aborted) {
-    return false
-  }
-  const { promise: aborted, resolve }: PromiseWithResolvers<boolean> =
-    Promise.withResolvers()
-  const stop = (): void => resolve(false)
-  signal.addEventListener('abort', stop, { once: true })
-  try {
-    return await Promise.race([work.then(() => true), aborted])
-  } finally {
-    signal.removeEventListener('abort', stop)
-  }
 }
 
 export const createQueueReporter = (
