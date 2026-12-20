@@ -1,5 +1,5 @@
 import { copyPlain } from '../utils/copy-plain'
-import { UNSERIALIZABLE_TEXT } from '../utils/unserializable'
+import { readOrUnserializable } from '../utils/unserializable'
 
 export type ContextKey = Request | object
 
@@ -37,8 +37,17 @@ const isPlainObject = (value: unknown): value is Record<string, unknown> => {
   return proto === Object.prototype || proto === null
 }
 
-const readOwn = (source: Record<string, unknown>, field: string): unknown =>
-  Object.hasOwn(source, field) ? source[field] : undefined
+const readField = (source: Record<string, unknown>, field: string): unknown =>
+  readOrUnserializable(() => source[field])
+
+/** `undefined` also when `value` cannot be read, such as a revoked Proxy. */
+const plainFieldsOf = (value: unknown): string[] | undefined => {
+  try {
+    return isPlainObject(value) ? Object.keys(value) : undefined
+  } catch {
+    return undefined
+  }
+}
 
 // defineProperty, not assignment: a `__proto__` key must become an own property.
 const defineField = (
@@ -54,14 +63,6 @@ const defineField = (
   })
 }
 
-const readField = (source: Record<string, unknown>, field: string): unknown => {
-  try {
-    return source[field]
-  } catch {
-    return UNSERIALIZABLE_TEXT
-  }
-}
-
 /**
  * Plain objects on both sides merge into a fresh object, up to {@link MAX_MERGE_DEPTH}
  * levels deep; anything else replaces. Neither input is mutated, so the live bag is never
@@ -72,36 +73,35 @@ const mergeValue = (
   next: unknown,
   depth: number
 ): unknown => {
+  const previousFields = plainFieldsOf(previous)
+  const nextFields = plainFieldsOf(next)
   if (
     depth >= MAX_MERGE_DEPTH ||
-    !isPlainObject(previous) ||
-    !isPlainObject(next)
+    previousFields === undefined ||
+    nextFields === undefined
   ) {
     return next
   }
   const merged: Record<string, unknown> = {}
-  for (const field of Object.keys(previous)) {
-    defineField(merged, field, readField(previous, field))
+  for (const field of previousFields) {
+    defineField(
+      merged,
+      field,
+      readField(previous as Record<string, unknown>, field)
+    )
   }
-  for (const field of Object.keys(next)) {
-    defineField(merged, field, mergeField(previous, next, field, depth + 1))
+  for (const field of nextFields) {
+    defineField(
+      merged,
+      field,
+      mergeValue(
+        Object.hasOwn(merged, field) ? merged[field] : undefined,
+        readField(next as Record<string, unknown>, field),
+        depth + 1
+      )
+    )
   }
   return merged
-}
-
-// A value that cannot be read, such as a revoked Proxy, must not throw into
-// the handler that logs it or cost the line.
-const mergeField = (
-  previous: Record<string, unknown>,
-  next: Record<string, unknown>,
-  field: string,
-  depth: number
-): unknown => {
-  try {
-    return mergeValue(readOwn(previous, field), next[field], depth)
-  } catch {
-    return UNSERIALIZABLE_TEXT
-  }
 }
 
 // Typed as a record, but callers pass runtime data such as a parsed body.
@@ -167,7 +167,15 @@ export const createRequestContextStore = (
         if (pins?.has(field)) {
           continue
         }
-        defineField(bag, field, mergeField(bag, partial, field, 0))
+        defineField(
+          bag,
+          field,
+          mergeValue(
+            Object.hasOwn(bag, field) ? bag[field] : undefined,
+            readField(partial, field),
+            0
+          )
+        )
       }
     },
     peekContext(key) {

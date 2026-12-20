@@ -57,6 +57,21 @@ describe('mergeContext with a value that cannot be read', () => {
     expect(transport.last()?.context).toEqual({ kept: 1, user: UNREADABLE })
   })
 
+  test('gives way to a readable value merged later', async () => {
+    const transport = await handleWith(log => {
+      log.mergeContext({
+        nested: { user: revokedProxy() },
+        user: revokedProxy()
+      })
+      log.mergeContext({ nested: { user: { id: 2 } }, user: { id: 1 } })
+    })
+
+    expect(transport.last()?.context).toEqual({
+      nested: { user: { id: 2 } },
+      user: { id: 1 }
+    })
+  })
+
   test('keeps the fields beside a getter that throws', async () => {
     const transport = await handleWith(log => log.mergeContext(withGetter()))
 
