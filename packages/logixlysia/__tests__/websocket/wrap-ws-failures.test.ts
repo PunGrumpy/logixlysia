@@ -150,16 +150,14 @@ test('disableWebSocketLogging also silences a failed hook', () => {
 
 test('the hook error still reaches the caller when it cannot be logged', () => {
   const onError = mock((_context: unknown) => {})
-  const { transport, wrapWs } = setup({ onError })
-  // A field that cannot be read is logged as a placeholder. An error whose
-  // type cannot be read still means nothing was logged.
-  const failure = new Proxy(new Error('original'), {
-    getPrototypeOf() {
-      throw new Error('unreadable prototype')
-    }
-  })
+  const { contextStore, transport, wrapWs } = setup({ onError })
+  const failure = new Error('original')
   const hooks = wrapWs('/chat', {
     message(_ws, _message) {
+      // Any error can be logged, so the log fails on its context instead.
+      contextStore.peekContext = () => {
+        throw new Error('unreadable context')
+      }
       throw failure
     }
   })

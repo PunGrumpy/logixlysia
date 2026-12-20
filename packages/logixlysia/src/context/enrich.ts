@@ -79,7 +79,9 @@ const runPhase = <TInput>(
         reportEnricherError(new TypeError(ASYNC_ENRICHER_MESSAGE), onError)
         continue
       }
-      contextStore.mergeContext(key, fields)
+      // Copied first, so a field that throws when read is reported here; the
+      // store would merge a placeholder for it.
+      contextStore.mergeContext(key, { ...fields })
     } catch (error) {
       reportEnricherError(error, onError)
     }

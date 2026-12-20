@@ -74,6 +74,18 @@ describe('a thrown error with a field that cannot be read', () => {
     })
   })
 
+  test('is still logged when nothing on it can be read', async () => {
+    const { record, reported } = await throwAndRead(
+      new Proxy(new Error('broken'), { getPrototypeOf: refuse })
+    )
+
+    expect(reported).toEqual([])
+    expect(record?.level).toBe('ERROR')
+    // It could be a validation error, whose message quotes what was submitted,
+    // so it is logged as one and its own message is left out.
+    expect(record?.error?.message).toBe('Validation failed (request)')
+  })
+
   test('is still logged when it is a plain object', async () => {
     const { record, reported } = await throwAndRead(
       Object.defineProperty({ kept: 1 }, 'detail', {

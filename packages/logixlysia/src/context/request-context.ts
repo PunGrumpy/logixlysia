@@ -1,4 +1,5 @@
 import { copyPlain } from '../utils/copy-plain'
+import { UNSERIALIZABLE_TEXT } from '../utils/unserializable'
 
 export type ContextKey = Request | object
 
@@ -53,6 +54,14 @@ const defineField = (
   })
 }
 
+const readField = (source: Record<string, unknown>, field: string): unknown => {
+  try {
+    return source[field]
+  } catch {
+    return UNSERIALIZABLE_TEXT
+  }
+}
+
 /**
  * Plain objects on both sides merge into a fresh object, up to {@link MAX_MERGE_DEPTH}
  * levels deep; anything else replaces. Neither input is mutated, so the live bag is never
@@ -72,16 +81,40 @@ const mergeValue = (
   }
   const merged: Record<string, unknown> = {}
   for (const field of Object.keys(previous)) {
-    defineField(merged, field, previous[field])
+    defineField(merged, field, readField(previous, field))
   }
   for (const field of Object.keys(next)) {
-    defineField(
-      merged,
-      field,
-      mergeValue(readOwn(previous, field), next[field], depth + 1)
-    )
+    defineField(merged, field, mergeField(previous, next, field, depth + 1))
   }
   return merged
+}
+
+// A value that cannot be read, such as a revoked Proxy, must not throw into
+// the handler that logs it or cost the line.
+const mergeField = (
+  previous: Record<string, unknown>,
+  next: Record<string, unknown>,
+  field: string,
+  depth: number
+): unknown => {
+  try {
+    return mergeValue(readOwn(previous, field), next[field], depth)
+  } catch {
+    return UNSERIALIZABLE_TEXT
+  }
+}
+
+// Typed as a record, but callers pass runtime data such as a parsed body.
+const fieldsOf = (partial: unknown): string[] => {
+  try {
+    return typeof partial === 'object' &&
+      partial !== null &&
+      !Array.isArray(partial)
+      ? Object.keys(partial)
+      : []
+  } catch {
+    return []
+  }
 }
 
 const EMPTY_CONTEXT: Readonly<Record<string, unknown>> = Object.freeze({})
@@ -124,26 +157,17 @@ export const createRequestContextStore = (
       return bag ? { ...bag } : {}
     },
     mergeContext(key, partial) {
-      // Typed as a record, but callers pass runtime data such as a parsed body.
-      if (
-        typeof partial !== 'object' ||
-        partial === null ||
-        Array.isArray(partial) ||
-        Object.keys(partial).length === 0
-      ) {
+      const fields = fieldsOf(partial)
+      if (fields.length === 0) {
         return
       }
       const bag = getOrCreate(key)
       const pins = pinned.get(dispatchKey(key))
-      for (const field of Object.keys(partial)) {
+      for (const field of fields) {
         if (pins?.has(field)) {
           continue
         }
-        defineField(
-          bag,
-          field,
-          mergeValue(readOwn(bag, field), partial[field], 0)
-        )
+        defineField(bag, field, mergeField(bag, partial, field, 0))
       }
     },
     peekContext(key) {

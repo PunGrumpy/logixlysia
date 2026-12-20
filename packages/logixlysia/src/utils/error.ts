@@ -25,7 +25,7 @@ export const parseError = (error: unknown): string => {
       ? toText(error.message)
       : NON_ERROR_OBJECT_MESSAGE
   }
-  return String(error)
+  return String(readOrUnserializable(() => String(error)))
 }
 
 export interface StructuredError {
@@ -254,7 +254,7 @@ const copyStructuredErrorFields = (
 const MAX_CAUSE_DEPTH = 3
 const FIRST_SERVER_ERROR_STATUS = 500
 
-export const normalizeLoggedError = (
+const normalizeReadable = (
   error: unknown,
   logErrorPayload: boolean,
   maskFailureMessages = false,
@@ -280,7 +280,7 @@ export const normalizeLoggedError = (
     }
     safe.cause =
       cause instanceof Error || isStructuredError(cause) || isPlainObject(cause)
-        ? normalizeLoggedError(
+        ? normalizeReadable(
             cause,
             logErrorPayload,
             maskFailureMessages,
@@ -399,5 +399,17 @@ export const normalizeLoggedError = (
     }
   }
 
-  return { error: { message, value: String(error) }, message }
+  return { error: { message, value: message }, message }
+}
+
+/** The error as a record. It never throws, whatever `error` is. */
+export const normalizeLoggedError: typeof normalizeReadable = (...input) => {
+  try {
+    return normalizeReadable(...input)
+  } catch {
+    return {
+      error: { message: UNSERIALIZABLE_TEXT },
+      message: UNSERIALIZABLE_TEXT
+    }
+  }
 }
