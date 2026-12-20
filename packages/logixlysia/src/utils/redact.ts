@@ -1182,6 +1182,36 @@ const maskSensitiveQueryValues = (
     ? replaceSensitiveQueryValues(text, keys)
     : text
 
+/** A group of an address has at most four digits, so its colons are this close. */
+const IPV6_COLON_GAP = 5
+const IPV6_COLONS = 7
+
+/**
+ * Every address holds `::`, or seven colons with one to four digits between
+ * them. The address pattern tries every hex letter in the text, which made it
+ * the slowest rule on a stack trace, and a stack trace has neither.
+ */
+const mayHoldIpv6 = (text: string): boolean => {
+  let colons = 0
+  let last = -1
+  for (
+    let index = text.indexOf(':');
+    index !== -1;
+    index = text.indexOf(':', index + 1)
+  ) {
+    const isNear = colons > 0 && index - last <= IPV6_COLON_GAP
+    if (isNear && index - last === 1) {
+      return true
+    }
+    colons = isNear ? colons + 1 : 1
+    if (colons === IPV6_COLONS) {
+      return true
+    }
+    last = index
+  }
+  return false
+}
+
 export const redactString = (
   text: string,
   patterns?: readonly RegExp[],
@@ -1234,8 +1264,7 @@ export const redactString = (
   if (DIGIT_DOT_DIGIT_REGEX.test(result)) {
     result = result.replaceAll(IPV4_REGEX, REDACTED_TEXT)
   }
-  // Every match contains `:`.
-  if (result.includes(':')) {
+  if (mayHoldIpv6(result)) {
     result = result.replaceAll(IPV6_REGEX, REDACTED_TEXT)
   }
   // Every match starts with two capitals and two digits. Before the card scan:
