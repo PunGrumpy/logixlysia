@@ -15,8 +15,13 @@ const plugin = (transport: MemoryTransport) =>
     }
   })
 
-const work = async (outcome: string): Promise<Response | string> => {
-  await Bun.sleep(HANDLER_MS)
+const work = async (
+  outcome: string,
+  ms = HANDLER_MS
+): Promise<Response | string> => {
+  if (ms > 0) {
+    await Bun.sleep(ms)
+  }
   if (outcome === 'reject') {
     throw new Error('late failure')
   }
@@ -48,6 +53,34 @@ const mounts = [
     label: 'on a second instance'
   }
 ]
+
+test.each([
+  { ms: 0, outcome: 'response' },
+  { ms: 10, outcome: 'response' },
+  { ms: 10, outcome: 'reject' },
+  { ms: 60_000, outcome: 'response' }
+])(
+  'a mapResponse that answers instead of the promise decides the line ($outcome after $ms ms)',
+  async ({ ms, outcome }) => {
+    const transport = createMemoryTransport()
+    const app = new Elysia().group('', group =>
+      group
+        .use(plugin(transport))
+        .mapResponse(() => new Response('mapped', { status: 202 }))
+        .get('/slow', ({ query }) =>
+          query.skip ? 'skipped' : work(outcome, ms)
+        )
+    )
+    const response = await app.handle(new Request('http://localhost/slow'))
+    const record = await transport.waitFor(() => true)
+    await Bun.sleep(HANDLER_MS)
+
+    expect(response.status).toBe(202)
+    expect(transport.records).toHaveLength(1)
+    expect(record).toMatchObject({ level: 'INFO', status: 202 })
+    expect(record.error).toBeUndefined()
+  }
+)
 
 describe.each(mounts)(
   'a handler Elysia does not await, $label',

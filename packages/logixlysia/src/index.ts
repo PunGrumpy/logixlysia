@@ -233,8 +233,10 @@ interface RequestRecord {
   finalFlushHandedOff: boolean
   lateFlushQueued: boolean
   log?: RequestScopedLogger
-  /** The handler's promise is still running, and the line waits for it. */
-  handlerPending?: boolean
+  /** The promise a handler returned unawaited; the line waits for it. */
+  pendingHandler?: Promise<unknown>
+  /** Elysia has sent that promise on, with no `mapResponse` in its place. */
+  pendingAnswers?: boolean
   phase: 'open' | 'streaming' | 'closed'
   scopeOpen: boolean
   seenByWrap: boolean
@@ -369,6 +371,16 @@ const takesOverResponse = (first: unknown): boolean =>
 type RunInScope = <T>(pull: () => T) => T
 
 const runUnscoped: RunInScope = pull => pull()
+
+/** Resolves once Elysia has run the `afterResponse` hooks of this turn. */
+const afterResponseHooks = (): Promise<void> => {
+  const { promise, resolve }: PromiseWithResolvers<void> =
+    Promise.withResolvers()
+  setImmediate(() => {
+    setImmediate(resolve)
+  })
+  return promise
+}
 
 const runInLoggerScope =
   (logger: RequestScopedLogger): RunInScope =>
@@ -1108,7 +1120,8 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
   /**
    * Elysia decides from a handler's source whether to await it, so one that
    * returns a promise from a branch reaches the hooks still running. The
-   * server awaits it and answers a rejection with a 500 no hook sees.
+   * server awaits it and answers a rejection with a 500 no hook sees. When a
+   * `mapResponse` answers in its place, `onAfterResponse` writes the line.
    */
   const finishWhenSettled = async (
     request: Request,
@@ -1116,17 +1129,27 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     set: { headers: object; status?: number | string },
     pending: Promise<unknown>
   ): Promise<void> => {
-    record.handlerPending = true
+    record.pendingHandler = pending
     claimLine(record, set.headers)
     exitRequestScope(request)
     let status = SERVER_ERROR_STATUS
     let headers: Headers | undefined
+    let failure: unknown
     try {
       const handled = await pending
       status = resolveHandledStatus(set.status, handled)
       headers = handled instanceof Response ? handled.headers : undefined
     } catch (error) {
-      record.error = error
+      failure = error
+    }
+    if (record.pendingAnswers !== true) {
+      await afterResponseHooks()
+    }
+    if (record.phase === 'closed') {
+      return
+    }
+    if (failure !== undefined) {
+      record.error = failure
     }
     finishRequest(request, record, status, headers)
   }
@@ -1463,14 +1486,17 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     .onAfterResponse(context => {
       const { request, response, responseValue, set } = context
       const record = previousBySet.get(set) ?? openRecord(request)
-      if (
-        record.seenByWrap ||
-        record.handlerPending === true ||
-        record.phase === 'closed'
-      ) {
+      if (record.seenByWrap || record.phase === 'closed') {
         return
       }
       const answered = responseValue ?? response
+      if (
+        record.pendingHandler !== undefined &&
+        record.pendingHandler === answered
+      ) {
+        record.pendingAnswers = true
+        return
+      }
       // An exit that reached neither hook above (a resolve short-circuit, or an
       // error an earlier app-wide onError answered). Elysia 1.x leaves its
       // `status` helper on `context.error` when nothing was thrown.
