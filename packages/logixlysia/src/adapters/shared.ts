@@ -1429,8 +1429,18 @@ export const createBatchQueue = (input: {
     }
   }
 
+  /**
+   * No waiting entry ranks below this. Entries that leave can only raise the
+   * real minimum, so the bound stays true without being updated for them.
+   */
+  let quietestBound = Number.POSITIVE_INFINITY
+
   /** Drops the oldest entry at the quietest waiting level when `level` outranks it. */
   const evictQuieter = (level: LogLevel): boolean => {
+    // Without this, a full queue of errors is read whole for each new error.
+    if (levelRank(level) <= quietestBound) {
+      return false
+    }
     let quietest = Number.POSITIVE_INFINITY
     let index = -1
     for (const [position, waiting] of buffer.entries()) {
@@ -1440,6 +1450,7 @@ export const createBatchQueue = (input: {
         index = position
       }
     }
+    quietestBound = quietest
     if (index === -1 || levelRank(level) <= quietest) {
       return false
     }
@@ -1473,7 +1484,10 @@ export const createBatchQueue = (input: {
         return
       }
     }
-    buffer.push(entry)
+    quietestBound = Math.min(quietestBound, levelRank(entry.level))
+    // Copied once the entry has a place: during an outage most have none, and
+    // the copy is the expensive part of logging.
+    buffer.push({ ...entry, meta: snapshotMeta(entry.meta) })
     holdBeforeExit(held)
     if (!timer) {
       armTimer()
@@ -1720,7 +1734,7 @@ export const createAdapterTransport = (
       queue.push({
         level,
         message,
-        meta: snapshotMeta(meta ?? {}),
+        meta: meta ?? {},
         timestamp: entryTime(details?.time)
       }),
     minLevel
