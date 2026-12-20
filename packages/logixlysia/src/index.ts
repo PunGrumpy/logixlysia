@@ -233,6 +233,8 @@ interface RequestRecord {
   finalFlushHandedOff: boolean
   lateFlushQueued: boolean
   log?: RequestScopedLogger
+  /** The handler's promise is still running, and the line waits for it. */
+  handlerPending?: boolean
   phase: 'open' | 'streaming' | 'closed'
   scopeOpen: boolean
   seenByWrap: boolean
@@ -1103,6 +1105,32 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     exitRequestScope(request)
   }
 
+  /**
+   * Elysia decides from a handler's source whether to await it, so one that
+   * returns a promise from a branch reaches the hooks still running. The
+   * server awaits it and answers a rejection with a 500 no hook sees.
+   */
+  const finishWhenSettled = async (
+    request: Request,
+    record: RequestRecord,
+    set: { headers: object; status?: number | string },
+    pending: Promise<unknown>
+  ): Promise<void> => {
+    record.handlerPending = true
+    claimLine(record, set.headers)
+    exitRequestScope(request)
+    let status = SERVER_ERROR_STATUS
+    let headers: Headers | undefined
+    try {
+      const handled = await pending
+      status = resolveHandledStatus(set.status, handled)
+      headers = handled instanceof Response ? handled.headers : undefined
+    } catch (error) {
+      record.error = error
+    }
+    finishRequest(request, record, status, headers)
+  }
+
   const closeUnwrappedLater = (
     request: Request,
     record: RequestRecord,
@@ -1389,6 +1417,10 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       const handled = responseValue ?? response
       const record = openRecord(request)
       if (!record.seenByWrap) {
+        if (handled instanceof Promise) {
+          finishWhenSettled(request, record, set, handled)
+          return
+        }
         finishUnwrapped(
           request,
           record,
@@ -1431,7 +1463,11 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     .onAfterResponse(context => {
       const { request, response, responseValue, set } = context
       const record = previousBySet.get(set) ?? openRecord(request)
-      if (record.seenByWrap || record.phase === 'closed') {
+      if (
+        record.seenByWrap ||
+        record.handlerPending === true ||
+        record.phase === 'closed'
+      ) {
         return
       }
       const answered = responseValue ?? response
