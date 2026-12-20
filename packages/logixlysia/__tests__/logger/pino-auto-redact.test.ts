@@ -773,3 +773,44 @@ describe('redactKeys that pino cannot take as written', () => {
     expect(parsed(lines)).toEqual([{ dotted: { key: MASK }, level: 30 }])
   })
 })
+
+describe('a URL given to store.pino', () => {
+  const address = 'https://example.com/path?page=2'
+
+  test.each([
+    { label: 'a field', logged: () => ({ target: new URL(address) }) },
+    {
+      label: 'a nested field',
+      logged: () => ({ request: { target: new URL(address) } })
+    },
+    { label: 'an array', logged: () => ({ targets: [new URL(address)] }) },
+    { label: 'the logged object', logged: () => new URL(address) }
+  ])('is printed as it is without autoRedact ($label)', ({ logged }) => {
+    const run = (log: Pino): void => log.info(logged(), 'visit')
+
+    expect(viaPlugin({}, run)).toEqual(viaPlugin({ autoRedact: false }, run))
+  })
+
+  test('is printed beside a masked key', () => {
+    const lines = viaPlugin({}, log =>
+      log.info({ password: FAKE, target: new URL(address) })
+    )
+
+    expect(parsed(lines)).toEqual([
+      { level: 30, password: MASK, target: address }
+    ])
+  })
+
+  test('is masked under a sensitive key', () => {
+    const lines = viaPlugin({}, log => log.info({ token: new URL(address) }))
+
+    expect(parsed(lines)).toEqual([{ level: 30, token: MASK }])
+  })
+
+  test('leaves the logged object as it was', () => {
+    const logged = { target: new URL(address) }
+    viaPlugin({}, log => log.info(logged))
+
+    expect(logged.target).toBeInstanceOf(URL)
+  })
+})
