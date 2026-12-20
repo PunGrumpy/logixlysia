@@ -203,6 +203,7 @@ const isFulfilled = <T>(
 
 const cleanupRotated = async (
   filePath: string,
+  justRotated: string,
   retention: { type: 'count' | 'time'; value: number },
   onError?: RotationErrorReporter,
   waiting: ReadonlySet<string> = new Set()
@@ -231,8 +232,15 @@ const cleanupRotated = async (
     if (stats.length <= retention.value) {
       return
     }
-    stats.sort(newestFirst)
-    toDelete = stats.slice(retention.value)
+    // The file just rotated is the newest whatever its mtime says: after the
+    // clock is set back, older archives are dated later than it.
+    const others = stats.filter(
+      ({ path }) =>
+        path.replace(GZ_SUFFIX_REGEX, '') !== justRotated ||
+        rotationOrder(path) === undefined
+    )
+    others.sort(newestFirst)
+    toDelete = others.slice(retention.value - (stats.length - others.length))
   } else {
     const now = Date.now()
     toDelete = stats.filter(({ stat }) => now - stat.mtimeMs > retention.value)
@@ -267,7 +275,7 @@ const archiveRotated = async (
   waiting.delete(rotated)
   if (config.maxFiles !== undefined) {
     const retention = parseRetention(config.maxFiles)
-    await cleanupRotated(filePath, retention, onError, waiting)
+    await cleanupRotated(filePath, rotated, retention, onError, waiting)
   }
 }
 

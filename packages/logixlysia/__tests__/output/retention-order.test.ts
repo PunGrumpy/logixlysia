@@ -93,3 +93,40 @@ describe('count retention with equal mtimes', () => {
     }
   )
 })
+
+describe('count retention after the clock is set back', () => {
+  let dir: string
+
+  beforeEach(async () => {
+    dir = await createTempDir()
+  })
+
+  afterEach(async () => {
+    await removeTempDir(dir)
+  })
+
+  test.each([{ compress: false }, { compress: true }])(
+    'keeps the file just rotated over archives dated in the future (compress: $compress)',
+    async ({ compress }) => {
+      const filePath = path.join(dir, 'app.log')
+      const future = Math.floor(Date.now() / 1000) + 3600
+      const names = [`app.log.${STAMP}-2000`, `app.log.${STAMP}-3000`]
+      for (const [index, name] of names.entries()) {
+        writeFileSync(path.join(dir, name), name)
+        utimesSync(path.join(dir, name), future + index, future + index)
+      }
+      // A reboot restarts the counter behind the suffix, so it is lower here.
+      const rotated = `app.log.${STAMP}-1000`
+      writeFileSync(path.join(dir, rotated), rotated)
+
+      queueArchive(filePath, path.join(dir, rotated), { compress, maxFiles: 2 })
+      await archivesSettled(filePath)
+
+      const remaining = await fs.readdir(dir)
+      expect(remaining.toSorted()).toEqual([
+        compress ? `${rotated}.gz` : rotated,
+        `app.log.${STAMP}-3000`
+      ])
+    }
+  )
+})
