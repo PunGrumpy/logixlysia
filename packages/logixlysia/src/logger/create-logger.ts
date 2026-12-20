@@ -558,9 +558,8 @@ const formatEntriesToTreeLines = (
   return lines
 }
 
-// Skips the function name up to its opening paren, then takes everything to
-// `:line:col`, so a directory name with a space survives.
-const FRAME_LOCATION_REGEX = /^at (?:[^(]*\()?(?<location>.+?:\d+:\d+)\)?$/u
+const FRAME_START = 'at '
+const FRAME_LINE_AND_COLUMN_REGEX = /:\d+:\d+(?=\)?$)/u
 const PATH_SEPARATORS = ['/', '\\'] as const
 const FILE_URL_PREFIX = 'file://'
 const MAX_LOCATION_LENGTH = 256
@@ -583,11 +582,26 @@ const relativeToCwd = (location: string): string => {
   return location
 }
 
+// Skips the function name up to its opening paren, then takes everything to
+// `:line:col`, so a directory name with a space survives. The end is found
+// first: an error message can start a line with `at ` too, and one pattern for
+// the whole line takes quadratic time on a long one.
 const frameLocation = (line: string): string | undefined => {
-  const location = FRAME_LOCATION_REGEX.exec(line.trim())?.groups?.location
-  if (location === undefined) {
+  const frame = line.trim()
+  if (!frame.startsWith(FRAME_START)) {
     return
   }
+  const end = FRAME_LINE_AND_COLUMN_REGEX.exec(frame)
+  if (end === null) {
+    return
+  }
+  const afterParen = frame.indexOf('(') + 1
+  const start =
+    afterParen > 0 && afterParen < end.index ? afterParen : FRAME_START.length
+  if (start >= end.index) {
+    return
+  }
+  const location = frame.slice(start, end.index + end[0].length)
   return location.startsWith(FILE_URL_PREFIX)
     ? location.slice(FILE_URL_PREFIX.length)
     : location

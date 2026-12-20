@@ -55,18 +55,21 @@ const JWT_REGEX = new RegExp(
  * (`/page;jsessionid=…`) and a fragment (`#access_token=…`) are read like a
  * query. A query name may hold `/` (`?config/db.password=…`), but a name after
  * `#` or `;` may not, so a hash route or a URL after a `;` is not read as one.
+ * The name is read in a lookahead and matched again by reference, so the
+ * pattern never gives characters back. JavaScriptCore takes quadratic time to
+ * do that in text outside Latin-1, such as a long Thai word.
  * The value is left out of the match: a harmless value can hold a whole URL
  * with its own query (`?next=/cb?token=…`), so the scan goes on right after
  * `=`.
  */
 const QUERY_NAME_REGEX =
-  /(?:[?&](?<name>[^\s=&;#?"'<>]+)|[;#](?<pathName>[^\s=&;#?"'<>/]+))=/gu
+  /(?:[?&](?=(?<name>[^\s=&;#?"'<>]+))\k<name>|[;#](?=(?<pathName>[^\s=&;#?"'<>/]+))\k<pathName>)=/gu
 /**
  * The first name of form pairs (`grant_type=…&client_secret=…`), which has
  * no separator before it. Only checked in text that holds a `&`. A field
  * name holds no `/` or `:`, so a URL that starts the text is not read as one.
  */
-const FORM_FIRST_NAME_REGEX = /^[^\s=&;#?"'<>/:]+=/u
+const FORM_FIRST_NAME_REGEX = /^(?=(?<name>[^\s=&;#?"'<>/:]+))\k<name>=/u
 const PAIR_SEPARATOR_REGEX = /[?&;#]/u
 /**
  * A sensitive value, read from right after its `=` up to the next separator.
@@ -88,9 +91,11 @@ const TOKEN_MARK_REGEX = /[\s?#]/gu
  * URL); a password is a secret whatever it looks like. The scheme in front is
  * checked by `endsWithUrlScheme` instead of matched here: a pattern that
  * starts with `[a-z][a-z0-9+.-]*` retries from every letter of a long word,
- * which is quadratic in the word's length.
+ * which is quadratic in the word's length. The lookaheads are there for the
+ * reason given on `QUERY_NAME_REGEX`.
  */
-const URL_PASSWORD_REGEX = /(?<prefix>:\/\/[^\s/?#@:]*:)[^\s/?#@]+@/gu
+const URL_PASSWORD_REGEX =
+  /(?<prefix>:\/\/(?=(?<user>[^\s/?#@:]*))\k<user>:)(?=(?<password>[^\s/?#@]+))\k<password>@/gu
 const URL_SCHEME_LETTER_REGEX = /[a-z]/iu
 const URL_SCHEME_MARK_REGEX = /[\d+.-]/u
 const HTTP_TOKEN_CHAR_SOURCE = String.raw`[\w\-.~+/]`
@@ -552,20 +557,23 @@ const CARD_NETWORKS: readonly CardNetwork[] = [
   }
 ]
 
-/** Whether `digits[from, to)` has a card network's prefix and length. */
-const hasCardNetworkShape = (
-  digits: string,
-  from: number,
-  to: number
-): boolean =>
-  CARD_NETWORKS.some(
-    network =>
-      network.lengths.includes(to - from) &&
-      network.prefixes.some(([first, last]) => {
-        const prefix = digits.slice(from, from + first.length)
-        return prefix >= first && prefix <= last
-      })
+/** Both ends of every prefix range start with the same digit. */
+const CARD_FIRST_DIGITS: ReadonlySet<string> = new Set(
+  CARD_NETWORKS.flatMap(network =>
+    network.prefixes.map(([first]) => first.charAt(0))
   )
+)
+
+/** The networks whose cards can start with the digits at `from`. */
+const cardNetworksAt = (digits: string, from: number): CardNetwork[] =>
+  CARD_FIRST_DIGITS.has(digits.charAt(from))
+    ? CARD_NETWORKS.filter(network =>
+        network.prefixes.some(([first, last]) => {
+          const prefix = digits.slice(from, from + first.length)
+          return prefix >= first && prefix <= last
+        })
+      )
+    : []
 
 interface DigitRun {
   /** Every digit of the run, separators dropped. */
@@ -586,6 +594,13 @@ const lastGroupOfCard = (run: DigitRun, first: number): number => {
   while ((run.digitsThrough[last + 1] ?? Infinity) - from <= PAN_MAX_LEN) {
     last += 1
   }
+  if ((run.digitsThrough[last] ?? 0) - from < PAN_MIN_LEN) {
+    return -1
+  }
+  const networks = cardNetworksAt(run.digits, from)
+  if (networks.length === 0) {
+    return -1
+  }
   for (; last >= first; last -= 1) {
     const to = run.digitsThrough[last] ?? 0
     const length = to - from
@@ -594,8 +609,8 @@ const lastGroupOfCard = (run: DigitRun, first: number): number => {
     }
     if (
       length <= PAN_MAX_LEN &&
-      passesLuhn(run.digits, from, to) &&
-      hasCardNetworkShape(run.digits, from, to)
+      networks.some(network => network.lengths.includes(length)) &&
+      passesLuhn(run.digits, from, to)
     ) {
       return last
     }
@@ -1252,7 +1267,14 @@ export const redactString = (
   if (result.includes('://')) {
     result = result.replaceAll(
       URL_PASSWORD_REGEX,
-      (match: string, prefix: string, offset: number, whole: string) =>
+      (
+        match: string,
+        prefix: string,
+        _user: string,
+        _password: string,
+        offset: number,
+        whole: string
+      ) =>
         endsWithUrlScheme(whole, offset) ? `${prefix}${REDACTED_TEXT}@` : match
     )
   }
