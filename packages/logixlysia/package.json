@@ -119,6 +119,7 @@
   },
   "scripts": {
     "build": "bunup",
+    "chaos": "bun scripts/chaos/run.ts",
     "clean": "git clean -fdx .turbo dist node_modules coverage",
     "dev": "bunup --watch",
     "test": "bun test --coverage",
