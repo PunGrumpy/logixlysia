@@ -1,3 +1,6 @@
+import { copyPlain } from '../utils/copy-plain'
+import { UNSERIALIZABLE_TEXT } from '../utils/unserializable'
+
 export type ContextKey = Request | object
 
 export interface RequestContextStore {
@@ -34,8 +37,24 @@ const isPlainObject = (value: unknown): value is Record<string, unknown> => {
   return proto === Object.prototype || proto === null
 }
 
-const readOwn = (source: Record<string, unknown>, field: string): unknown =>
-  Object.hasOwn(source, field) ? source[field] : undefined
+// Not `readOrUnserializable`: this runs for every field of every merge, and a
+// closure for each one shows in the benchmark.
+const readField = (source: Record<string, unknown>, field: string): unknown => {
+  try {
+    return source[field]
+  } catch {
+    return UNSERIALIZABLE_TEXT
+  }
+}
+
+/** `undefined` also when `value` cannot be read, such as a revoked Proxy. */
+const plainFieldsOf = (value: unknown): string[] | undefined => {
+  try {
+    return isPlainObject(value) ? Object.keys(value) : undefined
+  } catch {
+    return undefined
+  }
+}
 
 // defineProperty, not assignment: a `__proto__` key must become an own property.
 const defineField = (
@@ -61,25 +80,49 @@ const mergeValue = (
   next: unknown,
   depth: number
 ): unknown => {
-  if (
-    depth >= MAX_MERGE_DEPTH ||
-    !isPlainObject(previous) ||
-    !isPlainObject(next)
-  ) {
+  if (depth >= MAX_MERGE_DEPTH) {
+    return next
+  }
+  const previousFields = plainFieldsOf(previous)
+  // Most fields are new, so `next` is listed only when there is a merge.
+  const nextFields =
+    previousFields === undefined ? undefined : plainFieldsOf(next)
+  if (previousFields === undefined || nextFields === undefined) {
     return next
   }
   const merged: Record<string, unknown> = {}
-  for (const field of Object.keys(previous)) {
-    defineField(merged, field, previous[field])
-  }
-  for (const field of Object.keys(next)) {
+  for (const field of previousFields) {
     defineField(
       merged,
       field,
-      mergeValue(readOwn(previous, field), next[field], depth + 1)
+      readField(previous as Record<string, unknown>, field)
+    )
+  }
+  for (const field of nextFields) {
+    defineField(
+      merged,
+      field,
+      mergeValue(
+        Object.hasOwn(merged, field) ? merged[field] : undefined,
+        readField(next as Record<string, unknown>, field),
+        depth + 1
+      )
     )
   }
   return merged
+}
+
+// Typed as a record, but callers pass runtime data such as a parsed body.
+const fieldsOf = (partial: unknown): string[] => {
+  try {
+    return typeof partial === 'object' &&
+      partial !== null &&
+      !Array.isArray(partial)
+      ? Object.keys(partial)
+      : []
+  } catch {
+    return []
+  }
 }
 
 const EMPTY_CONTEXT: Readonly<Record<string, unknown>> = Object.freeze({})
@@ -122,25 +165,24 @@ export const createRequestContextStore = (
       return bag ? { ...bag } : {}
     },
     mergeContext(key, partial) {
-      // Typed as a record, but callers pass runtime data such as a parsed body.
-      if (
-        typeof partial !== 'object' ||
-        partial === null ||
-        Array.isArray(partial) ||
-        Object.keys(partial).length === 0
-      ) {
+      const fields = fieldsOf(partial)
+      if (fields.length === 0) {
         return
       }
       const bag = getOrCreate(key)
       const pins = pinned.get(dispatchKey(key))
-      for (const field of Object.keys(partial)) {
+      for (const field of fields) {
         if (pins?.has(field)) {
           continue
         }
         defineField(
           bag,
           field,
-          mergeValue(readOwn(bag, field), partial[field], 0)
+          mergeValue(
+            Object.hasOwn(bag, field) ? bag[field] : undefined,
+            readField(partial, field),
+            0
+          )
         )
       }
     },
@@ -191,45 +233,6 @@ export const mergeLogDataContext = (
   return { ...data, context: mergedContext }
 }
 
-const MAX_COPY_DEPTH = 64
-
-/**
- * Copies plain objects and arrays, keeping shared and circular references
- * shared. Anything else (an Error, a Date, a class instance, a function) is
- * kept as it is, so the formatters still see its type.
- */
-const copyPlain = (
-  value: unknown,
-  copies: Map<object, unknown>,
-  depth: number
-): unknown => {
-  if (typeof value !== 'object' || value === null || depth >= MAX_COPY_DEPTH) {
-    return value
-  }
-  const known = copies.get(value)
-  if (known !== undefined) {
-    return known
-  }
-  if (Array.isArray(value)) {
-    const items: unknown[] = []
-    copies.set(value, items)
-    for (const item of value) {
-      items.push(copyPlain(item, copies, depth + 1))
-    }
-    return items
-  }
-  if (!isPlainObject(value)) {
-    return value
-  }
-  const fields: Record<string, unknown> =
-    Object.getPrototypeOf(value) === null ? Object.create(null) : {}
-  copies.set(value, fields)
-  for (const field of Object.keys(value)) {
-    defineField(fields, field, copyPlain(value[field], copies, depth + 1))
-  }
-  return fields
-}
-
 /**
  * The record as it stands now, for a line written later: the data merged with
  * the request's context, copied so that neither a later `mergeContext` nor the
@@ -239,7 +242,4 @@ export const captureLogData = (
   data: Record<string, unknown>,
   accumulated: Readonly<Record<string, unknown>>
 ): Record<string, unknown> =>
-  copyPlain(mergeLogDataContext(data, accumulated), new Map(), 0) as Record<
-    string,
-    unknown
-  >
+  copyPlain(mergeLogDataContext(data, accumulated)) as Record<string, unknown>

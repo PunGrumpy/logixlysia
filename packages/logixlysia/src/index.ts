@@ -46,7 +46,12 @@ import {
 import type { ResolvedRequestIdConfig } from './middleware/request-id'
 import { closeTransports } from './output'
 import { closeAllFileSinks } from './output/file-sink'
-import { flushAll, shutdownWithin, startDeadline } from './output/shutdown'
+import {
+  flushAll,
+  holdFlushes,
+  shutdownWithin,
+  startDeadline
+} from './output/shutdown'
 import { resolveAccessLineFilter } from './sampling/access-line'
 import { elapsedMs } from './utils/duration'
 import { normalizeLoggedError } from './utils/error'
@@ -233,6 +238,8 @@ interface RequestRecord {
   finalFlushHandedOff: boolean
   lateFlushQueued: boolean
   log?: RequestScopedLogger
+  /** The promise a handler returned unawaited; the line waits for it. */
+  pendingHandler?: Promise<unknown>
   phase: 'open' | 'streaming' | 'closed'
   scopeOpen: boolean
   seenByWrap: boolean
@@ -367,6 +374,16 @@ const takesOverResponse = (first: unknown): boolean =>
 type RunInScope = <T>(pull: () => T) => T
 
 const runUnscoped: RunInScope = pull => pull()
+
+/** Resolves once Elysia has run the `afterResponse` hooks of this turn. */
+const afterResponseHooks = (): Promise<void> => {
+  const { promise, resolve }: PromiseWithResolvers<void> =
+    Promise.withResolvers()
+  setImmediate(() => {
+    setImmediate(resolve)
+  })
+  return promise
+}
 
 const runInLoggerScope =
   (logger: RequestScopedLogger): RunInScope =>
@@ -1103,6 +1120,42 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     exitRequestScope(request)
   }
 
+  /**
+   * Elysia decides from a handler's source whether to await it, so one that
+   * returns a promise from a branch reaches the hooks still running. The
+   * server awaits it and answers a rejection with a 500 no hook sees. When a
+   * `mapResponse` answers in its place, `onAfterResponse` writes the line.
+   */
+  const finishWhenSettled = async (
+    request: Request,
+    record: RequestRecord,
+    set: { headers: object; status?: number | string },
+    pending: Promise<unknown>
+  ): Promise<void> => {
+    record.pendingHandler = pending
+    const hooksRan = holdFlushes(afterResponseHooks())
+    claimLine(record, set.headers)
+    exitRequestScope(request)
+    let status = SERVER_ERROR_STATUS
+    let headers: Headers | undefined
+    let failure: unknown
+    try {
+      const handled = await pending
+      status = resolveHandledStatus(set.status, handled)
+      headers = handled instanceof Response ? handled.headers : undefined
+    } catch (error) {
+      failure = error
+    }
+    await hooksRan
+    if (record.phase === 'closed') {
+      return
+    }
+    if (failure !== undefined) {
+      record.error = failure
+    }
+    finishRequest(request, record, status, headers)
+  }
+
   const closeUnwrappedLater = (
     request: Request,
     record: RequestRecord,
@@ -1389,6 +1442,10 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       const handled = responseValue ?? response
       const record = openRecord(request)
       if (!record.seenByWrap) {
+        if (handled instanceof Promise) {
+          finishWhenSettled(request, record, set, handled)
+          return
+        }
         finishUnwrapped(
           request,
           record,
@@ -1435,6 +1492,12 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
         return
       }
       const answered = responseValue ?? response
+      if (
+        record.pendingHandler !== undefined &&
+        record.pendingHandler === answered
+      ) {
+        return
+      }
       // An exit that reached neither hook above (a resolve short-circuit, or an
       // error an earlier app-wide onError answered). Elysia 1.x leaves its
       // `status` helper on `context.error` when nothing was thrown.

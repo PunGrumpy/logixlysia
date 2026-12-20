@@ -1,7 +1,10 @@
-const CIRCULAR_REF = '[Circular]'
-const DEPTH_TEXT = '[Depth]'
+import {
+  CIRCULAR_TEXT,
+  DEPTH_TEXT,
+  UNSERIALIZABLE_TEXT
+} from './unserializable'
+
 const MAX_DEPTH = 64
-const UNSERIALIZABLE_TEXT = '[Unserializable]'
 const UNSERIALIZABLE = `"${UNSERIALIZABLE_TEXT}"`
 
 /**
@@ -173,7 +176,7 @@ const stringifyWithReplacer = (value: unknown, isolate: boolean): string => {
           seen.delete(levels.pop()?.origin)
         }
         if (seen.has(current)) {
-          return CIRCULAR_REF
+          return CIRCULAR_TEXT
         }
         if (levels.length >= MAX_DEPTH) {
           return DEPTH_TEXT

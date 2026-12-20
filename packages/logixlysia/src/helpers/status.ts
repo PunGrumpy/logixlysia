@@ -44,17 +44,7 @@ export interface StatusResponseLike {
   response: unknown
 }
 
-/**
- * Reads a `status()` result from either Elysia line: 1.x builds an
- * `ElysiaCustomStatusResponse` with `code`, 2.x an `ElysiaStatus` with
- * `status` and no `response` for a bodiless code. Matched by the class name
- * Elysia's own `mapResponse` checks rather than by `instanceof`, so it still
- * works when the app resolves a second copy of Elysia, and a plain object
- * with the same keys (an API envelope, say) never matches.
- */
-export const asStatusResponse = (
-  value: unknown
-): StatusResponseLike | undefined => {
+const readStatusResponse = (value: unknown): StatusResponseLike | undefined => {
   if (typeof value !== 'object' || value === null || value instanceof Error) {
     return
   }
@@ -74,6 +64,24 @@ export const asStatusResponse = (
   }
   if (className === 'ElysiaStatus' && typeof fields.status === 'number') {
     return { code: fields.status, response: fields.response }
+  }
+}
+
+/**
+ * Reads a `status()` result from either Elysia line: 1.x builds an
+ * `ElysiaCustomStatusResponse` with `code`, 2.x an `ElysiaStatus` with
+ * `status` and no `response` for a bodiless code. Matched by the class name
+ * Elysia's own `mapResponse` checks rather than by `instanceof`, so it still
+ * works when the app resolves a second copy of Elysia, and a plain object
+ * with the same keys (an API envelope, say) never matches.
+ */
+export const asStatusResponse = (
+  value: unknown
+): StatusResponseLike | undefined => {
+  try {
+    return readStatusResponse(value)
+  } catch {
+    // A thrown value that cannot be read is not a `status()` result.
   }
 }
 

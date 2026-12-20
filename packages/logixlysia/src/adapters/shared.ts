@@ -6,7 +6,9 @@ import { REDACTED_TEXT } from '../utils/redact'
 import { describeFailure } from '../utils/report'
 import { sanitizeLogText } from '../utils/sanitize'
 import { settle } from '../utils/settle'
+import { settlesBefore } from '../utils/settles-before'
 import { jobPathOfRecord } from '../utils/synthetic-request'
+import { UNSERIALIZABLE_TEXT } from '../utils/unserializable'
 
 export const OTEL_SEVERITY: Record<LogLevel, number> = {
   DEBUG: 5,
@@ -158,8 +160,6 @@ export interface LogEntry {
   timestamp: Date
 }
 
-const UNSERIALIZABLE_TEXT = '[Unserializable]'
-
 const snapshotValue = (value: unknown): unknown => {
   const json = stringifyForLog(value)
   if (json === '') {
@@ -181,6 +181,11 @@ export const snapshotMeta = (
   // fromEntries defines own properties, so an own `__proto__` key in the
   // logged data stays a key instead of reaching the setter.
   return Object.fromEntries(entries)
+}
+
+export const recordService = (entry: LogEntry): string | undefined => {
+  const { service } = entry.meta
+  return typeof service === 'string' && service !== '' ? service : undefined
 }
 
 export const stripTrailingSlashes = (url: string): string => {
@@ -249,7 +254,8 @@ interface Endpoint {
   url: string
 }
 
-const decodeUserinfo = (value: string): string => {
+/** The raw value when it is not valid percent-encoding. */
+export const decodeOrKeep = (value: string): string => {
   try {
     return decodeURIComponent(value)
   } catch {
@@ -263,7 +269,7 @@ const splitCredentials = (url: string): Endpoint => {
   if (!(parsed.username || parsed.password)) {
     return { url }
   }
-  const credentials = `${decodeUserinfo(parsed.username)}:${decodeUserinfo(parsed.password)}`
+  const credentials = `${decodeOrKeep(parsed.username)}:${decodeOrKeep(parsed.password)}`
   parsed.username = ''
   parsed.password = ''
   return {
@@ -709,32 +715,6 @@ interface DrainCaller {
    */
   explicit: boolean
   waiting: boolean
-}
-
-/**
- * Waits for `work` until `signal` aborts, and tells whether `work` settled
- * first. A rejection of `work` before the abort passes through.
- */
-const settlesBefore = async (
-  work: Promise<void>,
-  signal: AbortSignal | undefined
-): Promise<boolean> => {
-  if (!signal) {
-    await work
-    return true
-  }
-  if (signal.aborted) {
-    return false
-  }
-  const { promise: aborted, resolve }: PromiseWithResolvers<boolean> =
-    Promise.withResolvers()
-  const stop = (): void => resolve(false)
-  signal.addEventListener('abort', stop, { once: true })
-  try {
-    return await Promise.race([work.then(() => true), aborted])
-  } finally {
-    signal.removeEventListener('abort', stop)
-  }
 }
 
 export const createQueueReporter = (
@@ -1430,51 +1410,90 @@ export const createBatchQueue = (input: {
     }
   }
 
-  /** Drops the oldest entry at the quietest waiting level when `level` outranks it. */
-  const evictQuieter = (level: LogLevel): boolean => {
+  /**
+   * No waiting entry ranks below this. Entries that leave can only raise the
+   * real minimum, so the bound stays true without being updated for them.
+   */
+  let quietestBound = Number.POSITIVE_INFINITY
+
+  /** Where the oldest entry at the quietest waiting level is, when `level` outranks it. */
+  const findQuieter = (level: LogLevel): number | undefined => {
+    // Without this, a full queue of errors is read whole for each new error.
+    if (levelRank(level) <= quietestBound) {
+      return
+    }
     let quietest = Number.POSITIVE_INFINITY
-    let index = -1
+    let index: number | undefined
     for (const [position, waiting] of buffer.entries()) {
       const rank = levelRank(waiting.level)
       if (rank < quietest) {
         quietest = rank
         index = position
       }
+      if (rank === quietestBound) {
+        break
+      }
     }
-    if (index === -1 || levelRank(level) <= quietest) {
-      return false
-    }
-    buffer.splice(index, 1)
-    return true
+    quietestBound = quietest
+    return levelRank(level) > quietest ? index : undefined
   }
 
-  const push = (entry: LogEntry): Promise<void> | undefined => {
+  const isFull = (): boolean =>
+    (inFlight.size > 0 || holdsOwnSends()) && buffer.length >= maxWaiting
+
+  const countDropped = (): void => {
+    dropped += 1
+    notifyDropped(input.onDropped, 1, 'queue-full')
+    // With nothing in flight no send ends to report this, during a
+    // `Retry-After` wait or once the exit budget is spent.
+    if (
+      inFlight.size === 0 &&
+      Date.now() - dropsReportedAt >= REPORT_INTERVAL_MS
+    ) {
+      dropsReportedAt = Date.now()
+      reportDropped()
+    }
+  }
+
+  /** Whether an entry gets a place; one that does not is counted here. */
+  const admits = (level: LogLevel): boolean => {
     if (closed) {
       notifyDropped(input.onDropped, 1, 'closed')
-      return
+      return false
     }
     if (processExited) {
       loggedAfterExit += 1
       lateQueues.add(held)
+      return false
+    }
+    if (isFull() && findQuieter(level) === undefined) {
+      countDropped()
+      return false
+    }
+    return true
+  }
+
+  const push = (entry: LogEntry): Promise<void> | undefined => {
+    if (!admits(entry.level)) {
       return
     }
-    if ((inFlight.size > 0 || holdsOwnSends()) && buffer.length >= maxWaiting) {
-      dropped += 1
-      notifyDropped(input.onDropped, 1, 'queue-full')
-      // With nothing in flight no send ends to report this, during a
-      // `Retry-After` wait or once the exit budget is spent.
-      if (
-        inFlight.size === 0 &&
-        Date.now() - dropsReportedAt >= REPORT_INTERVAL_MS
-      ) {
-        dropsReportedAt = Date.now()
-        reportDropped()
-      }
-      if (!evictQuieter(entry.level)) {
-        return
-      }
+    // Copied only for an entry that has a place: during an outage most have
+    // none, and the copy is the expensive part of logging. It runs the
+    // caller's getters and `toJSON`, which can throw or log here themselves,
+    // so nothing is evicted before it and the place is checked again after.
+    const copied = { ...entry, meta: snapshotMeta(entry.meta) }
+    if (!admits(entry.level)) {
+      return
     }
-    buffer.push(entry)
+    const evicted = isFull() ? findQuieter(entry.level) : undefined
+    if (evicted !== undefined) {
+      buffer.splice(evicted, 1)
+    }
+    quietestBound = Math.min(quietestBound, levelRank(entry.level))
+    buffer.push(copied)
+    if (evicted !== undefined) {
+      countDropped()
+    }
     holdBeforeExit(held)
     if (!timer) {
       armTimer()
@@ -1721,7 +1740,7 @@ export const createAdapterTransport = (
       queue.push({
         level,
         message,
-        meta: snapshotMeta(meta ?? {}),
+        meta: meta ?? {},
         timestamp: entryTime(details?.time)
       }),
     minLevel

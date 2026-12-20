@@ -2,6 +2,7 @@ import { asStatusResponse } from '../helpers/status'
 import { REDACTED_TEXT } from './redact'
 import { toText } from './sanitize'
 import { STATUS_TEXT } from './status-text'
+import { readOrUnserializable, UNSERIALIZABLE_TEXT } from './unserializable'
 
 const NON_ERROR_OBJECT_MESSAGE = 'Non-Error object'
 
@@ -17,14 +18,14 @@ const isPlainObject = (value: unknown): value is Record<string, unknown> => {
 // is not always a string.
 export const parseError = (error: unknown): string => {
   if (error instanceof Error) {
-    return toText(error.message)
+    return toText(readOrUnserializable(() => error.message))
   }
   if (typeof error === 'object' && error !== null && !Array.isArray(error)) {
     return 'message' in error && typeof error.message === 'string'
       ? toText(error.message)
       : NON_ERROR_OBJECT_MESSAGE
   }
-  return String(error)
+  return String(readOrUnserializable(() => String(error)))
 }
 
 export interface StructuredError {
@@ -242,8 +243,9 @@ const copyStructuredErrorFields = (
 ): Record<string, unknown> => {
   const safe: Record<string, unknown> = {}
   for (const key of STRUCTURED_ERROR_KEYS) {
-    if (record[key] !== undefined) {
-      safe[key] = record[key]
+    const value = readOrUnserializable(() => record[key])
+    if (value !== undefined) {
+      safe[key] = value
     }
   }
   return safe
@@ -252,13 +254,13 @@ const copyStructuredErrorFields = (
 const MAX_CAUSE_DEPTH = 3
 const FIRST_SERVER_ERROR_STATUS = 500
 
-export const normalizeLoggedError = (
+const normalizeReadable = (
   error: unknown,
   logErrorPayload: boolean,
   maskFailureMessages = false,
   depth = 0
 ): NormalizedLoggedError => {
-  const withCause = (
+  const attachCause = (
     safe: Record<string, unknown>,
     record: Record<string, unknown>,
     isParseError = false
@@ -278,7 +280,7 @@ export const normalizeLoggedError = (
     }
     safe.cause =
       cause instanceof Error || isStructuredError(cause) || isPlainObject(cause)
-        ? normalizeLoggedError(
+        ? normalizeReadable(
             cause,
             logErrorPayload,
             maskFailureMessages,
@@ -286,6 +288,14 @@ export const normalizeLoggedError = (
           ).error
         : cause
     return safe
+  }
+
+  const withCause: typeof attachCause = (safe, record, isParseError) => {
+    try {
+      return attachCause(safe, record, isParseError)
+    } catch {
+      return { ...safe, cause: UNSERIALIZABLE_TEXT }
+    }
   }
 
   const statusResponse = asStatusResponse(error)
@@ -333,19 +343,23 @@ export const normalizeLoggedError = (
     const safe = copyStructuredErrorFields(
       error as unknown as Record<string, unknown>
     )
-    safe.message = error.message
+    safe.message = readOrUnserializable(() => error.message)
     // Native subclasses (e.g. `class HttpError extends Error`) don't set
     // `.name` unless the author overrides it, so it reads back as the
     // generic "Error". Prefer the constructor name in that case.
-    safe.name =
+    safe.name = readOrUnserializable(() =>
       error.name === 'Error'
         ? (error.constructor?.name ?? error.name)
         : error.name
-    const { code, status } = error as { code?: unknown; status?: unknown }
+    )
+    const { code, status } = safe
     const isClientError =
       typeof status === 'number' && status < FIRST_SERVER_ERROR_STATUS
-    if (!isClientError && error.stack !== undefined) {
-      safe.stack = error.stack
+    const stack = isClientError
+      ? undefined
+      : readOrUnserializable(() => error.stack)
+    if (stack !== undefined) {
+      safe.stack = stack
     }
     return {
       error: withCause(
@@ -359,7 +373,15 @@ export const normalizeLoggedError = (
 
   if (isPlainObject(error)) {
     const message = parseError(error)
-    const record: Record<string, unknown> = { ...error, message }
+    const record: Record<string, unknown> = {
+      ...Object.fromEntries(
+        Object.keys(error).map(key => [
+          key,
+          readOrUnserializable(() => error[key])
+        ])
+      ),
+      message
+    }
     // `withCause` re-adds a normalized cause; the raw one would defeat its
     // depth cap and any cycle in the chain.
     delete record.cause
@@ -377,5 +399,20 @@ export const normalizeLoggedError = (
     }
   }
 
-  return { error: { message, value: String(error) }, message }
+  return {
+    error: { message, value: readOrUnserializable(() => String(error)) },
+    message
+  }
+}
+
+/** The error as a record. It never throws, whatever `error` is. */
+export const normalizeLoggedError: typeof normalizeReadable = (...input) => {
+  try {
+    return normalizeReadable(...input)
+  } catch {
+    return {
+      error: { message: UNSERIALIZABLE_TEXT },
+      message: UNSERIALIZABLE_TEXT
+    }
+  }
 }

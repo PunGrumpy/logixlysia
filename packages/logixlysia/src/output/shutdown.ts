@@ -42,10 +42,23 @@ export const reportShutdownTimeout = (
   console.error(error.message)
 }
 
+/** Lines that are due but wait a moment for Elysia's last hooks. */
+const dueLines = new Set<Promise<void>>()
+
+/** Makes a flush wait for `due`, which must settle soon and never reject. */
+export const holdFlushes = async (due: Promise<void>): Promise<void> => {
+  dueLines.add(due)
+  await due
+  dueLines.delete(due)
+}
+
 export const flushAll = async (
   options: Options,
   signal?: AbortSignal
 ): Promise<void> => {
+  if (dueLines.size > 0) {
+    await Promise.all(dueLines)
+  }
   const files = flushAllFileSinks()
   await Promise.allSettled([
     flushTransports(options, signal),

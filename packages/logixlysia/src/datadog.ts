@@ -6,6 +6,7 @@ import {
   getPath,
   idValue,
   isPlainObject,
+  recordService,
   transportError,
   tryParseUrl,
   USER_ID_PATH
@@ -214,11 +215,6 @@ const checkSite = (site: string): string => {
     'Datadog',
     `site (DD_SITE) must be a Datadog site hostname without a scheme, a path, a port or an 'app.' prefix, such as 'datadoghq.com' or 'datadoghq.eu'.${hint}`
   )
-}
-
-const recordService = (entry: LogEntry): string | undefined => {
-  const { service } = entry.meta
-  return typeof service === 'string' && service !== '' ? service : undefined
 }
 
 const GIT_COMMIT_TAG = 'git.commit.sha'

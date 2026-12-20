@@ -1,14 +1,13 @@
 import type { AdapterTransport } from './adapters/shared'
 import type { LogDetails, LogLevel, Transport } from './interfaces'
 import { entryTime } from './utils/entry-time'
+import { settlesBefore } from './utils/settles-before'
+import { CIRCULAR_TEXT, UNSERIALIZABLE_TEXT } from './utils/unserializable'
 
 const DEFAULT_MAX_DEPTH = 8
 const DEFAULT_MAX_QUEUE = 1000
 const MAX_CONCURRENT_CALLS = 8
 const STDERR_REPORT_INTERVAL_MS = 5000
-
-const CIRCULAR_REF = '[Circular]'
-const UNSERIALIZABLE_TEXT = '[Unserializable]'
 
 /** Detection options passed through to the model, mirroring Redact's `Options`. */
 export interface NeuralCallOptions {
@@ -394,7 +393,7 @@ const walker = {
     slot: Slot
   ): Promise<unknown> => {
     if (context.seen.has(value)) {
-      return CIRCULAR_REF
+      return CIRCULAR_TEXT
     }
     let shape: Shape
     try {
@@ -488,32 +487,6 @@ const createQueue = (maxQueue: number): Queue => {
       return true
     },
     size: () => pending
-  }
-}
-
-/**
- * Waits for `work` until `signal` aborts, and tells whether `work` settled
- * first.
- */
-const settlesBefore = async (
-  work: Promise<void>,
-  signal: AbortSignal | undefined
-): Promise<boolean> => {
-  if (!signal) {
-    await work
-    return true
-  }
-  if (signal.aborted) {
-    return false
-  }
-  const { promise: aborted, resolve }: PromiseWithResolvers<boolean> =
-    Promise.withResolvers()
-  const stop = (): void => resolve(false)
-  signal.addEventListener('abort', stop, { once: true })
-  try {
-    return await Promise.race([work.then(() => true), aborted])
-  } finally {
-    signal.removeEventListener('abort', stop)
   }
 }
 

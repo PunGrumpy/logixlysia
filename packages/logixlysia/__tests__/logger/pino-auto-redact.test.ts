@@ -773,3 +773,72 @@ describe('redactKeys that pino cannot take as written', () => {
     expect(parsed(lines)).toEqual([{ dotted: { key: MASK }, level: 30 }])
   })
 })
+
+describe('a URL given to store.pino', () => {
+  const address = 'https://example.com/path?page=2'
+
+  test.each([
+    { label: 'a field', logged: () => ({ target: new URL(address) }) },
+    {
+      label: 'a nested field',
+      logged: () => ({ request: { target: new URL(address) } })
+    },
+    { label: 'an array', logged: () => ({ targets: [new URL(address)] }) },
+    { label: 'the logged object', logged: () => new URL(address) }
+  ])('is printed as it is without autoRedact ($label)', ({ logged }) => {
+    const run = (log: Pino): void => log.info(logged(), 'visit')
+
+    expect(viaPlugin({}, run)).toEqual(viaPlugin({ autoRedact: false }, run))
+  })
+
+  test('is printed beside a masked key', () => {
+    const lines = viaPlugin({}, log =>
+      log.info({ password: FAKE, target: new URL(address) })
+    )
+
+    expect(parsed(lines)).toEqual([
+      { level: 30, password: MASK, target: address }
+    ])
+  })
+
+  test('is printed as its own toJSON says, called once with its key', () => {
+    let calls = 0
+    const target = Object.assign(new URL(address), {
+      toJSON: (key: string) => {
+        calls += 1
+        return `${key} ${calls}`
+      }
+    })
+    const lines = viaPlugin({}, log => log.info({ nested: { target } }))
+
+    expect(parsed(lines)).toEqual([
+      { level: 30, nested: { target: 'target 1' } }
+    ])
+  })
+
+  test.each([
+    { label: 'a field', logged: (target: URL) => ({ target }) },
+    { label: 'a nested field', logged: (target: URL) => ({ to: { target } }) },
+    { label: 'an array', logged: (target: URL) => ({ targets: [target] }) }
+  ])('does not print its credentials ($label)', ({ logged }) => {
+    const target = new URL(`https://app:${FAKE}@example.com/?token=${FAKE}`)
+    const lines = viaPlugin({}, log => log.info(logged(target)))
+
+    expect(lines).toHaveLength(1)
+    expect(lines[0]).toContain('example.com')
+    expect(lines[0]).not.toContain(FAKE)
+  })
+
+  test('is masked under a sensitive key', () => {
+    const lines = viaPlugin({}, log => log.info({ token: new URL(address) }))
+
+    expect(parsed(lines)).toEqual([{ level: 30, token: MASK }])
+  })
+
+  test('leaves the logged object as it was', () => {
+    const logged = { target: new URL(address) }
+    viaPlugin({}, log => log.info(logged))
+
+    expect(logged.target).toBeInstanceOf(URL)
+  })
+})

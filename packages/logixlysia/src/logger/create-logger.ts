@@ -7,6 +7,7 @@ import { isStructuredError, parseError } from '../utils/error'
 import type { LoggedRequest } from '../utils/redact'
 import { sanitizeLogText } from '../utils/sanitize'
 import { STATUS_TEXT } from '../utils/status-text'
+import { CIRCULAR_TEXT, UNSERIALIZABLE_TEXT } from '../utils/unserializable'
 
 const pad2 = (value: number): string => String(value).padStart(2, '0')
 const pad3 = (value: number): string => String(value).padStart(3, '0')
@@ -468,9 +469,6 @@ const shortenForTty = (value: unknown, text: string): string =>
     ? `${text.slice(0, MAX_TTY_VALUE_LENGTH)}… (${value.length} chars)`
     : text
 
-const CIRCULAR_REF = '[Circular]'
-const UNSERIALIZABLE_TEXT = '[Unserializable]'
-
 /** `ancestors` holds only the objects on the current path, so a shared sibling still expands. */
 const collectContextEntries = (
   obj: Record<string, unknown>,
@@ -515,7 +513,7 @@ const collectFieldEntries = (
 ): [string, string][] => {
   const expandable = isExpandableObject(value) && depthRemaining > 1
   if (expandable && ancestors.has(value)) {
-    return [[key, CIRCULAR_REF]]
+    return [[key, CIRCULAR_TEXT]]
   }
   if (expandable) {
     return collectContextEntries(
@@ -558,9 +556,8 @@ const formatEntriesToTreeLines = (
   return lines
 }
 
-// Skips the function name up to its opening paren, then takes everything to
-// `:line:col`, so a directory name with a space survives.
-const FRAME_LOCATION_REGEX = /^at (?:[^(]*\()?(?<location>.+?:\d+:\d+)\)?$/u
+const FRAME_START = 'at '
+const FRAME_LINE_AND_COLUMN_REGEX = /:\d+:\d+(?=\)?$)/u
 const PATH_SEPARATORS = ['/', '\\'] as const
 const FILE_URL_PREFIX = 'file://'
 const MAX_LOCATION_LENGTH = 256
@@ -583,11 +580,26 @@ const relativeToCwd = (location: string): string => {
   return location
 }
 
+// Skips the function name up to its opening paren, then takes everything to
+// `:line:col`, so a directory name with a space survives. The end is found
+// first: an error message can start a line with `at ` too, and one pattern for
+// the whole line takes quadratic time on a long one.
 const frameLocation = (line: string): string | undefined => {
-  const location = FRAME_LOCATION_REGEX.exec(line.trim())?.groups?.location
-  if (location === undefined) {
+  const frame = line.trim()
+  if (!frame.startsWith(FRAME_START)) {
     return
   }
+  const end = FRAME_LINE_AND_COLUMN_REGEX.exec(frame)
+  if (end === null) {
+    return
+  }
+  const afterParen = frame.indexOf('(') + 1
+  const start =
+    afterParen > 0 && afterParen < end.index ? afterParen : FRAME_START.length
+  if (start >= end.index) {
+    return
+  }
+  const location = frame.slice(start, end.index + end[0].length)
   return location.startsWith(FILE_URL_PREFIX)
     ? location.slice(FILE_URL_PREFIX.length)
     : location

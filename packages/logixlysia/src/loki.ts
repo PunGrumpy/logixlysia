@@ -2,6 +2,7 @@ import {
   createAdapterTransport,
   defaultBody,
   envString,
+  recordService,
   stripTrailingSlashes,
   toUnixNanos,
   transportError
@@ -47,11 +48,6 @@ const droppedEntries = (body: string): RejectedEntries | undefined => {
 const PUSH_PATH = '/loki/api/v1/push'
 const DEFAULT_SERVICE_NAME = 'logixlysia'
 const LABEL_NAME = /^[a-zA-Z_][a-zA-Z0-9_]*$/u
-
-const recordService = (entry: LogEntry): string | undefined => {
-  const { service } = entry.meta
-  return typeof service === 'string' && service !== '' ? service : undefined
-}
 
 // Loki answers a bad label name with a 400 it marks as not retryable,
 // and the labels never change, so every push would fail.

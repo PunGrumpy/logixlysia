@@ -4,6 +4,7 @@ import type {
   EnricherResponseInput,
   SinkErrorContext
 } from '../interfaces'
+import { isRecord } from '../utils/is-record'
 import { createErrorReporter } from '../utils/report'
 import type { RequestContextStore } from './request-context'
 
@@ -71,7 +72,7 @@ const runPhase = <TInput>(
   for (const hook of hooks) {
     try {
       const fields = hook(input)
-      if (!fields) {
+      if (!isRecord(fields)) {
         continue
       }
       if (isThenable(fields)) {
@@ -79,7 +80,9 @@ const runPhase = <TInput>(
         reportEnricherError(new TypeError(ASYNC_ENRICHER_MESSAGE), onError)
         continue
       }
-      contextStore.mergeContext(key, fields)
+      // Copied first, so a field that throws when read is reported here; the
+      // store would merge a placeholder for it.
+      contextStore.mergeContext(key, { ...fields })
     } catch (error) {
       reportEnricherError(error, onError)
     }

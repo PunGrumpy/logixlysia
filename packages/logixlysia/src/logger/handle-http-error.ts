@@ -11,20 +11,24 @@ import type { FormatContext } from './create-logger'
 import { emit, isSuppressed, reportFormatError } from './emit'
 import type { Sinks } from './emit'
 
-const isErrorWithStatus = (
-  value: unknown
-): value is { status: number; message?: string } =>
-  typeof value === 'object' &&
-  value !== null &&
-  'status' in value &&
-  typeof (value as { status?: unknown }).status === 'number'
+const ownStatus = (value: unknown): number | undefined => {
+  try {
+    const status =
+      typeof value === 'object' && value !== null && 'status' in value
+        ? value.status
+        : undefined
+    return typeof status === 'number' ? status : undefined
+  } catch {
+    // A thrown value that cannot be read has no status of its own.
+  }
+}
 
 export const errorStatus = (error: unknown): number => {
   const statusResponse = asStatusResponse(error)
   if (statusResponse) {
     return statusResponse.code
   }
-  return isErrorWithStatus(error) ? error.status : 500
+  return ownStatus(error) ?? 500
 }
 
 export const handleHttpError = (

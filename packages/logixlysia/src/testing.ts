@@ -1,6 +1,7 @@
 import { snapshotMeta } from './adapters/shared'
 import type { LogDetails, LogLevel, Transport } from './interfaces'
 import { entryTime } from './utils/entry-time'
+import { isRecord } from './utils/is-record'
 import { jobPathOfRecord } from './utils/synthetic-request'
 
 const DEFAULT_MAX_RECORDS = 1000
@@ -93,9 +94,6 @@ export interface MemoryTransport extends Transport {
   ) => Promise<MemoryRecord>
 }
 
-const isRecordObject = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value)
-
 const pathnameOf = (url: string): string => {
   try {
     return new URL(url, PLACEHOLDER_ORIGIN).pathname
@@ -108,7 +106,7 @@ const toRecordError = (error: unknown): MemoryRecordError | undefined => {
   if (typeof error === 'string') {
     return { message: error }
   }
-  if (!isRecordObject(error)) {
+  if (!isRecord(error)) {
     return
   }
   const { message } = error
@@ -127,8 +125,8 @@ const toMemoryRecord = (
 ): MemoryRecord => {
   const meta = snapshotMeta(rawMeta ?? {})
   const { context, durationMs, error, request, status } = meta
-  const plainContext = isRecordObject(context) ? context : {}
-  const requestInfo = isRecordObject(request) ? request : {}
+  const plainContext = isRecord(context) ? context : {}
+  const requestInfo = isRecord(request) ? request : {}
   const { method, route, url } = requestInfo
   const { requestId } = plainContext
 
