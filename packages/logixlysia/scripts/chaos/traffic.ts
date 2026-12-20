@@ -91,16 +91,12 @@ interface Run {
   world: World
 }
 
-/** These keep or read a record in a way that hostile values in it do not survive. */
-const isPlain = (app?: AppModel): boolean =>
-  app !== undefined && (app.readsLate || app.config.sampling !== undefined)
-
 const say = (
   run: Run,
   emit?: (message: string, context: Record<string, unknown>) => void
 ): void => {
   const { app, base, log, rng, scope } = run
-  const { mutate, tokens, value } = payload(rng, isPlain(run.app))
+  const { mutate, tokens, value } = payload(rng, run.app?.readsLate === true)
   const level = emit ? 'INFO' : rng.pick(LEVELS)
   const id = token('m')
   const noise = rng.pick([
@@ -133,7 +129,7 @@ const merge = (run: Run): void => {
     log.mergeContext({ shared: { [key]: ok } })
     return
   }
-  const { tokens, value } = payload(rng, isPlain(run.app))
+  const { tokens, value } = payload(rng, run.app?.readsLate === true)
   for (const one of tokens) {
     scope.context.add(one)
   }

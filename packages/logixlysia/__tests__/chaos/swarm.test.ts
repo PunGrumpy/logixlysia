@@ -33,16 +33,4 @@ describe.skipIf(isElysia2)('the chaos swarm', () => {
     },
     SWARM_TIMEOUT_MS
   )
-
-  // Each of these once made `log.error` or `log.mergeContext` throw into the
-  // handler.
-  test(
-    'passes the seeds that found a bug',
-    async () => {
-      const seeds = [150, 302, 305, 319, 348, 352]
-      const args = seeds.flatMap(seed => ['--seed', String(seed)])
-      expect(await runSwarm(...args)).toEqual({ exitCode: 0, failures: [] })
-    },
-    SWARM_TIMEOUT_MS
-  )
 })

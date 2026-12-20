@@ -78,8 +78,8 @@ export const throwing = (): never => {
 }
 
 /**
- * Hostile values sit one level down: a getter at the top of a context, or any
- * of them in a line that sampling holds, costs the line, which src reports.
+ * Hostile values sit one level down. `held` is for an app whose transport reads
+ * a record after `log()` returned, where they do not survive.
  */
 export const payload = (rng: Rng, held: boolean): Payload => {
   const ok = token('c')
@@ -101,7 +101,6 @@ export const payload = (rng: Rng, held: boolean): Payload => {
       const at = new Date(Date.UTC(3000 + (nextToken % 1000), 0, 1, 12))
       const [day = ''] = at.toISOString().split('T')
       return {
-        // A line that sampling holds keeps the Date itself, a known limit.
         mutate: held ? undefined : () => at.setUTCFullYear(4000),
         tokens: [ok, day],
         value: { at, ok }

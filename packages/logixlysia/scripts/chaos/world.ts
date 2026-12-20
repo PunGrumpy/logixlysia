@@ -16,7 +16,16 @@ import {
 } from './check'
 import type { LogFile } from './check'
 import { describe, resetTokens, revoked, throwing } from './payload'
-import { disk, drive, ignore, nearNextDigit, now, reset, sleep } from './sim'
+import {
+  disk,
+  drive,
+  ignore,
+  inOrder,
+  nearNextDigit,
+  now,
+  reset,
+  sleep
+} from './sim'
 import type { Rng } from './sim'
 import {
   controlHandler,
@@ -300,9 +309,7 @@ const live = async (
   await Promise.all(running.splice(0))
   // Work a handler left behind, and what it logs.
   await sleep(2000)
-  if (rng.chance(0.01)) {
-    await checkHostileCall(fail, rng)
-  }
+  await inOrder(HOSTILE_CALLS, call => checkHostileCall(fail, call))
   if (fresh) {
     const feeds = apps
       .flatMap(app => app.feeds)
@@ -353,25 +360,31 @@ const live = async (
 }
 const running: Promise<void>[] = []
 
+/** Values that cannot be read, made fresh for each call. */
+const HOSTILE_CALLS = [
+  ['error', revoked],
+  ['error', () => [Object.create(null)]],
+  [
+    'error',
+    () => Object.defineProperty(new Error('x'), 'message', { get: throwing })
+  ],
+  ['info', revoked],
+  ['mergeContext', revoked],
+  [
+    'mergeContext',
+    () => Object.defineProperty({}, 'bad', { enumerable: true, get: throwing })
+  ]
+] as const
+
 /**
- * A value that cannot be read, handed straight to a logging call. Kept apart
- * from the traffic, where one such call would hide whatever else fails.
+ * One of them handed straight to a logging call. Kept apart from the traffic,
+ * where one such call would hide whatever else fails.
  */
-const checkHostileCall = async (fail: Fail, rng: Rng): Promise<void> => {
-  const [call, value] = rng.pick([
-    ['error', revoked()],
-    ['error', [Object.create(null)]],
-    [
-      'error',
-      Object.defineProperty(new Error('x'), 'message', { get: throwing })
-    ],
-    ['info', revoked()],
-    ['mergeContext', revoked()],
-    [
-      'mergeContext',
-      Object.defineProperty({}, 'bad', { enumerable: true, get: throwing })
-    ]
-  ] as const)
+const checkHostileCall = async (
+  fail: Fail,
+  [call, make]: (typeof HOSTILE_CALLS)[number]
+): Promise<void> => {
+  const value = make()
   const app = new Elysia()
     .use(
       logixlysia({
