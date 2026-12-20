@@ -81,7 +81,8 @@ const emptyLike = (plain: Plain): object => {
  */
 const urlText = (value: object): string | undefined => {
   try {
-    return value instanceof URL ? value.href : undefined
+    const text: unknown = value instanceof URL ? value.toJSON() : undefined
+    return typeof text === 'string' ? text : undefined
   } catch {
     // A Proxy can refuse to be inspected.
   }

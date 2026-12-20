@@ -801,6 +801,13 @@ describe('a URL given to store.pino', () => {
     ])
   })
 
+  test('is printed as its own toJSON says', () => {
+    const target = Object.assign(new URL(address), { toJSON: () => 'short' })
+    const lines = viaPlugin({}, log => log.info({ target }))
+
+    expect(parsed(lines)).toEqual([{ level: 30, target: 'short' }])
+  })
+
   test('is masked under a sensitive key', () => {
     const lines = viaPlugin({}, log => log.info({ token: new URL(address) }))
 
