@@ -86,6 +86,21 @@ describe.each(configs)('a line $label', ({ config }) => {
     })
   })
 
+  test('keeps the rest of a map and a set that hold a revoked Proxy', async () => {
+    const { record } = await logOnce(config, {
+      map: new Map<string, unknown>([
+        ['ok', 1],
+        ['bad', revokedProxy()]
+      ]),
+      set: new Set([1, revokedProxy()])
+    })
+
+    expect(record?.context).toEqual({
+      map: { bad: UNREADABLE, ok: 1 },
+      set: [1, UNREADABLE]
+    })
+  })
+
   test('survives a revoked Proxy and a getter that throws', async () => {
     const { record, reported } = await logOnce(config, {
       getter: Object.defineProperty({}, 'value', {

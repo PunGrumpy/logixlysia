@@ -19,10 +19,10 @@ const copyValue = (
   if (known !== undefined) {
     return known
   }
+  const copyItem = (read: () => unknown): unknown =>
+    readOrUnserializable(() => copyValue(read(), copies, depth + 1))
   const copyField = (field: number | string): unknown =>
-    readOrUnserializable(() =>
-      copyValue((value as Record<string, unknown>)[field], copies, depth + 1)
-    )
+    copyItem(() => (value as Record<string, unknown>)[field])
   if (Array.isArray(value)) {
     const items: unknown[] = []
     copies.set(value, items)
@@ -41,8 +41,8 @@ const copyValue = (
     copies.set(value, map)
     for (const [key, item] of value as Map<unknown, unknown>) {
       map.set(
-        copyValue(key, copies, depth + 1),
-        copyValue(item, copies, depth + 1)
+        copyItem(() => key),
+        copyItem(() => item)
       )
     }
     return map
@@ -51,7 +51,7 @@ const copyValue = (
     const set = new Set<unknown>()
     copies.set(value, set)
     for (const item of value as Set<unknown>) {
-      set.add(copyValue(item, copies, depth + 1))
+      set.add(copyItem(() => item))
     }
     return set
   }
