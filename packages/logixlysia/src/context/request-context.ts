@@ -1,5 +1,5 @@
 import { copyPlain } from '../utils/copy-plain'
-import { readOrUnserializable } from '../utils/unserializable'
+import { UNSERIALIZABLE_TEXT } from '../utils/unserializable'
 
 export type ContextKey = Request | object
 
@@ -37,8 +37,15 @@ const isPlainObject = (value: unknown): value is Record<string, unknown> => {
   return proto === Object.prototype || proto === null
 }
 
-const readField = (source: Record<string, unknown>, field: string): unknown =>
-  readOrUnserializable(() => source[field])
+// Not `readOrUnserializable`: this runs for every field of every merge, and a
+// closure for each one shows in the benchmark.
+const readField = (source: Record<string, unknown>, field: string): unknown => {
+  try {
+    return source[field]
+  } catch {
+    return UNSERIALIZABLE_TEXT
+  }
+}
 
 /** `undefined` also when `value` cannot be read, such as a revoked Proxy. */
 const plainFieldsOf = (value: unknown): string[] | undefined => {
@@ -73,13 +80,14 @@ const mergeValue = (
   next: unknown,
   depth: number
 ): unknown => {
+  if (depth >= MAX_MERGE_DEPTH) {
+    return next
+  }
   const previousFields = plainFieldsOf(previous)
-  const nextFields = plainFieldsOf(next)
-  if (
-    depth >= MAX_MERGE_DEPTH ||
-    previousFields === undefined ||
-    nextFields === undefined
-  ) {
+  // Most fields are new, so `next` is listed only when there is a merge.
+  const nextFields =
+    previousFields === undefined ? undefined : plainFieldsOf(next)
+  if (previousFields === undefined || nextFields === undefined) {
     return next
   }
   const merged: Record<string, unknown> = {}
