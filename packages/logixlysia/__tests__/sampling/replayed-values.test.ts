@@ -70,6 +70,22 @@ describe.each(configs)('a line $label', ({ config }) => {
     })
   })
 
+  test('keeps a map and a set as they were logged', async () => {
+    const items = { count: 1 }
+    const map = new Map([['items', items]])
+    const set = new Set(['first'])
+    const { record } = await logOnce(config, { map, set }, () => {
+      items.count = 2
+      map.set('late', items)
+      set.add('late')
+    })
+
+    expect(record?.context).toEqual({
+      map: { items: { count: 1 } },
+      set: ['first']
+    })
+  })
+
   test('survives a revoked Proxy and a getter that throws', async () => {
     const { record, reported } = await logOnce(config, {
       getter: Object.defineProperty({}, 'value', {

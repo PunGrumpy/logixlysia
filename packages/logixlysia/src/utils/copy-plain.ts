@@ -2,8 +2,9 @@ import { readOrUnserializable } from './unserializable'
 
 const MAX_COPY_DEPTH = 64
 
-const isPlainDate = (value: object): value is Date =>
-  Object.getPrototypeOf(value) === Date.prototype &&
+/** A built-in with nothing of its own, such as a `toJSON`, that a copy would lose. */
+const isBare = (value: object, prototype: object): boolean =>
+  Object.getPrototypeOf(value) === prototype &&
   Reflect.ownKeys(value).length === 0
 
 const copyValue = (
@@ -30,10 +31,29 @@ const copyValue = (
     }
     return items
   }
-  if (isPlainDate(value)) {
+  if (isBare(value, Date.prototype)) {
     const date = new Date(Date.prototype.getTime.call(value))
     copies.set(value, date)
     return date
+  }
+  if (isBare(value, Map.prototype)) {
+    const map = new Map<unknown, unknown>()
+    copies.set(value, map)
+    for (const [key, item] of value as Map<unknown, unknown>) {
+      map.set(
+        copyValue(key, copies, depth + 1),
+        copyValue(item, copies, depth + 1)
+      )
+    }
+    return map
+  }
+  if (isBare(value, Set.prototype)) {
+    const set = new Set<unknown>()
+    copies.set(value, set)
+    for (const item of value as Set<unknown>) {
+      set.add(copyValue(item, copies, depth + 1))
+    }
+    return set
   }
   const prototype: unknown = Object.getPrototypeOf(value)
   if (prototype !== Object.prototype && prototype !== null) {
@@ -56,7 +76,7 @@ const copyValue = (
 }
 
 /**
- * Copies plain objects, arrays and dates, keeping shared and circular
+ * Copies plain objects, arrays, dates, maps and sets, keeping shared and circular
  * references shared. Anything else (an Error, a class instance, a function)
  * is kept as it is, so the formatters still see its type. A value that cannot
  * be read becomes a placeholder in its own place.
