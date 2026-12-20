@@ -1,5 +1,6 @@
 import { stringifyForLog } from './json'
 import { jobPath, jobUrl, markJobCopy } from './synthetic-request'
+import { readOrUnserializable, UNSERIALIZABLE_TEXT } from './unserializable'
 
 export const REDACTED_TEXT = '[REDACTED]'
 const REGEX_SYNTAX_REGEX = /[\\^$.*+?()[\]{}|]/gu
@@ -187,7 +188,6 @@ const PAN_MIN_LEN = 13
 const PAN_MAX_LEN = 19
 
 const CIRCULAR_REF = '[Circular]'
-const UNSERIALIZABLE_TEXT = '[Unserializable]'
 
 export interface RedactRules {
   keys?: readonly string[]
@@ -1743,14 +1743,6 @@ const readIndexedText = (
     return undefined
   }
   return text
-}
-
-const readOrUnserializable = (read: () => unknown): unknown => {
-  try {
-    return read()
-  } catch {
-    return UNSERIALIZABLE_TEXT
-  }
 }
 
 /** A Proxy's `ownKeys` trap can throw; the fields read so far are kept. */

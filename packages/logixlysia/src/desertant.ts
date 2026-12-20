@@ -1,6 +1,7 @@
 import type { AdapterTransport } from './adapters/shared'
 import type { LogDetails, LogLevel, Transport } from './interfaces'
 import { entryTime } from './utils/entry-time'
+import { UNSERIALIZABLE_TEXT } from './utils/unserializable'
 
 const DEFAULT_MAX_DEPTH = 8
 const DEFAULT_MAX_QUEUE = 1000
@@ -8,7 +9,6 @@ const MAX_CONCURRENT_CALLS = 8
 const STDERR_REPORT_INTERVAL_MS = 5000
 
 const CIRCULAR_REF = '[Circular]'
-const UNSERIALIZABLE_TEXT = '[Unserializable]'
 
 /** Detection options passed through to the model, mirroring Redact's `Options`. */
 export interface NeuralCallOptions {

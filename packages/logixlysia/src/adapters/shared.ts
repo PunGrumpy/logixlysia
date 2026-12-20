@@ -7,6 +7,7 @@ import { describeFailure } from '../utils/report'
 import { sanitizeLogText } from '../utils/sanitize'
 import { settle } from '../utils/settle'
 import { jobPathOfRecord } from '../utils/synthetic-request'
+import { UNSERIALIZABLE_TEXT } from '../utils/unserializable'
 
 export const OTEL_SEVERITY: Record<LogLevel, number> = {
   DEBUG: 5,
@@ -157,8 +158,6 @@ export interface LogEntry {
   /** When the record was logged, or when the transport received it if the caller did not say. */
   timestamp: Date
 }
-
-const UNSERIALIZABLE_TEXT = '[Unserializable]'
 
 const snapshotValue = (value: unknown): unknown => {
   const json = stringifyForLog(value)

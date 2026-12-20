@@ -7,6 +7,7 @@ import { isStructuredError, parseError } from '../utils/error'
 import type { LoggedRequest } from '../utils/redact'
 import { sanitizeLogText } from '../utils/sanitize'
 import { STATUS_TEXT } from '../utils/status-text'
+import { UNSERIALIZABLE_TEXT } from '../utils/unserializable'
 
 const pad2 = (value: number): string => String(value).padStart(2, '0')
 const pad3 = (value: number): string => String(value).padStart(3, '0')
@@ -469,7 +470,6 @@ const shortenForTty = (value: unknown, text: string): string =>
     : text
 
 const CIRCULAR_REF = '[Circular]'
-const UNSERIALIZABLE_TEXT = '[Unserializable]'
 
 /** `ancestors` holds only the objects on the current path, so a shared sibling still expands. */
 const collectContextEntries = (

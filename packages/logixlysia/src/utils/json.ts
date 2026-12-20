@@ -1,7 +1,8 @@
+import { UNSERIALIZABLE_TEXT } from './unserializable'
+
 const CIRCULAR_REF = '[Circular]'
 const DEPTH_TEXT = '[Depth]'
 const MAX_DEPTH = 64
-const UNSERIALIZABLE_TEXT = '[Unserializable]'
 const UNSERIALIZABLE = `"${UNSERIALIZABLE_TEXT}"`
 
 /**
