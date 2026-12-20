@@ -38,6 +38,7 @@ const { inOrder } = await import('./sim')
 await warmUp()
 
 let failed = 0
+let played = 0
 let stuck = false
 const seeds =
   named.length > 0
@@ -48,6 +49,7 @@ await inOrder(seeds, async seed => {
     return
   }
   const outcome = await play(seed)
+  played += 1
   const { failures, notes } = outcome
   stuck ||= outcome.stuck
   failed += failures.length > 0 ? 1 : 0
@@ -65,9 +67,7 @@ await inOrder(seeds, async seed => {
 })
 
 const seconds = Number(clock() - startedAt) / 1e9
-print(
-  `SUMMARY seeds=${seeds.length} failed=${failed} seconds=${seconds.toFixed(1)}`
-)
+print(`SUMMARY seeds=${played} failed=${failed} seconds=${seconds.toFixed(1)}`)
 // Listeners src left behind would report for a process that is done.
 process.removeAllListeners('exit')
 process.exit(failed > 0 ? 1 : 0)
