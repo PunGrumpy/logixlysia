@@ -180,7 +180,6 @@ const trailingScheme = (token: string, next: string): string => {
 const redactHttpCredentials = (text: string): string => {
   let result = ''
   let copiedTo = 0
-  HTTP_CREDENTIAL_REGEX.lastIndex = 0
   let match = HTTP_CREDENTIAL_REGEX.exec(text)
   while (match !== null) {
     const [whole, scheme = '', matchedToken = ''] = match
@@ -203,6 +202,43 @@ const redactHttpCredentials = (text: string): string => {
     match = HTTP_CREDENTIAL_REGEX.exec(text)
   }
   return copiedTo === 0 ? text : `${result}${text.slice(copiedTo)}`
+}
+
+/** Where a key starts and where it ends, past its last character. */
+type Span = readonly [start: number, end: number]
+
+/**
+ * The runs of overlapping spans, which are sorted by start. Spans that only
+ * touch stay apart, as two keys masked one after the other do.
+ */
+const mergeSpans = (spans: readonly Span[]): Span[] => {
+  const runs: Span[] = []
+  for (const span of spans) {
+    const last = runs.at(-1)
+    if (last === undefined || span[0] >= last[1]) {
+      runs.push(span)
+    } else if (span[1] > last[1]) {
+      runs[runs.length - 1] = [last[0], span[1]]
+    }
+  }
+  return runs
+}
+
+/**
+ * Writes one `[REDACTED]` for each of `runs`, which are sorted by start and do
+ * not overlap.
+ */
+const maskSpans = (text: string, runs: readonly Span[]): string => {
+  if (runs.length === 0) {
+    return text
+  }
+  let result = ''
+  let copiedTo = 0
+  for (const [start, end] of runs) {
+    result += `${text.slice(copiedTo, start)}${REDACTED_TEXT}`
+    copiedTo = end
+  }
+  return `${result}${text.slice(copiedTo)}`
 }
 
 const PAN_MIN_LEN = 13
@@ -669,9 +705,6 @@ const lastGroupOfCard = (run: DigitRun, first: number): number => {
     return -1
   }
   const networks = cardNetworksAt(run.digits, from)
-  if (networks.length === 0) {
-    return -1
-  }
   for (; last >= first; last -= 1) {
     const to = run.digitsThrough[last] ?? 0
     const length = to - from
@@ -679,7 +712,6 @@ const lastGroupOfCard = (run: DigitRun, first: number): number => {
       return -1
     }
     if (
-      length <= PAN_MAX_LEN &&
       networks.some(network => network.lengths.includes(length)) &&
       passesLuhn(run.digits, from, to)
     ) {
@@ -717,30 +749,14 @@ const redactCardsInRun = (
     run.digitsThrough.pop()
   }
 
-  let result = ''
-  let copiedTo = 0
-  let spanFirst = -1
-  let spanLast = -1
-  const closeSpan = (): void => {
-    const firstGroup = run.groups[spanFirst]
-    const lastGroup = run.groups[spanLast]
-    if (firstGroup !== undefined && lastGroup !== undefined) {
-      result += `${text.slice(copiedTo, firstGroup.index)}${REDACTED_TEXT}`
-      copiedTo = lastGroup.index + lastGroup[0].length
+  const cards: Span[] = []
+  for (const [first, start] of run.groups.entries()) {
+    const end = run.groups[lastGroupOfCard(run, first)]
+    if (end !== undefined) {
+      cards.push([start.index, end.index + end[0].length])
     }
   }
-
-  for (let first = 0; first < run.groups.length; first += 1) {
-    const last = lastGroupOfCard(run, first)
-    if (last !== -1 && first > spanLast) {
-      closeSpan()
-      spanFirst = first
-    }
-    spanLast = Math.max(spanLast, last)
-  }
-  closeSpan()
-
-  return copiedTo === 0 ? text : `${result}${text.slice(copiedTo)}`
+  return maskSpans(text, mergeSpans(cards))
 }
 
 const redactCardsIn = (text: string): string =>
@@ -909,23 +925,18 @@ const ibanEnd = (text: string, start: number, candidate: string): number => {
 }
 
 const redactIbans = (text: string): string => {
-  let result = ''
-  let copiedTo = 0
-  IBAN_CANDIDATE_REGEX.lastIndex = 0
+  const ibans: Span[] = []
   let match = IBAN_CANDIDATE_REGEX.exec(text)
   while (match !== null) {
     const end = ibanEnd(text, match.index, match[0])
-    if (end === -1) {
-      // An IBAN can start at a later group of a candidate that is not one.
-      IBAN_CANDIDATE_REGEX.lastIndex = match.index + 1
-    } else {
-      result += `${text.slice(copiedTo, match.index)}${REDACTED_TEXT}`
-      copiedTo = end
-      IBAN_CANDIDATE_REGEX.lastIndex = end
+    if (end !== -1) {
+      ibans.push([match.index, end])
     }
+    // An IBAN can start at a later group of a candidate that is not one.
+    IBAN_CANDIDATE_REGEX.lastIndex = end === -1 ? match.index + 1 : end
     match = IBAN_CANDIDATE_REGEX.exec(text)
   }
-  return copiedTo === 0 ? text : `${result}${text.slice(copiedTo)}`
+  return maskSpans(text, ibans)
 }
 
 const endsWithUrlScheme = (text: string, end: number): boolean => {
@@ -973,9 +984,6 @@ const mayHoldKey = (text: string): boolean =>
 
 const holdsLineBreak = (text: string): boolean =>
   text.includes('\n') || text.includes('\r')
-
-/** Where a key starts and where it ends, past its last character. */
-type Span = readonly [start: number, end: number]
 
 /**
  * Where a private key block whose header ends at `headerEnd` ends: after the
@@ -1097,40 +1105,6 @@ const bySpanStart = (spans: readonly Span[]): Span[] =>
   spans.toSorted((x, y) => x[0] - y[0])
 
 /**
- * The runs of overlapping spans, which are sorted by start. Spans that only
- * touch stay apart, as two keys masked one after the other do.
- */
-const mergeSpans = (spans: readonly Span[]): Span[] => {
-  const runs: Span[] = []
-  for (const span of spans) {
-    const last = runs.at(-1)
-    if (last === undefined || span[0] >= last[1]) {
-      runs.push(span)
-    } else if (span[1] > last[1]) {
-      runs[runs.length - 1] = [last[0], span[1]]
-    }
-  }
-  return runs
-}
-
-/**
- * Writes one `[REDACTED]` for each of `runs`, which are sorted by start and do
- * not overlap.
- */
-const maskSpans = (text: string, runs: readonly Span[]): string => {
-  if (runs.length === 0) {
-    return text
-  }
-  let result = ''
-  let copiedTo = 0
-  for (const [start, end] of runs) {
-    result += `${text.slice(copiedTo, start)}${REDACTED_TEXT}`
-    copiedTo = end
-  }
-  return `${result}${text.slice(copiedTo)}`
-}
-
-/**
  * The private key blocks and provider keys in `text`, and `text` with each of
  * them written as one marker. The provider rules run on the text with its
  * blocks masked, where they would find a key once the blocks are masked, and
@@ -1171,7 +1145,7 @@ const maskKeysAndPatterns = (
   text: string,
   keys: readonly Span[],
   masked: string,
-  patterns: readonly RegExp[]
+  patterns: readonly RegExp[] = []
 ): string => {
   let runs = keys
   let result = masked
@@ -1345,6 +1319,17 @@ const mayHoldIpv6 = (text: string): boolean => {
   return false
 }
 
+const redactCallerPatterns = (
+  text: string,
+  patterns: readonly RegExp[] = []
+): string => {
+  let result = text
+  for (const pattern of patterns) {
+    result = result.replaceAll(pattern, REDACTED_TEXT)
+  }
+  return result
+}
+
 /** Masks what looks like a secret, whatever name stands in front of it. */
 const redactByShape = (text: string, patterns?: readonly RegExp[]): string => {
   const textMayHoldSecret = mayHoldSecret(text)
@@ -1361,17 +1346,10 @@ const redactByShape = (text: string, patterns?: readonly RegExp[]): string => {
   const { keys, masked } = textMayHoldKeys
     ? maskKeys(text)
     : { keys: [], masked: text }
-  let result = masked
-
-  if (patterns !== undefined) {
-    if (keys.length > 0) {
-      result = maskKeysAndPatterns(text, keys, masked, patterns)
-    } else {
-      for (const pattern of patterns) {
-        result = result.replaceAll(pattern, REDACTED_TEXT)
-      }
-    }
-  }
+  let result =
+    keys.length > 0
+      ? maskKeysAndPatterns(text, keys, masked, patterns)
+      : redactCallerPatterns(text, patterns)
 
   if (result === text ? !textMayHoldSecret : !mayHoldSecret(result)) {
     return result
@@ -1533,7 +1511,6 @@ const spanFinder = (
 
 const jsonValueSpans = (text: string, keys?: readonly string[]): Span[] => {
   const spans: Span[] = []
-  ERROR_JSON_REGEX.lastIndex = 0
   let match = ERROR_JSON_REGEX.exec(text)
   while (match !== null) {
     const { name = '', slashes = '' } = match.groups ?? {}
@@ -1734,14 +1711,6 @@ const isTraceId = (key: unknown, value: unknown): value is string => {
   return ID_REGEX.test(value) && readKeyName(key).namesTraceId
 }
 
-const redactCallerPatterns = (text: string, rules?: RedactRules): string => {
-  let result = text
-  for (const pattern of rules?.patterns ?? []) {
-    result = result.replaceAll(pattern, REDACTED_TEXT)
-  }
-  return result
-}
-
 /**
  * The host cannot hold `[REDACTED]`: `[` opens an IPv6 literal. Userinfo would
  * percent-encode it, so one bracket-free token serves both.
@@ -1868,10 +1837,7 @@ const redactRequestUrl = (urlString: string, rules?: RedactRules): string => {
       ? `${u.protocol}${pathname}${u.search}${u.hash}`
       : u.toString()
   } catch {
-    return redactText(urlString, rules).replaceAll(
-      REDACTED_TEXT,
-      URL_SAFE_REDACT
-    )
+    return redactUrlAuthoritySegment(urlString, rules)
   }
 }
 
@@ -2020,7 +1986,7 @@ const redactHeaderValue = (
     return REDACTED_TEXT
   }
   if (isTraceId(name, value)) {
-    return redactCallerPatterns(value, rules)
+    return redactCallerPatterns(value, rules?.patterns)
   }
   if (!URL_VALUED_HEADERS.has(name.toLowerCase())) {
     return redactText(value, rules)
@@ -2389,7 +2355,7 @@ const walker = {
     place?: Place
   ): unknown =>
     isTraceId(key, value)
-      ? redactCallerPatterns(value, rules)
+      ? redactCallerPatterns(value, rules?.patterns)
       : walker.value(value, inProgress, rules, place),
 
   map: (
