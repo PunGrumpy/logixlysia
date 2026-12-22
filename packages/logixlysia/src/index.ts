@@ -977,6 +977,10 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
    * a 3xx, or a streamed body may have failed after a 200 went out); a thrown
    * status() result is an error only when its code says so, and a thrown
    * `Response` is logged like a returned one, its body left unread.
+   *
+   * The record lets go of the thrown value here, and of the returned one in
+   * the wrap. The logger scope reaches the record, and a `Response` body
+   * created inside that scope holds the scope, a cycle Bun 1.3 never collects.
    */
   const finishRequest = (
     request: Request,
@@ -991,8 +995,10 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       ? SWITCHING_PROTOCOLS_STATUS
       : givenStatus
     record.phase = 'closed'
-    const answered = threwAnswer(record.error)
-    const error = answered ? undefined : record.error
+    const { error: thrown } = record
+    record.error = undefined
+    const answered = threwAnswer(thrown)
+    const error = answered ? undefined : thrown
     const owner =
       record.setHeaders === undefined
         ? undefined
@@ -1024,10 +1030,10 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
         // A thrown status() still takes its message from its body; a thrown
         // Response is logged like a returned one, its body left unread.
         const thrownLine = answered
-          ? status >= 400 && !(record.error instanceof Response)
-          : record.error !== undefined
+          ? status >= 400 && !(thrown instanceof Response)
+          : thrown !== undefined
         if (thrownLine) {
-          logger.handleHttpError(request, record.error, { ...store, status })
+          logger.handleHttpError(request, thrown, { ...store, status })
         } else if (!hidesAccessLine(request, record, status)) {
           emitAccessLine(request, status, store)
         }
@@ -1354,6 +1360,8 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
           finishRequest(request, record, SERVER_ERROR_STATUS)
           throw error
         }
+        const { returned } = record
+        record.returned = undefined
         if (
           record.phase === 'streaming' &&
           (record.streamPulled ||
@@ -1377,7 +1385,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
           record.error === undefined
             ? fileFailure(
                 request,
-                record.returned,
+                returned,
                 response,
                 options.config?.autoRedact === true
               )
