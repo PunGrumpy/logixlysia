@@ -13,12 +13,16 @@ const CLEAR_ENV = {
   DD_VERSION: undefined
 }
 
-const sentError = async (level: LogLevel, error: unknown): Promise<unknown> => {
+const sentError = async (
+  level: LogLevel,
+  error: unknown,
+  meta: Record<string, unknown> = {}
+): Promise<unknown> => {
   const restoreEnv = stubEnv(CLEAR_ENV)
   const stub = stubFetch()
   try {
     const transport = createDatadogTransport({ apiKey: 'dd-key' })
-    transport.log(level, 'failed', { error })
+    transport.log(level, 'failed', { ...meta, error })
     await transport.flush()
     const [event] = JSON.parse(stub.calls[0]?.body ?? '[]') as Record<
       string,
@@ -71,6 +75,38 @@ describe('Datadog error.kind', () => {
         status: 404
       })
     ).toEqual({ message: 'Not found', name: 'NotFoundError', status: 404 })
+  })
+
+  const notFound = { message: 'no user', name: 'HttpError', status: 404 }
+
+  test('a logged 4xx error gains no kind', async () => {
+    expect(await sentError('ERROR', notFound)).toEqual(notFound)
+    expect(
+      await sentError('ERROR', { message: 'no user' }, { status: 404 })
+    ).toEqual({ message: 'no user' })
+  })
+
+  test('a 4xx error behind a 500 response gains kind', async () => {
+    expect(await sentError('ERROR', notFound, { status: 500 })).toEqual({
+      ...notFound,
+      kind: 'HttpError'
+    })
+  })
+
+  test.each([302, 399, 500, 503])(
+    'a logged error with status %d gains kind',
+    async status => {
+      const error = { ...notFound, status }
+      expect(await sentError('ERROR', error)).toEqual({
+        ...error,
+        kind: 'HttpError'
+      })
+    }
+  )
+
+  test("the caller's kind on a 4xx error is kept", async () => {
+    const error = { ...notFound, kind: 'MissingUser' }
+    expect(await sentError('ERROR', error)).toEqual(error)
   })
 
   test("the caller's kind is kept", async () => {

@@ -2,6 +2,7 @@ import {
   createHttpTransport,
   defaultBody,
   envString,
+  errorStatus,
   flattenMeta,
   getPath,
   idValue,
@@ -148,9 +149,8 @@ const opensIssue = (
   if (level !== 'ERROR' || !isPlainObject(meta.error)) {
     return false
   }
-  const status =
-    typeof meta.status === 'number' ? meta.status : meta.error.status
-  return typeof status !== 'number' || status >= SERVER_ERROR_MIN
+  const status = errorStatus(meta)
+  return status === undefined || status >= SERVER_ERROR_MIN
 }
 
 // Settles only once every queue has, so a failed event send cannot end a
