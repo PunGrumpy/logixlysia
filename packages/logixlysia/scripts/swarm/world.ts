@@ -519,8 +519,8 @@ const checkMasked = async (
   await masked.flush?.()
   const [record] = memory.records
   const at = record?.timestamp.getTime() ?? Number.NaN
-  const near = Math.abs(at - start) < 60_000
-  check(memory.records.length === 1 && near, 'masked', time, at)
+  const right = time === 'ok' ? at === details.time.getTime() : at >= start
+  check(memory.records.length === 1 && right, 'masked', time, at)
   check(!canon(memory.records).includes(SECRET), 'redact', 'masked')
 }
 
