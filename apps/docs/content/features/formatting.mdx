@@ -191,6 +191,18 @@ The console follows the chain up to three causes, stops at a cause it has alread
 
 Transports receive the cause as `meta.error.cause`, with the `name` and `message` of the original error.
 
+An `AggregateError`, which `Promise.any` throws when every promise rejects, holds several errors. Each one is printed as a `Caused by:` line, before the error's own cause, and reaches transports in `meta.error.errors`, normalized like a cause. They count against the same three levels as causes. One line lists at most 10 of them, those inside a nested `AggregateError` included, and an entry such as `... and 40 more` counts the rest. An `AggregateError` without a message is logged with one that gives the count and the first reason:
+
+```
+ERROR GET     /orders 500 11ms 2 errors: replica a: ECONNREFUSED
+  ├─ Caused by: Error: replica a: ECONNREFUSED
+  ├─   at src/db.ts:14:9
+  ├─ Caused by: Error: replica b: ETIMEDOUT
+  └─   at src/db.ts:14:9
+```
+
+When a handler throws an instance of any other error class, such as a validation library's, its `errors` field is not logged. The exception is Elysia's own validation error with `logErrorPayload: true`.
+
 `HttpError` accepts `cause` in its init object. Like `internal`, the cause is written to the log only and is never serialized into the response body:
 
 ```ts
