@@ -150,5 +150,5 @@ export const getRotatedFiles = async (filePath: string): Promise<string[]> => {
         name.startsWith(base) &&
         ROTATED_SUFFIX_REGEX.test(name.slice(base.length))
     )
-    .map(name => `${dir}/${name}`)
+    .map(name => path.join(dir, name))
 }
