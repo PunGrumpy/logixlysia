@@ -118,7 +118,7 @@ const BROWSERS: readonly [name: string, pattern: RegExp][] = [
 const OPERATING_SYSTEMS: readonly [name: string, pattern: RegExp][] = [
   ['iOS', /iphone|ipad|ipod/iu],
   ['Android', /android/iu],
-  ['ChromeOS', /cros/iu],
+  ['ChromeOS', /\bcros\b/iu],
   ['Windows', /windows nt/iu],
   ['macOS', /mac os x/iu],
   ['Linux', /linux/iu]
