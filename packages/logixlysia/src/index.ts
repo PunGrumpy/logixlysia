@@ -905,6 +905,31 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
   }
 
   /**
+   * Puts the request id on the headers object a handler assigned over the one
+   * the id was written to. On a copy, because an app may assign one shared
+   * object from every request.
+   */
+  const keepRequestIdHeader = (
+    record: RequestRecord,
+    set: { headers: Record<string, string | number> }
+  ): void => {
+    const written = record.setHeaders
+    if (
+      !requestIdConfig ||
+      written === undefined ||
+      written === set.headers ||
+      set.headers instanceof Headers
+    ) {
+      return
+    }
+    const key = requestIdHeaderKey(written, requestIdConfig)
+    const id = written[key]
+    if (id !== undefined) {
+      set.headers = { ...set.headers, [key]: id }
+    }
+  }
+
+  /**
    * Everything the exits share once the status is known: echo the request id,
    * run the response-phase enrichers, and resolve tail sampling — all before
    * the request's final log line, so it and any replayed records see the same
@@ -1470,6 +1495,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       // `response`.
       const handled = responseValue ?? response
       const record = openRecord(request)
+      keepRequestIdHeader(record, set)
       if (!record.seenByWrap) {
         if (handled instanceof Promise) {
           finishWhenSettled(request, record, set, handled)
@@ -1495,6 +1521,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       rememberRoute(request, route)
       const record = openRecord(request)
       record.error = error
+      keepRequestIdHeader(record, set)
       if (record.seenByWrap) {
         return
       }
