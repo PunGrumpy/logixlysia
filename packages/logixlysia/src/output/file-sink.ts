@@ -5,7 +5,7 @@ import type { LogRotationConfig } from '../interfaces'
 import { describeFailure } from '../utils/report'
 import { parseInterval, parseSize } from '../utils/rotation'
 import { settle } from '../utils/settle'
-import { ensureDir } from './fs'
+import { ensureDir, writeWhole } from './fs'
 import { archivesSettled, queueArchive, rotateFile } from './rotation-manager'
 
 /**
@@ -205,7 +205,11 @@ class FileSinkImpl implements FileSink {
       const handle = this.handle as FileHandle
       lead = this.midLine ? '\n' : ''
       writtenBefore = this.bytesWritten
-      await this.writeAll(handle, Buffer.from(lead + batch.lines.join('')))
+      const buffer = Buffer.from(lead + batch.lines.join(''))
+      await writeWhole(handle, buffer, (bytes, end) => {
+        this.bytesWritten += bytes
+        this.midLine = buffer[end - 1] !== NEWLINE
+      })
       this.midLine = false
     } catch (error) {
       const written = this.bytesWritten - (writtenBefore ?? this.bytesWritten)
@@ -217,30 +221,6 @@ class FileSinkImpl implements FileSink {
 
     for (const resolver of batch.resolvers) {
       resolver.resolve()
-    }
-  }
-
-  private async writeAll(
-    handle: FileHandle,
-    buffer: Buffer,
-    offset = 0
-  ): Promise<void> {
-    if (buffer.length === 0) {
-      return
-    }
-    const { bytesWritten } = await handle.write(
-      buffer,
-      offset,
-      buffer.length - offset
-    )
-    if (bytesWritten === 0) {
-      throw new Error('logixlysia: the log file accepted no bytes')
-    }
-    this.bytesWritten += bytesWritten
-    const nextOffset = offset + bytesWritten
-    this.midLine = buffer[nextOffset - 1] !== NEWLINE
-    if (nextOffset < buffer.length) {
-      await this.writeAll(handle, buffer, nextOffset)
     }
   }
 

@@ -13,6 +13,7 @@ import {
   shouldRotateBySize
 } from '../utils/rotation'
 import { settle } from '../utils/settle'
+import { writeWhole } from './fs'
 import { createKeyedMutex } from './keyed-mutex'
 
 // Required on first use because only a rotation that compresses needs them.
@@ -41,7 +42,11 @@ const gzipFile = async (
     await pipeline(
       source.createReadStream(),
       createGzip(),
-      target.createWriteStream()
+      async (chunks: AsyncIterable<Buffer>) => {
+        for await (const chunk of chunks) {
+          await writeWhole(file, chunk)
+        }
+      }
     )
     archived = true
   } finally {
