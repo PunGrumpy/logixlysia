@@ -1168,7 +1168,8 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     record: RequestRecord,
     set: { headers: object; status?: number | string }
   ): void => {
-    const closeIfStillOpen = (): void => {
+    const closeIfStillOpen = async (): Promise<void> => {
+      await afterResponseHooks()
       if (record.phase === 'closed') {
         return
       }
@@ -1178,9 +1179,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
           : getStatusCode(set.status)
       finishUnwrapped(request, record, set.headers, status)
     }
-    setImmediate(() => {
-      setImmediate(closeIfStillOpen)
-    })
+    holdFlushes(closeIfStillOpen())
   }
 
   const finishJob = (

@@ -1,0 +1,58 @@
+import { expect, test } from 'bun:test'
+import { Elysia } from 'elysia'
+import { flushLogixlysia, logixlysia } from '../../src'
+import type { Options } from '../../src/interfaces'
+
+const batching = (): { options: Options; sent: string[] } => {
+  const held: string[] = []
+  const sent: string[] = []
+  return {
+    options: {
+      config: {
+        showStartupMessage: false,
+        transports: [
+          {
+            flush: () => {
+              sent.push(...held.splice(0))
+            },
+            log: level => {
+              held.push(level)
+            }
+          }
+        ],
+        useTransportsOnly: true
+      }
+    },
+    sent
+  }
+}
+
+const boom = (): never => {
+  throw new Error('boom')
+}
+
+// The Lambda recipe in migration-from-evlog.mdx: await the response, then
+// await flushLogixlysia, then freeze.
+test('a flush after a failed request sends its line with aot: false', async () => {
+  const { options, sent } = batching()
+  const app = new Elysia({ aot: false }).use(logixlysia(options)).get('/', boom)
+
+  const response = await app.handle(new Request('http://localhost/'))
+  await flushLogixlysia(options)
+
+  expect(response.status).toBe(500)
+  expect(sent).toEqual(['ERROR'])
+})
+
+test('a flush after a failed request sends its line inside group()', async () => {
+  const { options, sent } = batching()
+  const app = new Elysia().group('/g', group =>
+    group.use(logixlysia(options)).get('/', boom)
+  )
+
+  const response = await app.handle(new Request('http://localhost/g/'))
+  await flushLogixlysia(options)
+
+  expect(response.status).toBe(500)
+  expect(sent).toEqual(['ERROR'])
+})
