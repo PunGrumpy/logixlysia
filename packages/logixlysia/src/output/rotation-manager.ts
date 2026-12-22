@@ -38,7 +38,10 @@ const gzipFile = async (
   let target: FileHandle | undefined
   let archived = false
   try {
-    target = await fs.open(archivePath, 'w', fileMode)
+    const file = await fs.open(archivePath, 'w', fileMode)
+    target = file
+    // Not file.createWriteStream(): on Bun 1.3 it drops the rest of a last
+    // write the disk cut short, and the cut archive would replace the log.
     await pipeline(
       source.createReadStream(),
       createGzip(),
@@ -215,16 +218,13 @@ const cleanupRotated = async (
 ): Promise<void> => {
   // A file still waiting for compression is neither counted nor deleted; the
   // task that compresses it runs this cleanup again afterwards.
-  const found = await getRotatedFiles(filePath)
-  const rotated = found.filter(
-    p => !(waiting.has(p) || waiting.has(p.replace(GZ_SUFFIX_REGEX, '')))
-  )
-  if (rotated.length === 0) {
-    return
-  }
-  if (retention.type === 'count' && rotated.length <= retention.value) {
-    return
-  }
+  const found = new Set(await getRotatedFiles(filePath))
+  // An archive beside its own source is what a kill during compression leaves.
+  // The source has every line, so it is the one counted, and both go together.
+  const rotated = [...found].filter(p => {
+    const source = p.replace(GZ_SUFFIX_REGEX, '')
+    return !waiting.has(source) && (source === p || !found.has(source))
+  })
 
   const statsResults = await Promise.allSettled(
     rotated.map(async p => ({ path: p, stat: await fs.stat(p) }))
@@ -234,12 +234,8 @@ const cleanupRotated = async (
 
   let toDelete: FileStat[]
   if (retention.type === 'count') {
-    if (stats.length <= retention.value) {
-      return
-    }
     // The file just rotated is the newest whatever its mtime says: after the
     // clock is set back, older archives are dated later than it.
-    // A compression that failed late leaves its archive beside it.
     const newest =
       rotationOrder(justRotated) === undefined
         ? undefined
@@ -253,14 +249,22 @@ const cleanupRotated = async (
     toDelete = stats.filter(({ stat }) => now - stat.mtimeMs > retention.value)
   }
 
+  // Compression of the file just rotated is over, so an archive beside it is
+  // one that failed late. Any other may belong to a process still writing it.
+  const paths = toDelete.flatMap(({ path }) =>
+    found.has(`${path}.gz`) ? [`${path}.gz`, path] : [path]
+  )
+  if (found.has(justRotated) && found.has(`${justRotated}.gz`)) {
+    paths.push(`${justRotated}.gz`)
+  }
   const deleteResults = await Promise.allSettled(
-    toDelete.map(({ path }) => fs.rm(path, { force: true }))
+    paths.map(p => fs.rm(p, { force: true }))
   )
 
   for (const [idx, result] of deleteResults.entries()) {
     if (result.status === 'rejected') {
       reportRotationError(
-        `[logixlysia] Failed to delete rotated log ${toDelete[idx].path}:`,
+        `[logixlysia] Failed to delete rotated log ${paths[idx]}:`,
         result.reason,
         onError
       )
