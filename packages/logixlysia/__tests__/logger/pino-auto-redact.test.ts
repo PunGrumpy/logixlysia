@@ -183,6 +183,19 @@ describe('store.pino under autoRedact masks the first argument by the plugin key
     ])
   })
 
+  test('masks a numbered key and a key joined into one word', () => {
+    const lines = viaPlugin({}, log =>
+      log.info({
+        db: { PGPASSWORD: 'not-a-real-password' },
+        password2: 'not-a-real-password',
+        tokens: 12
+      })
+    )
+    expect(parsed(lines)).toEqual([
+      { db: { PGPASSWORD: MASK }, level: 30, password2: MASK, tokens: 12 }
+    ])
+  })
+
   test('masks the log object of a child and a grandchild logger', () => {
     const lines = viaPlugin({}, log => {
       log.child({ component: 'job' }).info({ accessToken: FAKE })
