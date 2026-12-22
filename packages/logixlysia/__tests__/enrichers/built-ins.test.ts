@@ -426,6 +426,9 @@ describe('deploymentEnricher', () => {
     FLY_REGION: undefined,
     GITHUB_SHA: undefined,
     NODE_ENV: undefined,
+    RAILWAY_GIT_COMMIT_SHA: undefined,
+    RAILWAY_REPLICA_REGION: undefined,
+    RENDER_GIT_COMMIT: undefined,
     VERCEL_GIT_COMMIT_SHA: undefined,
     VERCEL_REGION: undefined
   }
@@ -496,7 +499,9 @@ describe('deploymentEnricher', () => {
       ['COMMIT_SHA', 'sha-generic'],
       ['GITHUB_SHA', 'sha-github'],
       ['VERCEL_GIT_COMMIT_SHA', 'sha-vercel'],
-      ['CF_PAGES_COMMIT_SHA', 'sha-pages']
+      ['CF_PAGES_COMMIT_SHA', 'sha-pages'],
+      ['RAILWAY_GIT_COMMIT_SHA', 'sha-railway'],
+      ['RENDER_GIT_COMMIT', 'sha-render']
     ]
     for (const [index, [, expected]] of commits.entries()) {
       withEnv(Object.fromEntries(commits.slice(index)), () => {
@@ -511,7 +516,8 @@ describe('deploymentEnricher', () => {
     const regions = [
       ['VERCEL_REGION', 'iad1'],
       ['AWS_REGION', 'eu-west-1'],
-      ['FLY_REGION', 'ams']
+      ['FLY_REGION', 'ams'],
+      ['RAILWAY_REPLICA_REGION', 'us-west2']
     ]
     for (const [index, [, expected]] of regions.entries()) {
       withEnv(Object.fromEntries(regions.slice(index)), () => {

@@ -429,14 +429,15 @@ export const sizeEnricher = (): Enricher => ({
 export interface DeploymentEnricherOptions {
   /**
    * Commit the running build was made from. Falls back to `COMMIT_SHA`,
-   * `GITHUB_SHA`, `VERCEL_GIT_COMMIT_SHA`, then `CF_PAGES_COMMIT_SHA`.
+   * `GITHUB_SHA`, `VERCEL_GIT_COMMIT_SHA`, `CF_PAGES_COMMIT_SHA`,
+   * `RAILWAY_GIT_COMMIT_SHA`, then `RENDER_GIT_COMMIT`.
    */
   commit?: string
   /** Deployment environment. Falls back to `NODE_ENV`. */
   environment?: string
   /**
    * Region the process runs in. Falls back to `VERCEL_REGION`, `AWS_REGION`,
-   * then `FLY_REGION`.
+   * `FLY_REGION`, then `RAILWAY_REPLICA_REGION`.
    */
   region?: string
   /** Version of the application. Falls back to `APP_VERSION`. */
@@ -451,10 +452,20 @@ const DEPLOYMENT_VARIABLES: readonly [
 ][] = [
   [
     'commit',
-    ['COMMIT_SHA', 'GITHUB_SHA', 'VERCEL_GIT_COMMIT_SHA', 'CF_PAGES_COMMIT_SHA']
+    [
+      'COMMIT_SHA',
+      'GITHUB_SHA',
+      'VERCEL_GIT_COMMIT_SHA',
+      'CF_PAGES_COMMIT_SHA',
+      'RAILWAY_GIT_COMMIT_SHA',
+      'RENDER_GIT_COMMIT'
+    ]
   ],
   ['environment', ['NODE_ENV']],
-  ['region', ['VERCEL_REGION', 'AWS_REGION', 'FLY_REGION']],
+  [
+    'region',
+    ['VERCEL_REGION', 'AWS_REGION', 'FLY_REGION', 'RAILWAY_REPLICA_REGION']
+  ],
   ['version', ['APP_VERSION']]
 ]
 
