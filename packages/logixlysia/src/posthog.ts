@@ -123,6 +123,9 @@ export const createPostHogTransport = (
       distinct_id: userId ?? options.distinctId ?? DEFAULT_DISTINCT_ID,
       event: eventName,
       properties: {
+        // PostHog would look up the sender's address, which is the server's,
+        // and move the person there.
+        ...(idValue(entry.meta.$ip) === undefined && { $geoip_disable: true }),
         ...flattenMeta(entry.meta),
         ...(sessionId !== undefined && { $session_id: sessionId }),
         // PostHog bills identified events at up to 4x anonymous ones, and
