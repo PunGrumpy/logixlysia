@@ -1,5 +1,68 @@
 # Implementation Plans
 
+## December 2026 twenty-fourth pass (430–447): secrets in names, URLs and error text, `AggregateError`, missing files, five adapter and enricher fixes, CI and docs
+
+Written on 2026-12-22 from a read-only audit at commit `3f061070`, run in four lanes: redaction, the adapters and enrichers, the plugin core, and CI and docs. The maintainer asked for an audit against a sibling logging library, which by request is named only on the comparison and migration pages. The branches are `improve/p24-*`.
+
+### Execution order & status
+
+| Plan | Title | Priority | Effort | Depends on | Status |
+| --- | --- | --- | --- | --- | --- |
+| [430](430-numbered-and-joined-secret-names-are-masked.md) | `autoRedact` masks `password2`, `PGPASSWORD` and `accesstoken` | P1 | S | — | DONE — [PR #970](https://github.com/PunGrumpy/logixlysia/pull/970) — squash-merged as `ed7fa57d` |
+| [431](431-a-url-in-text-hides-its-whole-password-and-its-address.md) | A URL in free text hides a password that holds `@`, and an IPv4 host | P1 | S | 430 (same file) | DONE — [PR #972](https://github.com/PunGrumpy/logixlysia/pull/972) — squash-merged as `7d700ed2` |
+| [435](435-posthog-events-do-not-carry-the-servers-location.md) | PostHog events do not give a user the server's location | P1 | S | — | DONE — [PR #961](https://github.com/PunGrumpy/logixlysia/pull/961) — squash-merged as `f92a3657` |
+| [432](432-secret-names-in-error-text-are-masked.md) | `autoRedact` masks `password=…` and `"client_secret":"…"` inside an error message | P2 | M | 431 (same file) | DONE — [PR #974](https://github.com/PunGrumpy/logixlysia/pull/974) — squash-merged as `d350e13b` |
+| [433](433-an-aggregate-error-logs-its-reasons.md) | An `AggregateError` logs the errors it holds | P2 | M | — | DONE — [PR #969](https://github.com/PunGrumpy/logixlysia/pull/969) — squash-merged as `b9edd00c` |
+| [447](447-a-missing-file-is-logged-as-500.md) | A returned file that does not exist is logged as the 500 the client gets | P2 | M | — | DONE — [PR #971](https://github.com/PunGrumpy/logixlysia/pull/971) — squash-merged as `993b495c`; the part for `group()` and `aot: false` was dropped after review |
+| [436](436-a-logged-client-error-opens-no-datadog-issue.md) | A logged 4xx error does not open a Datadog issue | P2 | S | — | DONE — [PR #962](https://github.com/PunGrumpy/logixlysia/pull/962) — squash-merged as `8520b0ef` |
+| [437](437-cloudflare-city-names-are-read-as-utf-8.md) | `geoEnricher` reads Cloudflare's city names as UTF-8 | P2 | S | — | DONE — [PR #965](https://github.com/PunGrumpy/logixlysia/pull/965) — squash-merged as `1833b504` |
+| [440](440-tokens-per-second-leaves-out-hidden-reasoning.md) | `tokensPerSecond` does not count reasoning tokens made before the first text | P2 | S | — | DONE — [PR #963](https://github.com/PunGrumpy/logixlysia/pull/963) — squash-merged as `74f41cf4` |
+| [442](442-the-playground-smoke-job-does-not-wait.md) | The playground smoke job starts with the other jobs | P2 | S | — | DONE — [PR #958](https://github.com/PunGrumpy/logixlysia/pull/958) — squash-merged as `51c7f7a9` |
+| [443](443-child-tests-run-on-the-same-bun.md) | Tests start their child processes on the Bun that runs them | P2 | S | — | DONE — [PR #959](https://github.com/PunGrumpy/logixlysia/pull/959) — squash-merged as `b46f35a2` |
+| [444](444-docs-agree-on-wait-until-and-store-pino.md) | The skill and the configuration page agree on `waitUntil`, and say what `store.pino` does with a `URL` | P2 | S | 434 (same page) | DONE — [PR #976](https://github.com/PunGrumpy/logixlysia/pull/976) — squash-merged as `6fee99af` |
+| [445](445-the-comparison-page-matches-the-current-releases.md) | The comparison page matches the other library's current release | P2 | S | — | DONE — [PR #960](https://github.com/PunGrumpy/logixlysia/pull/960) — squash-merged as `7afa11f0` |
+| [446](446-direct-streams-on-bun-1-3-are-documented.md) | The docs name the direct stream that Bun 1.3 repeats without end | P2 | S | 447 (same page) | DONE — [PR #973](https://github.com/PunGrumpy/logixlysia/pull/973) — squash-merged as `afb47dfb` |
+| [434](434-trace-ids-under-dotted-and-vendor-names-are-kept.md) | A trace id under `dd.trace_id` or `x-b3-traceid` is not masked as a card number | P3 | S | 432 (same file) | DONE — [PR #975](https://github.com/PunGrumpy/logixlysia/pull/975) — squash-merged as `c66a39d0` |
+| [438](438-windows-clients-are-not-chrome-os.md) | `userAgentEnricher` does not report PowerShell and Office as ChromeOS | P3 | S | 437 (same file) | DONE — [PR #966](https://github.com/PunGrumpy/logixlysia/pull/966) — squash-merged as `323e98e3` |
+| [439](439-railway-and-render-deploys-are-detected.md) | `deploymentEnricher` finds the commit and region on Railway and Render | P3 | S | 438 (same file) | DONE — [PR #968](https://github.com/PunGrumpy/logixlysia/pull/968) — squash-merged as `3ef6a22c`; Render documents no region variable |
+| [441](441-sentry-frames-drop-async-on-node.md) | A Sentry frame on Node has no `async` in its file name | P3 | S | — | DONE — [PR #964](https://github.com/PunGrumpy/logixlysia/pull/964) — squash-merged as `dc438272` |
+
+Status values: TODO | IN PROGRESS | DONE | BLOCKED (with one-line reason) | REJECTED (with one-line rationale)
+
+**Review record.** One branch per plan. Executors and reviewers were all Claude models, at the maintainer's request, which is weaker evidence than a second vendor's. The advisor read every source diff. Separate reviewers ran inputs against the redaction stack, 433, 446 and 447, twice; the small plans had the advisor's read only. CodeRabbit reviewed #958, #959, #966, #968 and #969, and skipped the rest because of its review limit.
+
+- **430.** `ssn_2` and `cvv_2` were still written in clear, because the name kept a trailing hyphen once its number was gone.
+- **431.** Reading a password up to the last `@` made compact JSON lose the fields between a URL with a port and a later email. A quote now ends the host after an `@` or a port. One pattern for both kinds of address made a stack trace about 10% slower to redact, so a URL's host has its own.
+- **432.** Four rounds of inputs. The message of `log.error(text, { error })` leaked; a value took the backslash of the JSON around it; `Password="a b";` leaked after a `;`; and an empty `?token=` before a closing quote masked the rest of the line. The three kinds of names are now read from the same text and masked once.
+- **433.** A limit per error let three nested levels of ten make a line of 584,510 characters. The limit of 10 now holds for a whole line.
+- **447.** The first version held the response while it looked for the file, so a handler that deletes its temporary file right after returning it got a 500. The check is now synchronous. In `group()` and with `aot: false` the plugin cannot see the final answer: a version for them logged a false `ENOENT` when another hook answered, and lost the line when a hook threw. It was taken out, and those lines are as before.
+
+**Check of the result.** Four more readers each took a part of `main` with all plans in it: the adapters, the enrichers with CI, all features together in the built package, and every sentence of the changelog entries and docs. They found one fault, where two plans met: with `autoRedact`, the error of a missing file repeated a path value that the URL of the same line masks. They also found sentences that promised too much. [PR #977](https://github.com/PunGrumpy/logixlysia/pull/977) fixes both.
+
+**Merge notes.** Every pull request merged by squash with the admin bypass the maintainer authorised for this run, once every other check was green on its final head. No human reviewed them first. `code/snyk` failed on every head with "Code test limit reached", a quota error, not a finding. #955, a docs pull request left open by a bot, was merged at the start.
+
+### For the maintainer
+
+- **The release pull request, #967, is open.** Merging it publishes to npm, so it was left alone.
+- **`autoRedact` masks more than it did**: numbered and joined names, and names inside error text. `token0`, `session-1` and `invalidtoken` lose their value.
+- **Some numbers and groups change**: `ai.tokensPerSecond` drops for reasoning models, city names from Cloudflare become readable, and a missing file is an `ERROR` line, or a `WARNING` from Bun 1.5, which answers 404 or 403.
+
+### Deferred findings (vetted, not planned this round)
+
+- **`store.pino.child({ u: new URL(…) })` throws with `autoRedact` when the URL is a top-level value**, and so do `pino.base` and a `mixin`; a `URL` deeper inside is printed as it is. `maskPinoKeys` runs only from the `logMethod` hook. The docs say so (444); the fix is to run those three through the same replacement.
+- **Redacting a graph that shares objects is exponential.** An 18-level tree in which every level holds the next one twice takes about 8 s under `autoRedact`, on `main` too, because a shared object is walked once per path.
+- **Newer provider key prefixes** are not in the list of API keys masked by shape. Each needs its format checked against the provider's own page first.
+- **Values that are not JSON strings in error text** (`{"password":12345678}`, `Key (token)=(abc) already exists.`) stay readable.
+- **`?token=x\"` in JSON inside a string** loses its backslash, so the inner JSON no longer parses.
+- **`detail`, `why` and other fields of an error** are checked like any other value, so `detail: 'password=abc'` stays readable.
+- **`await app.stop()` can resolve before the last batch of an adapter lands**, on `main` before this set too. Not yet traced.
+- **A URL password with a raw `/`, `?` or `#`** is masked only up to that character, or not at all.
+- **A file returned inside `group()` or with `aot: false`** is still logged with the handler's status.
+
+**Considered and rejected.** Splitting the test job in CI: coverage thresholds are per file, and CodeQL ends as late as the tests do. Leaving a `type: 'direct'` stream unread on Bun before 1.4: from JavaScript it looks like any other stream, so 446 documents it. Exempting a bare `parent.id` from the card check: it can be the parent of a comment or an order.
+
+**Scope.** This pass covers the package, its docs and its workflows. Elysia 2 ran in CI and in a few local checks. Not covered: live ingestion by PostHog, Datadog, Sentry, Railway, Render or Cloudflare, a deployed serverless runtime, the docs UI and video rendering.
+
 ## December 2026 twenty-third pass (423-425): transport isolation, Sentry Issues and record time
 
 Reproduced on Bun 1.3.14 at `2ea25225`. The three plans can run independently. The earlier request-reuse and late-write reports are covered by #947 and #928, respectively.
