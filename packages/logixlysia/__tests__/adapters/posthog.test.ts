@@ -375,6 +375,37 @@ describe('logixlysia/posthog', () => {
       restoreEnv()
     }
   })
+
+  test("turns off PostHog's location lookup unless the record has an address", async () => {
+    const restoreEnv = stubEnv(CLEAR_ENV)
+    const stub = stubFetch()
+    try {
+      const transport = createPostHogTransport({ apiKey: 'phc_test' })
+      const user = { context: { userId: 'user_1' } }
+      transport.log('INFO', 'default', user)
+      transport.log('INFO', 'address', { ...user, $ip: '203.0.113.7' })
+      transport.log('INFO', 'masked address', { ...user, $ip: '[REDACTED]' })
+      transport.log('INFO', 'asked for', { ...user, $geoip_disable: false })
+      await transport.flush()
+
+      const { batch } = JSON.parse(stub.calls[0]?.body ?? '{}') as CaptureBatch
+      expect(
+        batch.map(({ properties }) => [
+          properties.message,
+          properties.$geoip_disable,
+          properties.$ip
+        ])
+      ).toEqual([
+        ['default', true, undefined],
+        ['address', undefined, '203.0.113.7'],
+        ['masked address', true, '[REDACTED]'],
+        ['asked for', false, undefined]
+      ])
+    } finally {
+      stub.restore()
+      restoreEnv()
+    }
+  })
 })
 
 describe('createPostHogLogsTransport', () => {
