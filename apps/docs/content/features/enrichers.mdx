@@ -59,7 +59,7 @@ geoEnricher()
 // → geo.city, geo.country, geo.region, geo.timezone, geo.latitude, geo.longitude
 ```
 
-Nothing is derived from the IP address itself, and no lookup is performed. On a platform that does not set these headers, the enricher adds nothing. Vercel percent-encodes city names, which the enricher decodes for you.
+Nothing is derived from the IP address itself, and no lookup is performed. On a platform that does not set these headers, the enricher adds nothing. Vercel percent-encodes city names and Cloudflare sends them as raw UTF-8 bytes. The enricher decodes both for you.
 
 These headers are set by the client unless the platform's edge overwrites them, so read them as a hint, not a fact.
 
