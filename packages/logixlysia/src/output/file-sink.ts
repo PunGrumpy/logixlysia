@@ -4,7 +4,7 @@ import type { FileHandle } from 'node:fs/promises'
 import { open } from 'node:fs/promises'
 import path from 'node:path'
 import type { LogRotationConfig } from '../interfaces'
-import { describeFailure } from '../utils/report'
+import { describeFailure, printFailure } from '../utils/report'
 import { parseInterval, parseSize } from '../utils/rotation'
 import { settle } from '../utils/settle'
 import { ensureDir, writeWhole } from './fs'
@@ -319,7 +319,7 @@ class FileSinkImpl implements FileSink {
       if (options.onRotationError) {
         options.onRotationError(error)
       } else {
-        console.error(
+        printFailure(
           `[logixlysia] Failed to rotate log file ${this.filePath}: ${describeFailure(error)}`
         )
       }

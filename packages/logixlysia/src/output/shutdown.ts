@@ -1,5 +1,6 @@
 import type { Options, SinkErrorContext } from '../interfaces'
 import { runHook } from '../utils/hook'
+import { printFailure } from '../utils/report'
 import { closeAllFileSinks, flushAllFileSinks } from './file-sink'
 import {
   closeTransports,
@@ -36,7 +37,7 @@ export const reportShutdownTimeout = (
     return
   }
 
-  console.error(error.message)
+  printFailure(error.message)
 }
 
 /** Lines that are due but wait a moment for Elysia's last hooks. */

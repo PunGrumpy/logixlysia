@@ -4,7 +4,7 @@ import { entryTime } from '../utils/entry-time'
 import { runHook } from '../utils/hook'
 import { stringifyForLog } from '../utils/json'
 import { REDACTED_TEXT } from '../utils/redact'
-import { describeFailure } from '../utils/report'
+import { describeFailure, printFailure } from '../utils/report'
 import { sanitizeLogText } from '../utils/sanitize'
 import { settle } from '../utils/settle'
 import { settlesBefore } from '../utils/settles-before'
@@ -735,7 +735,7 @@ export const createQueueReporter = (
       return false
     }
     lastReportedAt = now
-    console.error(
+    printFailure(
       `[logixlysia] ${name} transport failed: ${describeFailure(error)}`
     )
     return true
