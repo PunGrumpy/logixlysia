@@ -89,8 +89,8 @@ Each field comes from its option, or else from the first environment variable in
 | --- | --- | --- |
 | `deployment.environment` | `environment` | `NODE_ENV` |
 | `deployment.version` | `version` | `APP_VERSION` |
-| `deployment.commit` | `commit` | `COMMIT_SHA`, `GITHUB_SHA`, `VERCEL_GIT_COMMIT_SHA`, `CF_PAGES_COMMIT_SHA` |
-| `deployment.region` | `region` | `VERCEL_REGION`, `AWS_REGION`, `FLY_REGION` |
+| `deployment.commit` | `commit` | `COMMIT_SHA`, `GITHUB_SHA`, `VERCEL_GIT_COMMIT_SHA`, `CF_PAGES_COMMIT_SHA`, `RAILWAY_GIT_COMMIT_SHA`, `RENDER_GIT_COMMIT` |
+| `deployment.region` | `region` | `VERCEL_REGION`, `AWS_REGION`, `FLY_REGION`, `RAILWAY_REPLICA_REGION` |
 
 The values are read once at startup, when you call `deploymentEnricher()`. A variable that changes later is not picked up.
 
