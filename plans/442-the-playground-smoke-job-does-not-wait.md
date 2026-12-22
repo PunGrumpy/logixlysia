@@ -17,8 +17,8 @@ In six green runs on `main` the `Validate` workflow took 119 to 141 s, and every
 `.github/workflows/validate.yml`, job `demo-smoke`:
 
 ```yaml
-    needs:
-      - code-quality
+needs:
+  - code-quality
 ```
 
 ## Scope
@@ -30,7 +30,7 @@ Out: every other job and workflow. Test shards were measured and rejected: the c
 ## Steps
 
 1. Remove the three lines. 2. Check the file with `actionlint` if it is installed, else parse it as YAML.
-3. The contributing page may say what CI runs and in which order; fix it if it does.
+2. The contributing page may say what CI runs and in which order; fix it if it does.
 
 ## Changeset
 
