@@ -930,11 +930,14 @@ export const createBatchQueue = (input: {
   let closed = false
   /** Entries logged after the process exited, by a hook the exit report ran. */
   let loggedAfterExit = 0
-  /** Until then the queue starts no send on its own, as a `Retry-After` asked. */
+  /**
+   * Until then the queue starts no send on its own, as a `Retry-After` asked.
+   * On the monotonic clock: the wall clock can be set back during a hold.
+   */
   let heldUntil = 0
   /** How many `Retry-After` answers have set the hold so far. */
   let holdsBegun = 0
-  const onHold = (): boolean => Date.now() < heldUntil
+  const onHold = (): boolean => performance.now() < heldUntil
   /** Whether the queue starts no send on its own: a hold, or a spent exit budget. */
   const holdsOwnSends = (): boolean => onHold() || exitBudget.spent
   const sleeping = new Set<ReturnType<typeof setTimeout>>()
@@ -1114,7 +1117,7 @@ export const createBatchQueue = (input: {
         // cut short a longer hold.
         heldUntil = Math.max(
           heldUntil,
-          Date.now() + Math.min(retryAfterMs, MAX_RETRY_HOLD_MS)
+          performance.now() + Math.min(retryAfterMs, MAX_RETRY_HOLD_MS)
         )
       }
       if (endBatch(batch, { outcome: 'failed' })) {
@@ -1198,7 +1201,7 @@ export const createBatchQueue = (input: {
       clearTimeout(timer)
       armTimer(
         onHold()
-          ? Math.min(heldUntil - Date.now(), MAX_TIMER_DELAY_MS)
+          ? Math.min(heldUntil - performance.now(), MAX_TIMER_DELAY_MS)
           : input.flushIntervalMs
       )
       return
