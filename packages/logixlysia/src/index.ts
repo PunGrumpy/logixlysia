@@ -269,6 +269,12 @@ const threwAnswer = (thrown: unknown): boolean => {
   }
 }
 
+/** `undefined` in a record means nothing failed, yet a stream can fail with it. */
+const streamFailure = (thrown: unknown): unknown =>
+  thrown === undefined
+    ? new Error('The response stream failed with undefined')
+    : thrown
+
 const responseStatus = (response: unknown): number =>
   response instanceof Response ? response.status : DEFAULT_STATUS
 
@@ -335,7 +341,7 @@ const observeBody = (
       try {
         next = await reader.read()
       } catch (error) {
-        end(error)
+        end(streamFailure(error))
         controller.error(error)
         return
       }
@@ -401,7 +407,7 @@ const returnRecordingError = async (
   try {
     await iterator.return?.()
   } catch (error) {
-    record.error ??= error
+    record.error ??= streamFailure(error)
     throw error
   }
 }
@@ -413,7 +419,7 @@ const returnSyncRecordingError = (
   try {
     iterator.return?.()
   } catch (error) {
-    record.error ??= error
+    record.error ??= streamFailure(error)
     throw error
   }
 }
@@ -442,7 +448,7 @@ const wrapAsyncStream = async function* wrapAsyncStream(
     yield first.value
     return yield* { [Symbol.asyncIterator]: () => scoped }
   } catch (error) {
-    record.error = error
+    record.error = streamFailure(error)
     throw error
   } finally {
     // A body cancelled before its first read parks this generator at the
@@ -481,7 +487,7 @@ const wrapSyncStream = function* wrapSyncStream(
     yield first.value
     return yield* { [Symbol.iterator]: () => scoped }
   } catch (error) {
-    record.error = error
+    record.error = streamFailure(error)
     throw error
   } finally {
     try {
