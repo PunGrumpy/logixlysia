@@ -45,7 +45,7 @@ Status values: TODO | IN PROGRESS | DONE | BLOCKED (with one-line reason) | REJE
 
 - **The release pull request, #967, is open.** Merging it publishes to npm, so it was left alone.
 - **`autoRedact` masks more than it did**: numbered and joined names, and names inside error text. `token0`, `session-1` and `invalidtoken` lose their value.
-- **Some numbers and groups change**: `ai.tokensPerSecond` drops for reasoning models, city names from Cloudflare become readable, and a missing file is an error line.
+- **Some numbers and groups change**: `ai.tokensPerSecond` drops for reasoning models, city names from Cloudflare become readable, and a missing file is an `ERROR` line, or a `WARNING` from Bun 1.5, which answers 404 or 403.
 
 ### Deferred findings (vetted, not planned this round)
 
