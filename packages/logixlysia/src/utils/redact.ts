@@ -1177,19 +1177,19 @@ const isSensitiveQueryName = (
  * `isForm` tells whether the text as logged holds a `&`: masking a URL
  * password can take the only one out of `text`.
  */
-const replaceSensitiveQueryValues = (
+const queryValueSpans = (
   text: string,
   isForm: boolean,
   keys?: readonly string[]
-): string => {
-  let result = ''
-  let copied = 0
+): Span[] => {
+  const spans: Span[] = []
+  let maskedTo = 0
   const maskValueFrom = (valueStart: number, value: RegExp): void => {
     value.lastIndex = valueStart
     value.test(text)
     if (value.lastIndex > valueStart) {
-      result += `${text.slice(copied, valueStart)}${REDACTED_TEXT}`
-      copied = value.lastIndex
+      maskedTo = value.lastIndex
+      spans.push([valueStart, maskedTo])
     }
   }
   // Each mark is read once as the matches move forward, so this stays linear.
@@ -1210,9 +1210,9 @@ const replaceSensitiveQueryValues = (
     maskValueFrom(first.length, QUERY_VALUE_REGEX)
   }
   for (const match of text.matchAll(QUERY_NAME_REGEX)) {
-    // A match that starts before `copied` lies inside a value already masked.
+    // A match that starts before `maskedTo` lies inside a value already masked.
     if (
-      match.index >= copied &&
+      match.index >= maskedTo &&
       isSensitiveQueryName(
         match.groups?.name ?? match.groups?.pathName ?? '',
         keys
@@ -1226,18 +1226,8 @@ const replaceSensitiveQueryValues = (
       )
     }
   }
-  return copied === 0 ? text : `${result}${text.slice(copied)}`
+  return spans
 }
-
-// Only text with an `=` and a character a name can follow holds a pair.
-const maskSensitiveQueryValues = (
-  text: string,
-  logged: string,
-  keys?: readonly string[]
-): string =>
-  text.includes('=') && PAIR_SEPARATOR_REGEX.test(logged)
-    ? replaceSensitiveQueryValues(text, logged.includes('&'), keys)
-    : text
 
 /** Where the first host end at or after `from` is, or the length. */
 const nextHostEnd = (authority: string, from: number): number => {
@@ -1322,11 +1312,8 @@ const mayHoldIpv6 = (text: string): boolean => {
   return false
 }
 
-export const redactString = (
-  text: string,
-  patterns?: readonly RegExp[],
-  keyNames?: readonly string[]
-): string => {
+/** Masks what looks like a secret, whatever name stands in front of it. */
+const redactByShape = (text: string, patterns?: readonly RegExp[]): string => {
   const textMayHoldSecret = mayHoldSecret(text)
   // Short text holds a key only where `mayHoldKey` says so, and a private key
   // block only with its begin marker, which has a space, so most log messages
@@ -1354,7 +1341,7 @@ export const redactString = (
   }
 
   if (result === text ? !textMayHoldSecret : !mayHoldSecret(result)) {
-    return maskSensitiveQueryValues(result, text, keyNames)
+    return result
   }
 
   // A rule is skipped only when the text lacks what every match contains.
@@ -1390,14 +1377,282 @@ export const redactString = (
   if (result.includes('earer') || result.includes('asic')) {
     result = redactHttpCredentials(result)
   }
+  return result
+}
 
-  // Last, so the rules above still see a value as logged: masking
-  // `authorization=Bearer` first would hide the token after it from them.
-  return maskSensitiveQueryValues(result, text, keyNames)
+/**
+ * Names are read last, so the rules before them still see a value as logged:
+ * masking `authorization=Bearer` first would hide the token after it.
+ */
+export const redactString = (
+  text: string,
+  patterns?: readonly RegExp[],
+  keyNames?: readonly string[]
+): string => {
+  const result = redactByShape(text, patterns)
+  // Only text with an `=` and a character a name can follow holds a pair.
+  return result.includes('=') && PAIR_SEPARATOR_REGEX.test(text)
+    ? maskSpans(result, queryValueSpans(result, text.includes('&'), keyNames))
+    : result
 }
 
 const redactText = (text: string, rules?: RedactRules): string =>
   redactString(text, rules?.patterns, rules?.keys)
+
+/** What a name in front of a `=` cannot hold: a path or a URL is not a name. */
+const PAIR_NAME_END_REGEX = /[\s=&;#?"'`<>(),{}/\\]/u
+const PAIR_NAME_START_REGEX = /[\s"'`(,;&?{]/u
+/** The bare value of a name after one of these is left to the query rule. */
+const QUERY_NAME_START_REGEX = /[;&?]/u
+/**
+ * `"name":"` in JSON that error text quotes. In JSON inside a JSON string each
+ * quote has backslashes in front, as many before the value as after the name.
+ */
+const ERROR_JSON_REGEX =
+  /"(?=(?<name>[^"\\]+))\k<name>(?<slashes>\\*)"\s*:\s*\k<slashes>"/gu
+const OPENING_QUOTE_REGEX = /(?<slashes>\\*)(?<quote>["'])/uy
+const BARE_VALUE_REGEX = /[^\s,;&"')}]*/uy
+const QUOTE_REGEX = /["']/u
+/** What stands after a quote that closes a string, not one that opens a value. */
+const CLOSED_QUOTE_REGEX = /[\s,;:&)}\]<>"'\\]|\.(?:\s|$)|$/uy
+/** A quote with the backslashes before it, but not an apostrophe in a word. */
+const QUOTE_MARK_REGEX = /(?<!\\)\\*(?:"|(?<!\w)'|'(?!\w))|[\n\r]/gu
+/** A bare value that holds no secret: a parameter of an SQL query or a literal. */
+const PLACEHOLDER_REGEX =
+  /^[ \t]*(?:\$\d{1,5}|:[a-z_]\w{0,62}|true|false|null|undefined|none|nil)$/iu
+/** The next word when it is not the name of a further pair. */
+const PROSE_WORD_REGEX = /[ \t]+(?=(?<word>[^\s=]+))\k<word>(?![ \t]*=)/uy
+
+/**
+ * Where a quoted value that starts at `from` ends: at its closing quote, or at
+ * the end of the line when the text was cut before one. `slashes` backslashes
+ * stand before the opening quote. More before a later quote escape that quote,
+ * unless they are escaped backslashes; fewer close a string around the value.
+ */
+const quotedValueEnd = (
+  text: string,
+  from: number,
+  quote: string,
+  slashes: number
+): number => {
+  let run = 0
+  for (let index = from; index < text.length; index += 1) {
+    const char = text.charAt(index)
+    if (char === '\n' || char === '\r') {
+      return index
+    }
+    if (
+      char === quote &&
+      (run < slashes || (run - slashes) % (2 * (slashes + 1)) === 0)
+    ) {
+      return index - Math.min(run, slashes)
+    }
+    run = char === '\\' ? run + 1 : 0
+  }
+  return text.length
+}
+
+/**
+ * Tells whether the quote from `start` to `end`, its backslashes included,
+ * closes a string that began earlier on its line, as in `GET "/cb?token="
+ * failed`. What follows the quote is checked too, because after a stray quote
+ * the count alone would take the opening quote of a value for a closing one.
+ * Asked with rising positions only, so each quote is counted once.
+ */
+const closingQuoteCheck = (
+  text: string
+): ((start: number, end: number) => boolean) => {
+  const open = new Set<string>()
+  let countedTo = 0
+  return (start, end) => {
+    CLOSED_QUOTE_REGEX.lastIndex = end
+    if (!CLOSED_QUOTE_REGEX.test(text)) {
+      return false
+    }
+    QUOTE_MARK_REGEX.lastIndex = countedTo
+    let mark = QUOTE_MARK_REGEX.exec(text)
+    while (mark !== null && mark.index < start) {
+      if (mark[0] === '\n' || mark[0] === '\r') {
+        open.clear()
+      } else if (!open.delete(mark[0])) {
+        open.add(mark[0])
+      }
+      mark = QUOTE_MARK_REGEX.exec(text)
+    }
+    countedTo = start
+    return open.has(text.slice(start, end))
+  }
+}
+
+/** Finds which of `spans`, sorted, holds a position. Asked with rising ones only. */
+const spanFinder = (
+  spans: readonly Span[]
+): ((position: number) => Span | undefined) => {
+  let index = 0
+  return position => {
+    while ((spans[index]?.[1] ?? Infinity) < position) {
+      index += 1
+    }
+    const span = spans[index]
+    return span !== undefined && span[0] <= position ? span : undefined
+  }
+}
+
+const jsonValueSpans = (text: string, keys?: readonly string[]): Span[] => {
+  const spans: Span[] = []
+  ERROR_JSON_REGEX.lastIndex = 0
+  let match = ERROR_JSON_REGEX.exec(text)
+  while (match !== null) {
+    const { name = '', slashes = '' } = match.groups ?? {}
+    if (isSensitiveKey(name, keys)) {
+      const start = ERROR_JSON_REGEX.lastIndex
+      const end = quotedValueEnd(text, start, '"', slashes.length)
+      if (end > start) {
+        spans.push([start, end])
+      }
+      ERROR_JSON_REGEX.lastIndex = end
+    }
+    match = ERROR_JSON_REGEX.exec(text)
+  }
+  return spans
+}
+
+const isBlank = (char: string): boolean => char === ' ' || char === '\t'
+
+/**
+ * The value of a pair, which starts at `from` or, in `name = value`, after the
+ * spaces there.
+ */
+const pairValueSpan = (
+  text: string,
+  from: number,
+  spaced: boolean,
+  closesQuote: (start: number, end: number) => boolean
+): Span => {
+  let start = from
+  if (spaced) {
+    while (isBlank(text.charAt(start))) {
+      start += 1
+    }
+  }
+  OPENING_QUOTE_REGEX.lastIndex = start
+  const { quote, slashes = '' } = OPENING_QUOTE_REGEX.exec(text)?.groups ?? {}
+  if (quote !== undefined) {
+    const valueStart = OPENING_QUOTE_REGEX.lastIndex
+    return closesQuote(start, valueStart)
+      ? [start, start]
+      : [valueStart, quotedValueEnd(text, valueStart, quote, slashes.length)]
+  }
+  BARE_VALUE_REGEX.lastIndex = start
+  BARE_VALUE_REGEX.test(text)
+  let end = BARE_VALUE_REGEX.lastIndex
+  // In JSON inside a string, the backslashes belong to the quote after them.
+  if (QUOTE_REGEX.test(text.charAt(end))) {
+    while (end > start && text.charAt(end - 1) === '\\') {
+      end -= 1
+    }
+  }
+  // A parser writes `invalid token = expected ")"`, so a plain word with more
+  // prose after it is not a value.
+  PROSE_WORD_REGEX.lastIndex = end
+  const isProse =
+    spaced &&
+    !looksLikeCredential(text.slice(start, end)) &&
+    PROSE_WORD_REGEX.test(text)
+  return [start, isProse ? start : end]
+}
+
+/**
+ * The value of each sensitive `name=value` or `name = value` whose name stands
+ * after whitespace, a quote, one of `( { , ; & ?` or nothing. Spaces after
+ * the `=` belong to a pair only when there are some before it: in
+ * `password= port=5432` the password is empty. `==`, `===` and `=>` make no
+ * pair. The name is read back from its `=`: a stack trace rarely has one, and
+ * no name reaches past the `=` before it, so this stays linear. The `json`
+ * values are masked whole, so a pair in one is passed over: its value could
+ * end past the JSON value and hide the fields after it.
+ */
+const pairValueSpans = (
+  text: string,
+  json: readonly Span[],
+  keys?: readonly string[]
+): Span[] => {
+  const spans: Span[] = []
+  const jsonValueAt = spanFinder(json)
+  const closesQuote = closingQuoteCheck(text)
+  let equals = text.indexOf('=')
+  while (equals !== -1) {
+    const jsonEnd = jsonValueAt(equals)?.[1]
+    if (jsonEnd !== undefined) {
+      equals = text.indexOf('=', jsonEnd)
+      continue
+    }
+    let next = equals + 1
+    let nameEnd = equals
+    while (isBlank(text.charAt(nameEnd - 1))) {
+      nameEnd -= 1
+    }
+    let nameStart = nameEnd
+    while (
+      nameStart > 0 &&
+      !PAIR_NAME_END_REGEX.test(text.charAt(nameStart - 1))
+    ) {
+      nameStart -= 1
+    }
+    const name = text.slice(nameStart, nameEnd)
+    const before = text.charAt(nameStart - 1)
+    const follower = text.charAt(next)
+    if (
+      name !== '' &&
+      follower !== '=' &&
+      follower !== '>' &&
+      (before === '' || PAIR_NAME_START_REGEX.test(before)) &&
+      isSensitiveKey(name, keys)
+    ) {
+      const [start, end] = pairValueSpan(
+        text,
+        next,
+        nameEnd < equals,
+        closesQuote
+      )
+      const isQueryValue = start === next && QUERY_NAME_START_REGEX.test(before)
+      const isPlaceholder =
+        PLACEHOLDER_REGEX.test(text.slice(next, end)) &&
+        !isListedKey(name, keys)
+      if (end > start && !isQueryValue && !isPlaceholder) {
+        spans.push([start, end])
+        next = end
+      }
+    }
+    equals = text.indexOf('=', next)
+  }
+  return spans
+}
+
+/**
+ * {@link redactText} for the text of an error, which often quotes the body or
+ * the DSN that failed. An ordinary string is not read this way: the names are
+ * common words, and the scan would run on every string of every record. The
+ * three kinds of names are read from the same text, because masking one kind
+ * first can remove the `?`, `&` or quote that tells where another's value ends.
+ */
+const redactErrorText = (text: string, rules?: RedactRules): string => {
+  const keys = rules?.keys
+  const result = redactByShape(text, rules?.patterns)
+  const json = result.includes('"') ? jsonValueSpans(result, keys) : []
+  if (!result.includes('=')) {
+    return maskSpans(result, json)
+  }
+  const jsonValueAt = spanFinder(json)
+  const query = queryValueSpans(result, text.includes('&'), keys).filter(
+    ([start]) => jsonValueAt(start) === undefined
+  )
+  const pairs = pairValueSpans(result, json, keys)
+  return maskSpans(
+    result,
+    mergeSpans(bySpanStart([...json, ...query, ...pairs]))
+  )
+}
 
 const ID_KEYS: ReadonlySet<string> = new Set([
   'parent-span-id',
@@ -1889,16 +2144,69 @@ const ownNamesOrNone = (value: object): string[] => {
   }
 }
 
+/**
+ * What a record on the walk is: the data of a log line, its context, or the
+ * error on it. `normalizeLoggedError` turns a thrown value into plain records,
+ * so only their place on the line tells their text from a context value.
+ */
+type Place = 'context' | 'error' | 'line'
+
+const CONTEXT_ERROR_KEYS: ReadonlySet<string> = new Set(['err', 'error'])
+const ERROR_TEXT_KEYS: ReadonlySet<string> = new Set([
+  'cause',
+  // What an AggregateError holds.
+  'errors',
+  'message',
+  'stack',
+  // A thrown value that is not an error, written out.
+  'value'
+])
+
+/** Whether a line has an error, thrown or in the context of a log call. */
+const carriesError = ({ context, error }: Record<string, unknown>): boolean => {
+  const fields = (context ?? {}) as Record<string, unknown>
+  return (
+    !holdsNoSecret(error) ||
+    !holdsNoSecret(fields.error) ||
+    !holdsNoSecret(fields.err) ||
+    Object.values(fields).some(value => value instanceof Error)
+  )
+}
+
+const placeOfField = (
+  place: Place | undefined,
+  record: Record<string, unknown>,
+  key: string
+): Place | undefined => {
+  if (place === 'line') {
+    if (key === 'context') {
+      return 'context'
+    }
+    // The message of a line with an error quotes that error, after a label or
+    // in another form. One that cannot be read counts as an error.
+    return key === 'error' ||
+      (key === 'message' &&
+        readOrUnserializable(() => carriesError(record)) !== false)
+      ? 'error'
+      : undefined
+  }
+  const isErrorText =
+    (place === 'context' && CONTEXT_ERROR_KEYS.has(key)) ||
+    (place === 'error' && ERROR_TEXT_KEYS.has(key))
+  return isErrorText ? 'error' : undefined
+}
+
 const walker = {
   array: (
     value: unknown[],
     inProgress: WeakSet<object>,
-    rules?: RedactRules
+    rules?: RedactRules,
+    place?: Place
   ): unknown[] => {
     let result: unknown[] | undefined
 
     for (const [index, original] of value.entries()) {
-      const redacted = walker.value(original, inProgress, rules)
+      const redacted = walker.value(original, inProgress, rules, place)
       if (result === undefined && redacted !== original) {
         result = value.slice(0, index)
       }
@@ -1914,8 +2222,8 @@ const walker = {
     rules?: RedactRules
   ): Error & Record<string, unknown> => {
     // Libraries set `message` to an object; sinks expect text.
-    const toText = (raw: unknown): string => {
-      const walked = walker.value(raw, inProgress, rules)
+    const toText = (raw: unknown, place?: Place): string => {
+      const walked = walker.value(raw, inProgress, rules, place)
       // A `toJSON` the walk leaves in place, as on a Date, writes new text.
       return typeof walked === 'string'
         ? walked
@@ -1939,10 +2247,10 @@ const walker = {
         writable: true
       })
     }
-    defineOwn('message', toText(message))
+    defineOwn('message', toText(message, 'error'))
     defineOwn('name', name === undefined ? name : toText(name))
     if (stack !== undefined) {
-      defineOwn('stack', toText(stack))
+      defineOwn('stack', toText(stack, 'error'))
     }
     if (originalError instanceof DOMException) {
       // The copy has no DOMException internal slot, so the prototype's `code`
@@ -1984,7 +2292,13 @@ const walker = {
 
       const redactedValue = masksKeyValue(key, current, rules)
         ? REDACTED_TEXT
-        : walker.field(key, current, inProgress, rules)
+        : walker.field(
+            key,
+            current,
+            inProgress,
+            rules,
+            ERROR_TEXT_KEYS.has(key) ? 'error' : undefined
+          )
 
       Object.defineProperty(newError, key, {
         configurable: descriptor.configurable,
@@ -2001,11 +2315,12 @@ const walker = {
     key: unknown,
     value: unknown,
     inProgress: WeakSet<object>,
-    rules?: RedactRules
+    rules?: RedactRules,
+    place?: Place
   ): unknown =>
     isTraceId(key, value)
       ? redactCallerPatterns(value, rules)
-      : walker.value(value, inProgress, rules),
+      : walker.value(value, inProgress, rules, place),
 
   map: (
     value: Map<unknown, unknown>,
@@ -2027,7 +2342,8 @@ const walker = {
   object: (
     value: object,
     inProgress: WeakSet<object>,
-    rules?: RedactRules
+    rules?: RedactRules,
+    place?: Place
   ): unknown => {
     if (value instanceof Date) {
       return value
@@ -2087,29 +2403,35 @@ const walker = {
     }
     if (typeof toJSON === 'function') {
       return withReentrancyGuard(value, inProgress, () =>
-        walker.toJson(value as { toJSON: () => unknown }, inProgress, rules)
+        walker.toJson(
+          value as { toJSON: () => unknown },
+          inProgress,
+          rules,
+          place
+        )
       )
     }
 
     if (Array.isArray(value)) {
       return withReentrancyGuard(value, inProgress, () =>
-        walker.array(value, inProgress, rules)
+        walker.array(value, inProgress, rules, place)
       )
     }
 
     return withReentrancyGuard(value, inProgress, () =>
-      walker.record(value as Record<string, unknown>, inProgress, rules)
+      walker.record(value as Record<string, unknown>, inProgress, rules, place)
     )
   },
 
   record: (
     recordValue: Record<string, unknown>,
     inProgress: WeakSet<object>,
-    rules?: RedactRules
+    rules?: RedactRules,
+    place?: Place
   ): unknown => {
     const boxed = unboxString(recordValue)
     if (boxed !== undefined) {
-      return redactText(boxed, rules)
+      return walker.value(boxed, inProgress, rules, place)
     }
     let keys: string[]
     try {
@@ -2132,7 +2454,13 @@ const walker = {
       if (unreadable) {
         redacted = UNSERIALIZABLE_TEXT
       } else if (!sensitive) {
-        redacted = walker.field(key, original, inProgress, rules)
+        redacted = walker.field(
+          key,
+          original,
+          inProgress,
+          rules,
+          placeOfField(place, recordValue, key)
+        )
       }
 
       if (
@@ -2162,7 +2490,8 @@ const walker = {
   toJson: (
     value: { toJSON: () => unknown },
     inProgress: WeakSet<object>,
-    rules?: RedactRules
+    rules?: RedactRules,
+    place?: Place
   ): unknown => {
     let plain: unknown
     try {
@@ -2175,19 +2504,23 @@ const walker = {
       return walker.record(
         value as unknown as Record<string, unknown>,
         inProgress,
-        rules
+        rules,
+        place
       )
     }
-    return walker.value(plain, inProgress, rules)
+    return walker.value(plain, inProgress, rules, place)
   },
 
   value: (
     value: unknown,
     inProgress: WeakSet<object>,
-    rules?: RedactRules
+    rules?: RedactRules,
+    place?: Place
   ): unknown => {
     if (typeof value === 'string') {
-      return redactText(value, rules)
+      return place === 'error'
+        ? redactErrorText(value, rules)
+        : redactText(value, rules)
     }
 
     if (value === null || typeof value !== 'object') {
@@ -2196,15 +2529,16 @@ const walker = {
 
     // A revoked Proxy, or one whose traps throw, fails the first type check.
     try {
-      return walker.object(value, inProgress, rules)
+      return walker.object(value, inProgress, rules, place)
     } catch {
       return UNSERIALIZABLE_TEXT
     }
   }
 }
 
+/** `value` is the data of one log line; the text of its error is read closer. */
 export const redact = <T>(value: T, rules?: RedactRules): T =>
-  walker.value(value, new WeakSet(), rules) as T
+  walker.value(value, new WeakSet(), rules, 'line') as T
 
 /** The part of a request the log sinks read. */
 export type LoggedRequest = Pick<Request, 'headers' | 'method' | 'url'>
