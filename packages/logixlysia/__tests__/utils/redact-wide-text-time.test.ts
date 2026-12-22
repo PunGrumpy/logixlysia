@@ -18,6 +18,8 @@ describe('a long word outside Latin-1 does not block the process', () => {
   test.each([
     ['a URL', `https://${WIDE}`],
     ['a URL password', `https://user:${WIDE}`],
+    ['a parameter after a URL password', `https://user:a@host;${WIDE}`],
+    ['the JSON after a URL with a port', `https://host:1",${WIDE}`],
     ['a query name', `/search?${WIDE} a=1`],
     ['a path parameter', `/search;${WIDE} a=1`],
     ['a form body', `${WIDE}&a=1`]
