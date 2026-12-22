@@ -117,6 +117,22 @@ Logs post to `{host}/i/v1/logs` as OTLP JSON, with meta fields flattened into do
 
 Each event also carries a `uuid`, made once per record. A batch that is retried, or split after a `413`, sends the same ids again, so PostHog [stores each event once](https://posthog.com/docs/data/events).
 
+Events are sent from your server, so each one carries `$geoip_disable: true`. Without it PostHog looks up the address the event came from and moves the person to your server's city. To get a location, give the record a top-level `$ip` with the client's address and the adapter leaves `$geoip_disable` out. Fields you log or merge into the context are sent as `context.*`, so set `$ip` in a transport around this one:
+
+```ts
+const posthog = createPostHogTransport()
+
+const posthogWithLocation: Transport = {
+  ...posthog,
+  log: (level, message, meta, details) => {
+    const context = meta?.context as { clientIp?: string } | undefined
+    posthog.log(level, message, { ...meta, $ip: context?.clientIp }, details)
+  }
+}
+```
+
+`Transport` is a type exported by `logixlysia`, and `clientIp` is a field you set with `log.mergeContext({ clientIp })`. `autoRedact` masks IP addresses, and an event with a masked `$ip` keeps `$geoip_disable: true`.
+
 PostHog processes events asynchronously — expect them to appear within about a minute.
 
 `createPostHogLogsTransport` posts to `{host}/i/v1/logs` as OTLP/HTTP JSON (`ExportLogsServiceRequest`), with `Authorization: Bearer <project API key>`. Each log record carries the same dot-notation meta fields as attributes, plus `posthogDistinctId` and `sessionId` when they resolve.
