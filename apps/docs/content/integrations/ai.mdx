@@ -57,7 +57,7 @@ The fields land in the line's `context.ai`.
 | `costUsd` | Estimated cost in US dollars, when the middleware has a `prices` table with the call's model; see [Cost](#cost) |
 | `msToFinish` | Time from the call to its last chunk |
 | `msToFirstChunk` | Streams only: the last call's time to its first text |
-| `tokensPerSecond` | Streams only: the last call's output tokens over the time from first text to finish |
+| `tokensPerSecond` | Streams only: the last call's output tokens, without the reasoning tokens the provider reported, over the time from first text to finish. Left out when every output token was reasoning |
 | `toolCalls` | The tools the model asked to call, one name per tool call, in order; see [Tools](#tools) |
 | `tools` | With `aiTelemetry`: each tool that ran, with its `name`, `durationMs`, `ok` and, when it threw, `error`; see [Tool runs and embeddings](#tool-runs-and-embeddings) |
 | `embeddingTokens` | With `aiTelemetry`: the tokens of the request's embedding calls |
