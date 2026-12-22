@@ -29,7 +29,7 @@ export const runScript = async (
   script: string,
   options: { cwd: string; env?: Record<string, string>; timeout?: number }
 ): Promise<ScriptResult> => {
-  const proc = Bun.spawn(['bun', '-e', `${PREFIX}\n${script}`], {
+  const proc = Bun.spawn([process.execPath, '-e', `${PREFIX}\n${script}`], {
     timeout: CHILD_PROCESS_TIMEOUT_MS,
     ...options,
     stderr: 'pipe',

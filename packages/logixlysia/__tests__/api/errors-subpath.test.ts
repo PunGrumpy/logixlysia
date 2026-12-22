@@ -35,7 +35,7 @@ const collectSpecifiers = (entry: string): string[] => {
 
 const runInPackage = (script: string): string => {
   // Without env the child gets the shell's environment, not the cleaned process.env.
-  const proc = spawnSync(['bun', '-e', script], {
+  const proc = spawnSync([process.execPath, '-e', script], {
     cwd: packageRoot,
     env: process.env
   })

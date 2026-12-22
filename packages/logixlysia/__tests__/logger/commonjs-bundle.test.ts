@@ -39,7 +39,7 @@ const runCommonJsBundle = (name: string, source: string): string => {
   writeFileSync(entry, source)
   const build = spawnSync(
     [
-      'bun',
+      process.execPath,
       'build',
       entry,
       '--target=node',

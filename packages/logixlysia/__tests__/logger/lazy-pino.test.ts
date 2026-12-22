@@ -41,7 +41,7 @@ const observe = (
 ): Observed => {
   const args =
     runtime === 'bun'
-      ? ['bun', '-e', script]
+      ? [process.execPath, '-e', script]
       : ['node', '--input-type=module', '-e', script]
   const proc = spawnSync(args, {
     cwd: packageRoot,
