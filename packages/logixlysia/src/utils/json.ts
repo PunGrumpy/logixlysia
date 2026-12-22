@@ -30,8 +30,8 @@ export const aggregatedErrors = (error: Error): unknown => {
 }
 
 /**
- * How many more errors an AggregateError may list. Every AggregateError
- * inside it draws on the same count, or each level would multiply the line.
+ * How many more errors one line may list. Every AggregateError in it draws on
+ * the same count, or each level of nesting would multiply the line.
  */
 export interface ErrorBudget {
   left: number
@@ -47,18 +47,21 @@ export const firstErrors = (errors: unknown, budget: ErrorBudget): unknown => {
   if (!Array.isArray(errors)) {
     return errors
   }
-  const { left } = budget
-  budget.left = Math.max(0, left - errors.length)
-  return errors.length > left
-    ? [...errors.slice(0, left), `... and ${errors.length - left} more`]
-    : errors
+  const count = Math.min(errors.length, budget.left)
+  budget.left -= count
+  const listed = Array.from({ length: count }, (_, index) =>
+    readOrUnserializable(() => errors[index])
+  )
+  return errors.length > count
+    ? [...listed, `... and ${errors.length - count} more`]
+    : listed
 }
 
 /**
  * What JSON would lose entirely: an Error's own fields are not enumerable,
  * and a Map or Set has no enumerable fields at all, so each would be `{}`.
  */
-const toJsonShape = (value: object, budget = errorBudget()): object => {
+const toJsonShape = (value: object, budget: ErrorBudget): object => {
   if (value instanceof Error) {
     const shape: Record<string, unknown> = {
       ...value,
@@ -123,8 +126,6 @@ const readChildren = (shape: object): object => {
 }
 
 interface OpenLevel {
-  /** Shared by an outermost Error and everything inside it. */
-  budget?: ErrorBudget
   origin: unknown
   plain: unknown
 }
@@ -210,6 +211,7 @@ const unboxPrimitive = (value: object): unknown => {
 const stringifyWithReplacer = (value: unknown, isolate: boolean): string => {
   const levels: OpenLevel[] = []
   const seen = new Set<unknown>()
+  const budget = errorBudget()
   return (
     JSON.stringify(
       value,
@@ -234,12 +236,8 @@ const stringifyWithReplacer = (value: unknown, isolate: boolean): string => {
         if (levels.length >= MAX_DEPTH) {
           return DEPTH_TEXT
         }
-        let budget = levels.at(-1)?.budget
         let plain: object
         try {
-          if (current instanceof Error) {
-            budget ??= errorBudget()
-          }
           const primitive = unboxPrimitive(current)
           if (primitive !== undefined) {
             return primitive
@@ -250,7 +248,7 @@ const stringifyWithReplacer = (value: unknown, isolate: boolean): string => {
         } catch {
           return UNSERIALIZABLE_TEXT
         }
-        levels.push({ budget, origin: current, plain })
+        levels.push({ origin: current, plain })
         seen.add(current)
         return plain
       }
@@ -264,8 +262,8 @@ const stringifyWithReplacer = (value: unknown, isolate: boolean): string => {
  * becomes "[Circular]". A value shared by two siblings is written twice, as
  * JSON would. A value nested deeper than 64 levels becomes "[Depth]".
  * An `Error` is written as its `name`, `message`, `cause` and own fields (no
- * stack), an `AggregateError` with its `errors` too, 10 at most over all the
- * ones inside it, a `Map` as an object keyed by `String(key)`, and a `Set` as
+ * stack), an `AggregateError` with its `errors` too, 10 at most over the
+ * whole value, a `Map` as an object keyed by `String(key)`, and a `Set` as
  * an array. Anything else that fails, such as a throwing `toJSON` or getter,
  * becomes "[Unserializable]" in its own place; the rest of the value is
  * written. Returns '' when there is nothing to write

@@ -66,18 +66,32 @@ describe('stringifyForLog', () => {
     expect(errors[10]).toBe('... and 40 more')
   })
 
-  test('writes 10 errors over all the AggregateErrors inside one', () => {
+  test('writes 10 errors over all the AggregateErrors of one value', () => {
     let failure: Error = new Error('leaf')
     for (let level = 1; level <= 18; level += 1) {
       failure = new AggregateError([failure, failure], `level ${level}`)
     }
     const json = stringifyForLog({ first: failure, second: failure })
-    const tree = JSON.parse(json) as Record<string, unknown>
 
-    // Each tree is the root and 10 errors.
-    expect(json.match(/"message"/gu)).toHaveLength(22)
+    // The two roots and 10 errors.
+    expect(json.match(/"message"/gu)).toHaveLength(12)
     expect(json).toContain('... and 2 more')
-    expect(tree.second).toEqual(tree.first)
+  })
+
+  test('replaces only the entry of an AggregateError that cannot be read', () => {
+    const errors = Object.defineProperty(['a', 'b'], 0, {
+      get: () => {
+        throw new Error('nope')
+      }
+    })
+    const failure = Object.assign(new AggregateError([], 'down'), { errors })
+    expect(JSON.parse(stringifyForLog({ failure }))).toEqual({
+      failure: {
+        errors: ['[Unserializable]', 'b'],
+        message: 'down',
+        name: 'AggregateError'
+      }
+    })
   })
 
   test('replaces only a value whose class cannot be read', () => {

@@ -655,7 +655,8 @@ const readErrors = (error: unknown, budget: ErrorBudget): unknown[] => {
   if (error instanceof Error) {
     errors = firstErrors(aggregatedErrors(error), budget)
   } else if (isRecord(error) && error.name === 'AggregateError') {
-    ;({ errors } = error)
+    // A normalized record may hold one entry more: how many were left out.
+    errors = firstErrors(error.errors, { left: errorBudget().left + 1 })
   }
   if (errors === undefined) {
     return []

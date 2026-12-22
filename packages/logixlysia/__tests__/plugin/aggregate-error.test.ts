@@ -246,6 +246,17 @@ describe('an AggregateError', () => {
     ])
   })
 
+  test('logged as a plain object prints no endless list', () => {
+    const errors = Array.from({ length: 50 }, () => 'late')
+    const printed = causedBy({
+      errors,
+      message: 'down',
+      name: 'AggregateError'
+    })
+    expect(printed).toHaveLength(12)
+    expect(printed.at(-1)).toBe('Caused by: ... and 39 more')
+  })
+
   test('that holds others keeps 10 errors over all of them', () => {
     const failure = new AggregateError(
       [replica('a'), replica('b'), replica('c')],
