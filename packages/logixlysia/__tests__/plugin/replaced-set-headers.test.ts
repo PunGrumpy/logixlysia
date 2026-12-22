@@ -73,3 +73,21 @@ test('a handler can assign set.headers with request ids off', async () => {
   expect(answer.status).toBe(200)
   expect(answer.headers.get('cache-control')).toBe('no-store')
 })
+
+test('a Headers instance a handler assigns carries the request id', async () => {
+  const shared = new Headers({ 'cache-control': 'no-store' })
+  const app = new Elysia()
+    .use(
+      logixlysia({ config: { disableInternalLogger: true, requestId: true } })
+    )
+    .get('/', ({ set }) => {
+      set.headers = shared as unknown as typeof set.headers
+      return 'ok'
+    })
+  const answer = await app.handle(
+    new Request('http://localhost/', { headers: { 'x-request-id': 'first' } })
+  )
+  expect(answer.headers.get('cache-control')).toBe('no-store')
+  expect(answer.headers.get('x-request-id')).toBe('first')
+  expect(shared.has('x-request-id')).toBe(false)
+})

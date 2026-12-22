@@ -920,17 +920,19 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     set: { headers: Record<string, string | number> }
   ): void => {
     const written = record.setHeaders
-    if (
-      !requestIdConfig ||
-      written === undefined ||
-      written === set.headers ||
-      set.headers instanceof Headers
-    ) {
+    if (!requestIdConfig || written === undefined || written === set.headers) {
       return
     }
     const key = requestIdHeaderKey(written, requestIdConfig)
     const id = written[key]
-    if (id !== undefined) {
+    if (id === undefined) {
+      return
+    }
+    if (set.headers instanceof Headers) {
+      const headers = new Headers(set.headers)
+      headers.set(key, String(id))
+      Reflect.set(set, 'headers', headers)
+    } else {
       set.headers = { ...set.headers, [key]: id }
     }
   }
