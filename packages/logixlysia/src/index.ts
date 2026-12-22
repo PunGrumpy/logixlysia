@@ -284,7 +284,9 @@ const UI_MESSAGE_STREAM_HEADER = 'x-vercel-ai-ui-message-stream'
  * end of the request. Only the headers are read first: a file, JSON or HTML
  * response never matches, and its body is never touched, so the runtime
  * still sends it as it does today. An encoded body is left alone because
- * re-wrapping it can hand the client decoded bytes.
+ * re-wrapping it can hand the client decoded bytes. A `type: 'direct'` stream,
+ * which Bun before 1.4 pulls without end for a JavaScript reader, looks the
+ * same as any other until it is read, so it cannot be left out here.
  */
 const liveStreamBody = (
   response: Response
