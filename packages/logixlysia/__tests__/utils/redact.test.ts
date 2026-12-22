@@ -1443,6 +1443,108 @@ describe('isSensitiveKey: names that start with an acronym', () => {
   })
 })
 
+describe('isSensitiveKey: numbered names and names joined into one word', () => {
+  test.each([
+    'password1',
+    'password2',
+    'newPassword1',
+    'password1Confirm',
+    'secret2',
+    'apiKey2',
+    'API_KEY_2',
+    'refresh_token_1',
+    'cvc2',
+    'cvc_2',
+    'cvv_2',
+    'ssn_2',
+    'sig-2',
+    'session-1',
+    'session_id_2',
+    'jsessionid_2',
+    'phpsessid_2',
+    'cookie_2',
+    '__session',
+    'token0',
+    'invalidtoken',
+    'set-cookie_2',
+    'card_number_2',
+    'credit_card_2',
+    'ocp-apim-subscription-key-2',
+    'PGPASSWORD',
+    'PGPASSWORD2',
+    'dbpassword',
+    'dbpasswd',
+    'accesstoken',
+    'authtoken',
+    'refreshtoken',
+    'idtoken',
+    'csrftoken',
+    'x-accesstoken',
+    'clientsecret',
+    'secretkey',
+    'privatekey',
+    'stripeapikey',
+    'user.dbpassword',
+    'login[password2]'
+  ])('%s is sensitive', name => {
+    expect(isSensitiveKey(name)).toBe(true)
+    expect(redact({ [name]: 'opaque' })).toEqual({ [name]: '[REDACTED]' })
+  })
+
+  test.each([
+    'totalTokens',
+    'maxTokens',
+    'inputTokens',
+    'tokens',
+    'tokens2',
+    'tokenizer',
+    'token_count',
+    'tokenType',
+    'secretary',
+    'passwordless',
+    'monkey',
+    'keyboard',
+    'turkey',
+    'hockey',
+    'idempotencykey',
+    'cachekey',
+    'publickey',
+    'publickey2',
+    'design',
+    'sha256',
+    'cache_key2',
+    'http2',
+    'oauth2',
+    'sha_256',
+    'page_2',
+    'session-1-page',
+    'Invalid password2'
+  ])('%s is not sensitive', name => {
+    expect(isSensitiveKey(name)).toBe(false)
+  })
+
+  test('keeps a boolean under such a name', () => {
+    const flags = { hasPassword: true, password2: false }
+    expect(redact(flags)).toEqual(flags)
+  })
+
+  test('masks such a name in the query of a request URL', () => {
+    const out = redactRequest(
+      new Request('https://api.example/cb?accesstoken=A1&password2=B2&page=2')
+    )
+    expect(out.url).toBe(
+      'https://api.example/cb?accesstoken=redacted&password2=redacted&page=2'
+    )
+  })
+
+  test('reads a long name of digits without hanging', () => {
+    const name = `${'1'.repeat(200_000)}x`
+    const start = performance.now()
+    expect(isSensitiveKey(name)).toBe(false)
+    expect(performance.now() - start).toBeLessThan(1000)
+  })
+})
+
 describe('isSensitiveKey: signatures and session ids', () => {
   test.each([
     'signature',

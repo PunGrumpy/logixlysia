@@ -284,22 +284,46 @@ const SENSITIVE_KEY_QUALIFIERS: ReadonlySet<string> = new Set([
   'signing'
 ])
 
+const SENSITIVE_TOKEN_QUALIFIERS: readonly string[] = [
+  'access',
+  'api',
+  'auth',
+  'bearer',
+  'csrf',
+  'id',
+  'refresh',
+  'session',
+  'xsrf'
+]
+/**
+ * A name's last word when it is two words written as one, such as
+ * `pgpassword`, `accesstoken` or `privatekey`. `invalidtoken` and
+ * `showpassword` match too, as `invalid-token` and `show-password` do. A bare
+ * `key` ends `monkey` and `idempotencykey`, so each qualifier is listed. A
+ * phrase with a space in it is not a word.
+ */
+const JOINED_SENSITIVE_WORD_REGEX = new RegExp(
+  String.raw`^[a-z\d]*(?:password|passwd|secret|(?:${SENSITIVE_TOKEN_QUALIFIERS.join('|')})token|(?:secret|${[...SENSITIVE_KEY_QUALIFIERS].join('|')})key)$`,
+  'u'
+)
+/** Starts only at the first digit, or a long number would be read again from each. */
+const TRAILING_DIGITS_REGEX = /(?<!\d)\d+$/u
+
 const isSensitiveName = (key: string): boolean => {
-  const normalized = normalizeKeyName(key)
-  if (DEFAULT_REDACT_KEYS.includes(normalized)) {
-    return true
-  }
-  const parts = normalized.split('-')
-  const lastPart = parts.at(-1)
-  const qualifier = parts.at(-2)
+  // `password2` and `API_KEY_2` name the same kind of value as without a number.
+  const parts = normalizeKeyName(key)
+    .split('-')
+    .map(part => part.replace(TRAILING_DIGITS_REGEX, ''))
+    .filter(part => part !== '')
+  const lastPart = parts.at(-1) ?? ''
   const endsInQualifiedKey =
-    lastPart === KEY_PART &&
-    qualifier !== undefined &&
-    SENSITIVE_KEY_QUALIFIERS.has(qualifier)
+    lastPart === KEY_PART && SENSITIVE_KEY_QUALIFIERS.has(parts.at(-2) ?? '')
   return (
+    DEFAULT_REDACT_KEYS.includes(parts.join('-')) ||
     parts.some(part => SENSITIVE_KEY_PARTS.has(part)) ||
-    (lastPart !== undefined && SENSITIVE_LAST_KEY_PARTS.has(lastPart)) ||
-    endsInQualifiedKey
+    SENSITIVE_LAST_KEY_PARTS.has(lastPart) ||
+    endsInQualifiedKey ||
+    JOINED_SENSITIVE_WORD_REGEX.test(lastPart)
   )
 }
 
