@@ -1,22 +1,36 @@
+import type { Transport } from '../interfaces'
+
 type Meta = Record<string, unknown>
+type Log = Transport['log']
 
 /** The record being handed to the transports, and its copy once one is made. */
 let current: Meta | undefined
 let copied: Meta | undefined
 
-/**
- * Until `stopSharing`, `snapshotOnce` copies `meta` a single time. A
- * transport that logs from inside `log()` ends the sharing early, which costs
- * the transports after it a copy each and nothing else.
- */
-export const startSharing = (meta: Meta): void => {
-  current = meta
-  copied = undefined
+const readers = new WeakSet<Log>()
+
+/** Marks a `log` that never changes `meta` nor hands it to user code. */
+export const onlyReads = <T extends Log>(log: T): T => {
+  readers.add(log)
+  return log
 }
 
 export const stopSharing = (): void => {
   current = undefined
   copied = undefined
+}
+
+/**
+ * Lets a run of built-in transports take one copy of `meta` between them. Any
+ * other transport may edit `meta`, or pass it on edited, so it ends the run.
+ */
+export const shareCopy = (transport: Transport, meta: Meta): void => {
+  if (!readers.has(transport.log)) {
+    stopSharing()
+  } else if (current !== meta) {
+    current = meta
+    copied = undefined
+  }
 }
 
 /** For a caller that never changes the copy, since others may hold it too. */

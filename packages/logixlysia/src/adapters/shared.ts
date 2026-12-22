@@ -8,7 +8,7 @@ import { describeFailure, printFailure } from '../utils/report'
 import { sanitizeLogText } from '../utils/sanitize'
 import { settle } from '../utils/settle'
 import { settlesBefore } from '../utils/settles-before'
-import { snapshotOnce } from '../utils/shared-snapshot'
+import { onlyReads, snapshotOnce } from '../utils/shared-snapshot'
 import { jobPathOfRecord } from '../utils/synthetic-request'
 import { UNSERIALIZABLE_TEXT } from '../utils/unserializable'
 
@@ -1712,13 +1712,14 @@ export const createAdapterTransport = (
   return {
     close: queue.close,
     flush: queue.flush,
-    log: (level, message, meta, details) =>
+    log: onlyReads((level, message, meta, details) =>
       queue.push({
         level,
         message,
         meta: meta ?? {},
         timestamp: entryTime(details?.time)
-      }),
+      })
+    ),
     minLevel
   }
 }

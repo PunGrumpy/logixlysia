@@ -9,7 +9,7 @@ import type {
 import type { PrecomputedLogParts } from '../logger/create-logger'
 import type { LoggedRequest } from '../utils/redact'
 import { createErrorReporter } from '../utils/report'
-import { startSharing, stopSharing } from '../utils/shared-snapshot'
+import { shareCopy, stopSharing } from '../utils/shared-snapshot'
 import { jobPath, jobUrl } from '../utils/synthetic-request'
 
 const reportTransportError = createErrorReporter(
@@ -153,14 +153,14 @@ export const logToTransports = (input: LogToTransportsInput): void => {
   const loggedAt = input.precomputed.time?.getTime() ?? Date.now()
 
   const shares = transports.length > 1
-  if (shares) {
-    startSharing(meta)
-  }
   for (const transport of transports) {
-    if (isBelowMinLevel(level, transport.minLevel)) {
-      continue
-    }
     try {
+      if (isBelowMinLevel(level, transport.minLevel)) {
+        continue
+      }
+      if (shares) {
+        shareCopy(transport, meta)
+      }
       // Each transport gets its own Date: one that mutates it must not move
       // the time the other sinks write.
       const result = transport.log(level, message, meta, {
