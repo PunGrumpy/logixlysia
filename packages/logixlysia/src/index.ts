@@ -1371,7 +1371,12 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
         }
         const unsent =
           record.error === undefined
-            ? fileFailure(request, record.returned, response)
+            ? fileFailure(
+                request,
+                record.returned,
+                response,
+                options.config?.autoRedact === true
+              )
             : undefined
         record.error ??= unsent?.error
         finishRequest(

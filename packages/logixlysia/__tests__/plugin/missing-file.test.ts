@@ -5,6 +5,7 @@ import path from 'node:path'
 import { S3Client } from 'bun'
 import { Elysia } from 'elysia'
 import { logixlysia } from '../../src'
+import type { Options } from '../../src'
 import { createMemoryTransport } from '../../src/testing'
 import { CHILD_PROCESS_TIMEOUT_MS } from '../_helpers/child-process'
 import { isElysia2 } from '../_helpers/elysia'
@@ -258,12 +259,20 @@ describe('a file returned by a route', () => {
   )
 })
 
-const handled = async (open: () => unknown, plugin = new Elysia()) => {
+const handled = async (
+  open: () => unknown,
+  plugin = new Elysia(),
+  config: Options['config'] = {}
+) => {
   const transport = createMemoryTransport()
   const app = new Elysia()
     .use(
       logixlysia({
-        config: { transports: [transport], useTransportsOnly: true }
+        config: {
+          transports: [transport],
+          useTransportsOnly: true,
+          ...config
+        }
       })
     )
     .use(plugin)
@@ -280,6 +289,18 @@ test('app.handle() logs a file that cannot be sent', async () => {
   const folder = await handled(() => Bun.file(at('folder')))
   expect(folder?.error).toMatchObject({ code: 'EISDIR' })
 })
+
+test.each(['missing.txt', 'folder'])(
+  'with autoRedact the error for %s does not hold its path',
+  async name => {
+    const record = await handled(() => Bun.file(at(name)), undefined, {
+      autoRedact: true
+    })
+    expect(record?.message).toMatch(/^E[A-Z]+: [a-z ]+$/u)
+    expect(record?.error).toMatchObject({ message: record?.message })
+    expect(JSON.stringify(record)).not.toContain(name)
+  }
+)
 
 test.each<[string, () => unknown]>([
   [
