@@ -3,6 +3,7 @@ import {
   createQueueReporter,
   defaultBody,
   envString,
+  errorStatus,
   getPath,
   idValue,
   isPlainObject,
@@ -41,6 +42,13 @@ const KEPT_FIELDS = new Set([
   'timestamp',
   'trace_id'
 ])
+const CLIENT_ERROR_MIN = 400
+const SERVER_ERROR_MIN = 500
+const isClientError = (status: number | undefined): boolean =>
+  status !== undefined &&
+  status >= CLIENT_ERROR_MIN &&
+  status < SERVER_ERROR_MIN
+
 const encoder = new TextEncoder()
 // One UTF-16 unit is at most 3 UTF-8 bytes, so a short text needs no encoding.
 const fitsLimit = (text: string): boolean =>
@@ -443,9 +451,11 @@ export const createDatadogTransport = (
       }
     }
     const { error } = entry.meta
-    // Error Tracking skips an error log with neither error.kind nor error.stack.
+    // Error Tracking skips an error log with neither error.kind nor error.stack,
+    // so a client error gets no kind.
     if (
       entry.level === 'ERROR' &&
+      !isClientError(errorStatus(entry.meta)) &&
       isPlainObject(error) &&
       error.kind === undefined
     ) {

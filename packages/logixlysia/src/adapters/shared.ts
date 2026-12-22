@@ -1872,6 +1872,19 @@ export const idValue = (value: unknown): string | undefined => {
   }
 }
 
+/** The status an error record is judged by: the response's, else the error's own. */
+export const errorStatus = (
+  meta: Record<string, unknown>
+): number | undefined => {
+  if (typeof meta.status === 'number') {
+    return meta.status
+  }
+  const { error } = meta
+  if (isPlainObject(error) && typeof error.status === 'number') {
+    return error.status
+  }
+}
+
 /**
  * A one-line text for an entry: its message, or `METHOD /path` for an access
  * line, which has no message. Falls back to the level when neither exists.
