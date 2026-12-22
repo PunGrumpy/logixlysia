@@ -220,13 +220,40 @@ const firstHeader = (
   }
 }
 
-/** Vercel percent-encodes city names, so `S%C3%A3o%20Paulo` must be decoded. */
-const decodeHeaderValue = (value: string): string => {
-  try {
-    return decodeURIComponent(value).slice(0, GEO_STRING_MAX)
-  } catch {
-    return value.slice(0, GEO_STRING_MAX)
+const HIGH_BYTE = /[\u{80}-\u{FF}]/u
+const ABOVE_ONE_BYTE = /[\u{100}-\u{10FFFF}]/u
+const LAST_SINGLE_UNIT_CODE_POINT = 0xff_ff
+
+/**
+ * A server hands each byte of a header over as one character, so a value sent
+ * as raw UTF-8 reads `SÃ£o Paulo` until its bytes are decoded.
+ */
+const decodeRawUtf8 = (value: string): string => {
+  if (!HIGH_BYTE.test(value) || ABOVE_ONE_BYTE.test(value)) {
+    return value
   }
+  try {
+    const bytes = Uint8Array.from(value, char => char.codePointAt(0) ?? 0)
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+  } catch {
+    return value
+  }
+}
+
+const decodePercent = (value: string): string => {
+  try {
+    return decodeURIComponent(value)
+  } catch {
+    return value
+  }
+}
+
+/** Cloudflare sends city names as raw UTF-8 and Vercel percent-encodes them. */
+const decodeHeaderValue = (value: string): string => {
+  const text = decodePercent(decodeRawUtf8(value))
+  const last = GEO_STRING_MAX - 1
+  const splitsPair = (text.codePointAt(last) ?? 0) > LAST_SINGLE_UNIT_CODE_POINT
+  return text.slice(0, splitsPair ? last : GEO_STRING_MAX)
 }
 
 const isInRange = (value: number, min: number, max: number): boolean =>
