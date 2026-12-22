@@ -1055,7 +1055,8 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
         // A thrown status() still takes its message from its body; a thrown
         // Response is logged like a returned one, its body left unread.
         const thrownLine = answered
-          ? status >= 400 && !(thrown instanceof Response)
+          ? Math.max(status, asStatusResponse(thrown)?.code ?? 0) >= 400 &&
+            !(thrown instanceof Response)
           : thrown !== undefined
         if (thrownLine) {
           logger.handleHttpError(request, thrown, { ...store, status })
