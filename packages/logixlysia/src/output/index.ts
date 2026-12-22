@@ -161,7 +161,8 @@ export const logToTransports = (input: LogToTransportsInput): void => {
       const result = transport.log(level, message, meta, {
         time: new Date(loggedAt)
       })
-      if (result) {
+      // A JavaScript transport may return anything, such as what `push()` does.
+      if (typeof result === 'object' && result !== null) {
         watch(transport, result, onError)
       }
     } catch (error) {
