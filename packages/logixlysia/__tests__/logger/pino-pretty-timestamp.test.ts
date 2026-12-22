@@ -87,7 +87,7 @@ let observed: Observed | undefined
 
 const observe = (): Observed => {
   if (observed === undefined) {
-    const proc = spawnSync(['bun', '-e', script], {
+    const proc = spawnSync([process.execPath, '-e', script], {
       cwd: packageRoot,
       env: {
         ...process.env,

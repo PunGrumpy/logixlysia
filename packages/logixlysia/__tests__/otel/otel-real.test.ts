@@ -14,7 +14,7 @@ interface ExportedSpan {
 
 const run = (order: string): { lines: Line[]; spans: ExportedSpan[] } => {
   const result = spawnSync({
-    cmd: ['bun', `${import.meta.dir}/real-otel-app.ts`, order],
+    cmd: [process.execPath, `${import.meta.dir}/real-otel-app.ts`, order],
     cwd: `${import.meta.dir}/../..`,
     stderr: 'pipe'
   })

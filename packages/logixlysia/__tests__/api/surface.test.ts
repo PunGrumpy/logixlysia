@@ -51,7 +51,7 @@ const resolveSurface = (): Record<string, string[]> => {
     }
     console.log(JSON.stringify(surface))
   `
-  const proc = spawnSync(['bun', '-e', script], { cwd: packageRoot })
+  const proc = spawnSync([process.execPath, '-e', script], { cwd: packageRoot })
   if (proc.exitCode !== 0) {
     throw new Error(`resolving exports subpaths failed: ${proc.stderr}`)
   }

@@ -283,7 +283,7 @@ const runChild = async (
   try {
     const scriptPath = path.join(dir, 'shutdown.ts')
     await writeFile(scriptPath, childScript(bounded))
-    const child = Bun.spawn(['bun', scriptPath], {
+    const child = Bun.spawn([process.execPath, scriptPath], {
       cwd: packageRoot,
       env: {
         ...process.env,

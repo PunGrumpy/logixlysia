@@ -63,7 +63,7 @@ const observe = (
 ): Observed => {
   const args =
     runtime === 'bun'
-      ? ['bun', '-e', script]
+      ? [process.execPath, '-e', script]
       : ['node', '--input-type=module', '-e', script]
   const { NO_COLOR: _noColor, ...env } = process.env
   const proc = spawnSync(args, {

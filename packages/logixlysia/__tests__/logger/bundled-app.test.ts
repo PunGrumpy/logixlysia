@@ -42,14 +42,14 @@ console.log('status', response.status)
 `
   )
   const build = spawnSync(
-    ['bun', 'build', entry, '--target=bun', '--outfile', outfile],
+    [process.execPath, 'build', entry, '--target=bun', '--outfile', outfile],
     { cwd: packageRoot }
   )
   if (build.exitCode !== 0) {
     throw new Error(`bundling ${name} failed: ${build.stderr}`)
   }
   // Without env the child gets the shell's environment, not the cleaned process.env.
-  const run = spawnSync(['bun', '--no-install', outfile], {
+  const run = spawnSync([process.execPath, '--no-install', outfile], {
     cwd: runDir,
     env: process.env
   })

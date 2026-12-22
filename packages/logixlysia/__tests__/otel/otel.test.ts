@@ -45,7 +45,7 @@ describe('logixlysia/otel', () => {
     'injectTraceContext is a no-op when OpenTelemetry is not installed',
     () => {
       const result = spawnSync({
-        cmd: ['bun', '-e', script],
+        cmd: [process.execPath, '-e', script],
         cwd: `${import.meta.dir}/../..`,
         stderr: 'pipe'
       })
