@@ -22,8 +22,14 @@ const REDACTED_SOURCE = REDACTED_TEXT.replaceAll(
 // Local part ≤64, domain ≤253, TLD 2–63 (RFC 5321 / 1035-ish limits; bounded to avoid ReDoS)
 const EMAIL_REGEX =
   /[a-zA-Z0-9._%+-]{1,64}@[a-zA-Z0-9.-]{1,253}\.[a-zA-Z]{2,63}/gu
-const IPV4_REGEX =
-  /(?<![\w/.])(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?![\w.])/gu
+const IPV4_SOURCE = String.raw`(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?![\w.])`
+/** After a `/` it is a version, as in `Chrome/120.0.0.0`. */
+const IPV4_REGEX = new RegExp(String.raw`(?<![\w/.])${IPV4_SOURCE}`, 'gu')
+/**
+ * The host of a URL, which does follow a `/`. A pattern of its own, because
+ * telling the two apart in the lookbehind above slows every stack trace.
+ */
+const URL_IPV4_REGEX = new RegExp(`://${IPV4_SOURCE}`, 'gu')
 const IPV6_REGEX =
   /(?<![\w:])(?:(?:[0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}|(?:[0-9a-fA-F]{1,4}:){1,7}:(?:[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4}){0,6})?|::(?:[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4}){0,6}))(?![\w:])/gu
 /**
@@ -1361,7 +1367,9 @@ export const redactString = (
   }
   // Every match contains a digit, a `.` and a digit.
   if (DIGIT_DOT_DIGIT_REGEX.test(result)) {
-    result = result.replaceAll(IPV4_REGEX, REDACTED_TEXT)
+    result = result
+      .replaceAll(URL_IPV4_REGEX, `${URL_AUTHORITY_MARK}${REDACTED_TEXT}`)
+      .replaceAll(IPV4_REGEX, REDACTED_TEXT)
   }
   if (mayHoldIpv6(result)) {
     result = result.replaceAll(IPV6_REGEX, REDACTED_TEXT)

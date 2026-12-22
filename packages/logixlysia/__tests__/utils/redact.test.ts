@@ -2071,6 +2071,29 @@ describe('IPv4/IPv6 redaction precision', () => {
     expect(redactString('0.0.0.0')).toBe('[REDACTED]')
   })
 
+  test.each([
+    [
+      'fetch http://10.0.0.5:3000/x failed; peer 10.0.0.5',
+      'fetch http://[REDACTED]:3000/x failed; peer [REDACTED]'
+    ],
+    ['GET https://10.0.0.5', 'GET https://[REDACTED]'],
+    ['redis://ops@10.0.0.5:6379', 'redis://ops@[REDACTED]:6379'],
+    ['redis://:p@ss@10.0.0.5:6379', 'redis://:[REDACTED]@[REDACTED]:6379']
+  ])('redacts the IPv4 host of a URL in %s', (text, masked) => {
+    expect(redactString(text)).toBe(masked)
+  })
+
+  test.each([
+    'Chrome/120.0.0.0',
+    '/v/1.2.3.4',
+    'node/10.0.0.1',
+    'https://cdn.example/lib/1.2.3.4/x.js',
+    'file:///opt/1.2.3.4/x',
+    'http://1.2.3.4.example/x'
+  ])('keeps the version in %s', text => {
+    expect(redactString(text)).toBe(text)
+  })
+
   test('does not redact an out-of-range octet run', () => {
     expect(redactString('999.999.999.999')).toBe('999.999.999.999')
   })
