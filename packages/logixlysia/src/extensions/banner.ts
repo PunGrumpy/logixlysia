@@ -33,10 +33,6 @@ const logixlysiaPkg: { version?: string } = (() => {
 })()
 
 const centerText = (text: string, width: number): string => {
-  if (text.length >= width) {
-    return text.slice(0, width)
-  }
-
   const left = Math.floor((width - text.length) / 2)
   const right = width - text.length - left
   return `${' '.repeat(left)}${text}${' '.repeat(right)}`
