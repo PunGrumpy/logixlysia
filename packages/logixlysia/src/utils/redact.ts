@@ -1670,7 +1670,7 @@ const pairValueSpans = (
       const isPlaceholder =
         PLACEHOLDER_REGEX.test(text.slice(next, end)) &&
         !isListedKey(name, keys)
-      if (end > start && !isQueryValue && !isPlaceholder) {
+      if (end > start && !isPlaceholder) {
         spans.push([start, end])
         next = end
       }
@@ -2315,10 +2315,27 @@ const walker = {
       )
     }
 
+    // The copy keeps the class, so JSON would call the class's own method.
+    const toJSON = readToJson(originalError)
+    const hasToJson = typeof toJSON === 'function'
+    if (hasToJson) {
+      const plain = walker.toJson(
+        originalError as unknown as { toJSON: () => unknown },
+        inProgress,
+        rules
+      )
+      defineOwn('toJSON', () => plain)
+    }
+
     const errorRecord = originalError as unknown as Record<string, unknown>
 
     for (const key of ownNamesOrNone(errorRecord)) {
-      if (key === 'message' || key === 'name' || key === 'stack') {
+      if (
+        key === 'message' ||
+        key === 'name' ||
+        key === 'stack' ||
+        (hasToJson && key === 'toJSON')
+      ) {
         continue
       }
 
