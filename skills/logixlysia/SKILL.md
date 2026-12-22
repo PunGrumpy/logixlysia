@@ -81,7 +81,7 @@ app.get('/order/checkout', ({ log }) => {
 
 ### Logging a Caught Error
 
-`log.error` takes a message or whatever you caught. A value that is not a string is serialized like a thrown error, with its name, its `HttpError` fields and its cause.
+`log.error` takes a message or whatever you caught. A value that is not a string is serialized like a thrown error, with its name, its `HttpError` fields, its cause and the errors an `AggregateError` holds.
 
 ```typescript
 app.post('/pay', async ({ log }) => {

@@ -31,7 +31,7 @@ const nameOf = (returned: unknown): string | undefined => {
   return file instanceof Blob ? (file as { name?: string }).name : undefined
 }
 
-const openError = (path: string): (Error & { code?: string }) | undefined => {
+const openError = (path: string): NodeJS.ErrnoException | undefined => {
   try {
     if (statSync(path).isDirectory()) {
       return Object.assign(
@@ -45,16 +45,23 @@ const openError = (path: string): (Error & { code?: string }) | undefined => {
   }
 }
 
+/** The same error with the path left out of its text and its fields. */
+const withoutPath = ({ code, message }: NodeJS.ErrnoException): Error =>
+  Object.assign(new Error(message.split(',', 1)[0]), { code })
+
 /**
  * Bun opens a returned file after the response left Elysia, and answers in
  * its place when it cannot. Gives that status and the reason, or `undefined`
  * when Bun sends the response or nothing proves that it does not. The calls
- * are synchronous, so the response never waits for them.
+ * are synchronous, so the response never waits for them. `hidesPath` is set
+ * with `autoRedact`: a path made from the request can repeat a value that is
+ * masked in its URL, and nothing in the path tells which part that is.
  */
 export const fileFailure = (
   request: Request,
   returned: unknown,
-  response: unknown
+  response: unknown,
+  hidesPath: boolean
 ): { error: Error; status: number } | undefined => {
   // For an answer without a body, whether Bun opens the file depends on its
   // version.
@@ -73,7 +80,10 @@ export const fileFailure = (
     // response is the only way to see the path it sends without reading it.
     if (error && Bun.inspect(response).includes(`FileRef ("${name}")`)) {
       const known = STATUS_TELLS_REASON && STATUS_BY_CODE[error.code ?? '']
-      return { error, status: known || 500 }
+      return {
+        error: hidesPath ? withoutPath(error) : error,
+        status: known || 500
+      }
     }
   } catch {
     // A value that cannot be read is not a file.
