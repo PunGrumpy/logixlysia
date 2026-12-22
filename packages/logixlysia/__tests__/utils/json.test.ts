@@ -41,6 +41,87 @@ describe('stringifyForLog', () => {
     expect(json).not.toContain('stack')
   })
 
+  test('writes the errors an AggregateError holds', () => {
+    const failure = new AggregateError(
+      [new Error('a', { cause: 'x' }), 'timed out'],
+      'down'
+    )
+    expect(JSON.parse(stringifyForLog({ failure }))).toEqual({
+      failure: {
+        errors: [{ cause: 'x', message: 'a', name: 'Error' }, 'timed out'],
+        message: 'down',
+        name: 'AggregateError'
+      }
+    })
+  })
+
+  test('writes 10 of the errors an AggregateError holds, and itself once', () => {
+    const failure = new AggregateError([], 'down')
+    failure.errors.push(failure, ...Array.from({ length: 49 }, () => 'late'))
+    const { errors } = JSON.parse(stringifyForLog(failure)) as {
+      errors: unknown[]
+    }
+    expect(errors).toHaveLength(11)
+    expect(errors[0]).toBe('[Circular]')
+    expect(errors[10]).toBe('... and 40 more')
+  })
+
+  test('writes 10 errors over all the AggregateErrors of one value', () => {
+    let failure: Error = new Error('leaf')
+    for (let level = 1; level <= 18; level += 1) {
+      failure = new AggregateError([failure, failure], `level ${level}`)
+    }
+    const json = stringifyForLog({ first: failure, second: failure })
+
+    // The two roots and 10 errors.
+    expect(json.match(/"message"/gu)).toHaveLength(12)
+    expect(json).toContain('... and 2 more')
+  })
+
+  test('replaces only the entry of an AggregateError that cannot be read', () => {
+    const errors = Object.defineProperty(['a', 'b'], 0, {
+      get: () => {
+        throw new Error('nope')
+      }
+    })
+    const failure = Object.assign(new AggregateError([], 'down'), { errors })
+    expect(JSON.parse(stringifyForLog({ failure }))).toEqual({
+      failure: {
+        errors: ['[Unserializable]', 'b'],
+        message: 'down',
+        name: 'AggregateError'
+      }
+    })
+  })
+
+  test('replaces only a value whose class cannot be read', () => {
+    const { proxy, revoke } = Proxy.revocable({}, {})
+    revoke()
+
+    expect(stringifyForLog({ failure: new Error('down'), proxy })).toBe(
+      '{"failure":{"message":"down","name":"Error"},"proxy":"[Unserializable]"}'
+    )
+  })
+
+  test('replaces only the errors that cannot be read', () => {
+    const failure = Object.defineProperty(
+      new AggregateError([], 'down'),
+      'errors',
+      {
+        get: () => {
+          throw new Error('nope')
+        }
+      }
+    )
+    expect(JSON.parse(stringifyForLog({ failure }))).toEqual({
+      failure: {
+        errors: '[Unserializable]',
+        message: 'down',
+        name: 'AggregateError'
+      }
+    })
+  })
+
   test('writes a Map as an object and a Set as an array', () => {
     expect(
       stringifyForLog({ m: new Map([['a', 1]]), s: new Set(['x', 'y']) })

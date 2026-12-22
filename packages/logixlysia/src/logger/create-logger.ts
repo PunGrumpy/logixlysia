@@ -4,6 +4,9 @@ import { getStatusCode } from '../helpers/status'
 import type { LogLevel, Options, StoreData } from '../interfaces'
 import { stdoutWantsColor } from '../utils/color'
 import { isStructuredError, parseError } from '../utils/error'
+import { isRecord } from '../utils/is-record'
+import { aggregatedErrors, errorBudget, firstErrors } from '../utils/json'
+import type { ErrorBudget } from '../utils/json'
 import type { LoggedRequest } from '../utils/redact'
 import { sanitizeLogText } from '../utils/sanitize'
 import { STATUS_TEXT } from '../utils/status-text'
@@ -646,19 +649,45 @@ const readCause = (error: unknown): unknown =>
     ? error.cause
     : undefined
 
-const collectCauseEntries = (error: unknown): TreeEntry[] => {
+/** What an AggregateError holds, from the error itself or from its record. */
+const readErrors = (error: unknown, budget: ErrorBudget): unknown[] => {
+  let errors: unknown
+  if (error instanceof Error) {
+    errors = firstErrors(aggregatedErrors(error), budget)
+  } else if (isRecord(error) && error.name === 'AggregateError') {
+    // A normalized record may hold one entry more: how many were left out.
+    errors = firstErrors(error.errors, { left: errorBudget().left + 1 })
+  }
+  if (errors === undefined) {
+    return []
+  }
+  return Array.isArray(errors) ? errors : [errors]
+}
+
+const collectCauseEntries = (
+  error: unknown,
+  level = 0,
+  seen = new Set<unknown>([error]),
+  budget = errorBudget()
+): TreeEntry[] => {
   const entries: TreeEntry[] = []
-  const seen = new Set<unknown>([error])
-  let cause = readCause(error)
-  for (let level = 0; level < MAX_CAUSE_LEVELS; level += 1) {
-    if (cause === undefined || seen.has(cause)) {
-      break
+  if (level >= MAX_CAUSE_LEVELS) {
+    return entries
+  }
+  const ownCause = readCause(error)
+  const causes = readErrors(error, budget)
+  for (const cause of ownCause === undefined ? causes : [...causes, ownCause]) {
+    if (seen.has(cause)) {
+      continue
     }
-    seen.add(cause)
+    // Two equal strings are two failures; only an object can loop back.
+    if (isRecord(cause)) {
+      seen.add(cause)
+    }
     const label = `${CAUSE_INDENT.repeat(level)}${CAUSE_LABEL}`
     if (!isErrorLike(cause)) {
       entries.push([label, stringifyTreeValue(cause), CAUSE_SEPARATOR])
-      break
+      continue
     }
     const name = typeof cause.name === 'string' ? cause.name : 'Error'
     entries.push([
@@ -674,7 +703,7 @@ const collectCauseEntries = (error: unknown): TreeEntry[] => {
         CAUSE_SEPARATOR
       ])
     }
-    cause = readCause(cause)
+    entries.push(...collectCauseEntries(cause, level + 1, seen, budget))
   }
   return entries
 }

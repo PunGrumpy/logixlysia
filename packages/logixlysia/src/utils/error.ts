@@ -1,4 +1,5 @@
 import { asStatusResponse } from '../helpers/status'
+import { aggregatedErrors, errorBudget, firstErrors } from './json'
 import { REDACTED_TEXT } from './redact'
 import { toText } from './sanitize'
 import { STATUS_TEXT } from './status-text'
@@ -55,15 +56,13 @@ export interface NormalizedLoggedError {
 // `type` is the part of the request that failed; Elysia 2's exported
 // `Validator` leaves it out when the app calls it directly.
 const isElysia2ValidationShape = (value: Error): boolean => {
-  const { code, errors, type } = value as {
-    code?: unknown
-    errors?: unknown
-    type?: unknown
+  const { code } = value as { code?: unknown }
+  if (code !== 'validation') {
+    return false
   }
+  const { errors, type } = value as { errors?: unknown; type?: unknown }
   return (
-    code === 'validation' &&
-    (type === undefined || typeof type === 'string') &&
-    Array.isArray(errors)
+    (type === undefined || typeof type === 'string') && Array.isArray(errors)
   )
 }
 
@@ -251,6 +250,19 @@ const copyStructuredErrorFields = (
   return safe
 }
 
+/** The message for an AggregateError that has none, as from `Promise.any`. */
+const summarizeErrors = (count: number, listed: unknown[]): string => {
+  const counted = `${count} ${count === 1 ? 'error' : 'errors'}`
+  for (const entry of listed) {
+    const reason = readOrUnserializable(() => parseError(entry))
+    if (reason !== '') {
+      return `${counted}: ${reason}`
+    }
+  }
+  return counted
+}
+
+/** Shared by `cause` and an AggregateError's `errors`. */
 const MAX_CAUSE_DEPTH = 3
 const FIRST_SERVER_ERROR_STATUS = 500
 
@@ -258,8 +270,20 @@ const normalizeReadable = (
   error: unknown,
   logErrorPayload: boolean,
   maskFailureMessages = false,
-  depth = 0
+  depth = 0,
+  budget = errorBudget()
 ): NormalizedLoggedError => {
+  const normalizeNested = (value: unknown): unknown =>
+    value instanceof Error || isStructuredError(value) || isPlainObject(value)
+      ? normalizeReadable(
+          value,
+          logErrorPayload,
+          maskFailureMessages,
+          depth + 1,
+          budget
+        ).error
+      : value
+
   const attachCause = (
     safe: Record<string, unknown>,
     record: Record<string, unknown>,
@@ -278,15 +302,7 @@ const normalizeReadable = (
       }
       return safe
     }
-    safe.cause =
-      cause instanceof Error || isStructuredError(cause) || isPlainObject(cause)
-        ? normalizeReadable(
-            cause,
-            logErrorPayload,
-            maskFailureMessages,
-            depth + 1
-          ).error
-        : cause
+    safe.cause = normalizeNested(cause)
     return safe
   }
 
@@ -295,6 +311,32 @@ const normalizeReadable = (
       return attachCause(safe, record, isParseError)
     } catch {
       return { ...safe, cause: UNSERIALIZABLE_TEXT }
+    }
+  }
+
+  /** Adds what an AggregateError holds, and a message when it has none. */
+  const attachErrors = (safe: Record<string, unknown>, source: Error): void => {
+    const held = aggregatedErrors(source)
+    if (held === undefined) {
+      return
+    }
+    // An entry past `left` is not an error but how many were left out.
+    const { left } = budget
+    if (depth < MAX_CAUSE_DEPTH) {
+      safe.errors = readOrUnserializable(() => {
+        const listed = firstErrors(held, budget)
+        return Array.isArray(listed)
+          ? listed.map(entry =>
+              readOrUnserializable(() => normalizeNested(entry))
+            )
+          : listed
+      })
+    }
+    if (Array.isArray(held) && toText(safe.message) === '') {
+      safe.message = summarizeErrors(
+        held.length,
+        Array.isArray(safe.errors) ? safe.errors.slice(0, left) : []
+      )
     }
   }
 
@@ -361,13 +403,14 @@ const normalizeReadable = (
     if (stack !== undefined) {
       safe.stack = stack
     }
+    attachErrors(safe, error)
     return {
       error: withCause(
         safe,
         error as unknown as Record<string, unknown>,
         typeof code === 'string' && code.toUpperCase() === 'PARSE'
       ),
-      message: parseError(error)
+      message: toText(safe.message)
     }
   }
 
