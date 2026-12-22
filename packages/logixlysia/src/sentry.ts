@@ -23,9 +23,12 @@ const MILLIS_PER_SECOND = 1000
 const TRACE_ID_BYTES = 16
 const SPAN_ID_BYTES = 8
 const SERVER_ERROR_MIN = 500
-// V8 and Bun print `at fn (file:line:col)`, or `at file:line:col` without a name.
+// V8 and Bun print `at fn (file:line:col)`, or `at file:line:col` without a
+// name; V8 puts `async ` before both. In `at async (file:line:col)` the function
+// itself is called `async`, and only a line that ends in `)` has a name, so a
+// path such as `/my (old) app/server.js` is not split.
 const STACK_FRAME =
-  /^\s*at (?:(?:async )?(?<name>.+?) \()?(?<file>.+?):(?<line>\d+):(?<column>\d+)\)?$/u
+  /^\s*at (?:async (?!\())?(?:(?=.*\)$)(?<name>.+?) \()?(?<file>.+?):(?<line>\d+):(?<column>\d+)\)?$/u
 // Sentry's own JavaScript SDK reads at most 1024 characters of a line and
 // 50 frames. A longer line is never a frame, and the expression above takes
 // time quadratic in the length of a line it does not match.
