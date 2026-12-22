@@ -20,8 +20,9 @@ const REDACTED_SOURCE = REDACTED_TEXT.replaceAll(
 )
 
 // Local part ≤64, domain ≤253, TLD 2–63 (RFC 5321 / 1035-ish limits; bounded to avoid ReDoS)
-const EMAIL_REGEX =
-  /[a-zA-Z0-9._%+-]{1,64}@[a-zA-Z0-9.-]{1,253}\.[a-zA-Z]{2,63}/gu
+const EMAIL_DOMAIN_REGEX = /@[a-zA-Z0-9.-]{1,253}\.[a-zA-Z]{2,63}/uy
+const EMAIL_LOCAL_CHAR_REGEX = /[a-zA-Z0-9._%+-]/u
+const EMAIL_LOCAL_MAX = 64
 const IPV4_SOURCE = String.raw`(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?![\w.])`
 /** After a `/` it is a version, as in `Chrome/120.0.0.0`. */
 const IPV4_REGEX = new RegExp(String.raw`(?<![\w/.])${IPV4_SOURCE}`, 'gu')
@@ -39,7 +40,7 @@ const IPV6_REGEX =
  * instead of at the card. One character class, because a repeated group keeps
  * a backtrack entry per digit and gives up on a very long run.
  */
-const DIGIT_RUN_REGEX = /\b\d[\d -]*/gu
+const DIGIT_RUN_REGEX = /\b\d[\d -]{12,}/gu
 /**
  * Word boundaries on both ends, so the text on each side of a UUID starts and
  * ends outside a word and a digit run cut there is cut where it would end.
@@ -732,10 +733,6 @@ const redactCardsInRun = (
   offset: number,
   whole: string
 ): string => {
-  if (text.length < PAN_MIN_LEN) {
-    return text
-  }
-
   const run: DigitRun = { digits: '', digitsThrough: [], groups: [] }
   for (const group of text.matchAll(DIGIT_GROUP_REGEX)) {
     run.digits += group[0]
@@ -1289,6 +1286,35 @@ const urlPasswordSpans = (text: string): Span[] => {
   return spans
 }
 
+/**
+ * Each email, read outwards from its `@`. A pattern for the whole address
+ * tries a match from every word of a stack trace, which made it the slowest
+ * rule there.
+ */
+const emailSpans = (text: string): Span[] => {
+  const spans: Span[] = []
+  let from = 0
+  let at = text.indexOf('@')
+  while (at !== -1) {
+    let start = at
+    const earliest = Math.max(from, at - EMAIL_LOCAL_MAX)
+    while (
+      start > earliest &&
+      EMAIL_LOCAL_CHAR_REGEX.test(text.charAt(start - 1))
+    ) {
+      start -= 1
+    }
+    from = at + 1
+    EMAIL_DOMAIN_REGEX.lastIndex = at
+    if (start < at && EMAIL_DOMAIN_REGEX.test(text)) {
+      from = EMAIL_DOMAIN_REGEX.lastIndex
+      spans.push([start, from])
+    }
+    at = text.indexOf('@', from)
+  }
+  return spans
+}
+
 /** A group of an address has at most four digits, so its colons are this close. */
 const IPV6_COLON_GAP = 5
 const IPV6_COLONS = 7
@@ -1361,7 +1387,7 @@ const redactByShape = (text: string, patterns?: readonly RegExp[]): string => {
   }
   // Every match contains `@`.
   if (result.includes('@')) {
-    result = result.replaceAll(EMAIL_REGEX, REDACTED_TEXT)
+    result = maskSpans(result, emailSpans(result))
   }
   // Every match contains a digit, a `.` and a digit.
   if (DIGIT_DOT_DIGIT_REGEX.test(result)) {
