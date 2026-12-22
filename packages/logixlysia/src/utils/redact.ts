@@ -1840,12 +1840,20 @@ const redactRequestUrl = (urlString: string, rules?: RedactRules): string => {
     if (u.password !== '') {
       u.password = URL_SAFE_REDACT
     }
-    u.hostname = redactUrlAuthoritySegment(u.hostname, rules)
+    const hostname = redactUrlAuthoritySegment(u.hostname, rules)
+    // An IPv6 host keeps its brackets here, and the setter silently refuses
+    // `[redacted]`, which is no address.
+    u.hostname =
+      hostname.startsWith('[') && hostname !== u.hostname
+        ? URL_SAFE_REDACT
+        : hostname
     const pathname = u.pathname
       .split('/')
       .map(segment => redactPathSegment(segment, rules))
       .join('/')
-    if (pathname !== u.pathname) {
+    // The path of a URL such as `mailto:` is opaque and has no working setter.
+    const opaque = pathname !== u.pathname && !u.pathname.startsWith('/')
+    if (pathname !== u.pathname && !opaque) {
       u.pathname = pathname
     }
     // Assigning `search` re-serializes the query, so do it only when a value
@@ -1856,7 +1864,9 @@ const redactRequestUrl = (urlString: string, rules?: RedactRules): string => {
       u.search = query
     }
     u.hash = redactText(u.hash, rules)
-    return u.toString()
+    return opaque
+      ? `${u.protocol}${pathname}${u.search}${u.hash}`
+      : u.toString()
   } catch {
     return redactText(urlString, rules).replaceAll(
       REDACTED_TEXT,
