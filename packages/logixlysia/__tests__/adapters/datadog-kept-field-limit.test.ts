@@ -6,7 +6,9 @@ const MAX_LOG_BYTES = 1_000_000
 
 test.each([
   ['a large `http` field', { http: { response: 'x'.repeat(2_000_000) } }],
-  ['a field whose name is large', { ['k'.repeat(1_200_000)]: 1 }]
+  ['a field whose name is large', { ['k'.repeat(1_200_000)]: 1 }],
+  ['a large name on an empty object', { ['k'.repeat(1_200_000)]: {} }],
+  ['a large name on an object', { ['k'.repeat(1_200_000)]: { a: 1 } }]
 ])(
   'a log over 1 MB because of %s is trimmed to fit and keeps its message',
   async (_cause, meta) => {

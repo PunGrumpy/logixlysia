@@ -103,7 +103,12 @@ const isRecord = (value: unknown): value is Record<string, unknown> => {
 // Copies each record-valued field so a removal never reaches entry.meta.
 const trimCandidates = (event: Record<string, unknown>): TrimCandidate[] => {
   const candidates: TrimCandidate[] = []
-  const add = (owner: Record<string, unknown>, key: string, path: string) => {
+  const add = (
+    owner: Record<string, unknown>,
+    key: string,
+    path: string,
+    value = owner[key]
+  ) => {
     candidates.push({
       key,
       owner,
@@ -113,9 +118,7 @@ const trimCandidates = (event: Record<string, unknown>): TrimCandidate[] => {
           : path,
       // The key, its colon, the value and one comma.
       size:
-        byteLength(JSON.stringify(key)) +
-        2 +
-        byteLength(stringifyForLog(owner[key]))
+        byteLength(JSON.stringify(key)) + 2 + byteLength(stringifyForLog(value))
     })
   }
   for (const [key, value] of Object.entries(event)) {
@@ -135,6 +138,8 @@ const trimCandidates = (event: Record<string, unknown>): TrimCandidate[] => {
         value: copy,
         writable: true
       })
+      // Its name can be what is large, and stays after its last child goes.
+      add(event, key, key, {})
       for (const child of Object.keys(copy)) {
         add(copy, child, `${key}.${child}`)
       }
