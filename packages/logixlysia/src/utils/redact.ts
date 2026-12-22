@@ -359,6 +359,34 @@ const isSensitiveByDefault = (key: string): boolean => {
   return isSensitiveName(key) || (leaf !== key && isSensitiveName(leaf))
 }
 
+const ID_KEYS: ReadonlySet<string> = new Set([
+  'parent-span-id',
+  'span-id',
+  'trace-id',
+  // Each B3 header twice: `x-b3-traceid`, and `X-B3-TraceId` split into words.
+  'x-b3-parent-span-id',
+  'x-b3-parentspanid',
+  'x-b3-span-id',
+  'x-b3-spanid',
+  'x-b3-trace-id',
+  'x-b3-traceid',
+  'x-datadog-parent-id',
+  'x-datadog-trace-id'
+])
+/**
+ * Dotted attributes, behind any prefix: `id` alone does not name a trace, and
+ * `parent.id` is also the parent of a comment or an order.
+ */
+const DOTTED_ID_KEY_REGEX =
+  /(?:^|[.:[\]])(?:span|trace|(?:span|trace|transaction)\.parent)\.id$/u
+
+/** Whether `key` names a trace or span id, alone or as the last part of a joined key. */
+const isTraceIdName = (key: string, normalized: string): boolean =>
+  ID_KEYS.has(normalized) ||
+  (KEY_SEGMENT_SEPARATOR_REGEX.test(key) &&
+    (ID_KEYS.has(normalizeKeyName(leafOfKey(key))) ||
+      DOTTED_ID_KEY_REGEX.test(normalized)))
+
 /**
  * A program logs the same few field names on every record, so the answer for
  * a name is kept. Query and header names come from the client, so a long name
@@ -368,6 +396,7 @@ const SENSITIVE_BY_DEFAULT_MAX = 1024
 const SENSITIVE_BY_DEFAULT_KEY_LENGTH = 64
 
 interface KeyName {
+  namesTraceId: boolean
   normalized: string
   normalizedWithoutAcronyms: string
   sensitiveByDefault: boolean
@@ -378,9 +407,13 @@ const keyNameCache = new Map<string, KeyName>()
 const readKeyName = (key: string): KeyName => {
   let name = keyNameCache.get(key)
   if (name === undefined) {
+    const normalized = normalizeKeyName(key)
     const normalizedWithoutAcronyms = normalizeKeyNameWithoutAcronyms(key)
     name = {
-      normalized: normalizeKeyName(key),
+      namesTraceId:
+        isTraceIdName(key, normalized) ||
+        isTraceIdName(normalizedWithoutAcronyms, normalizedWithoutAcronyms),
+      normalized,
       normalizedWithoutAcronyms,
       // A normalized name normalizes to itself, so this checks the old form.
       sensitiveByDefault:
@@ -1654,11 +1687,6 @@ const redactErrorText = (text: string, rules?: RedactRules): string => {
   )
 }
 
-const ID_KEYS: ReadonlySet<string> = new Set([
-  'parent-span-id',
-  'span-id',
-  'trace-id'
-])
 /** Hex ids, or decimal ids up to 64 bits. */
 const ID_REGEX = /^(?:[\da-f]{16}|[\da-f]{32}|\d{1,20})$/iu
 const TRACEPARENT_KEYS: ReadonlySet<string> = new Set([
@@ -1678,17 +1706,14 @@ const isTraceId = (key: unknown, value: unknown): value is string => {
   }
   // The value is checked first: it rules out most fields without
   // normalising the key.
-  let keys: ReadonlySet<string> | undefined
   if (TRACEPARENT_REGEX.test(value)) {
-    keys = TRACEPARENT_KEYS
-  } else if (ID_REGEX.test(value)) {
-    keys = ID_KEYS
+    const { normalized, normalizedWithoutAcronyms } = readKeyName(key)
+    return (
+      TRACEPARENT_KEYS.has(normalized) ||
+      TRACEPARENT_KEYS.has(normalizedWithoutAcronyms)
+    )
   }
-  if (keys === undefined) {
-    return false
-  }
-  const name = readKeyName(key)
-  return keys.has(name.normalized) || keys.has(name.normalizedWithoutAcronyms)
+  return ID_REGEX.test(value) && readKeyName(key).namesTraceId
 }
 
 const redactCallerPatterns = (text: string, rules?: RedactRules): string => {

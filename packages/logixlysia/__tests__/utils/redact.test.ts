@@ -1948,6 +1948,68 @@ describe('trace and span ids', () => {
     expect(redact({ trace_id: traceId })).toEqual({ trace_id: traceId })
   })
 
+  // A 63-bit decimal id that is Luhn-valid with a Visa prefix and length.
+  const decimalId = '4827364509182736456'
+
+  test.each([
+    'dd.trace_id',
+    'dd.span_id',
+    'dd.traceId',
+    'otel[parent_span_id]',
+    'trace.id',
+    'span.id',
+    'trace.parent.id',
+    'span.parent.id',
+    'otel.transaction.parent.id',
+    'Trace.ID',
+    'transaction.trace.id',
+    'x-datadog-trace-id',
+    'x-datadog-parent-id',
+    'X-B3-TraceId',
+    'X-B3-ParentSpanId',
+    'x-b3-traceid',
+    'x-b3-spanid',
+    'x-b3-parentspanid'
+  ])('keeps a card-shaped id under %s', key => {
+    const record = { [key]: decimalId }
+    expect(redact(record)).toEqual(record)
+    expect(redact({ [key]: cardShapedId })).toEqual({ [key]: cardShapedId })
+    expect(redact(record, { keys: [key] })).toEqual({ [key]: '[REDACTED]' })
+    expect(redact(record, { patterns: [/^4827/gu] })).toEqual({
+      [key]: `[REDACTED]${decimalId.slice(4)}`
+    })
+  })
+
+  test('keeps a card-shaped id in a vendor trace header', () => {
+    const headers = {
+      'x-b3-spanid': cardShapedId,
+      'x-datadog-trace-id': decimalId
+    }
+    const out = redactRequest(new Request('http://h/', { headers })).headers
+    expect(Object.fromEntries(out)).toEqual(headers)
+  })
+
+  test.each([
+    'order.id',
+    'user.id',
+    'payment.trace',
+    'trace.card',
+    'trace_id.number',
+    'mytrace.id',
+    'x-trace-ref',
+    'x-b3-sampled',
+    'parent.id',
+    'comment.parent.id',
+    'mytrace.parent.id',
+    'trace_parent.id',
+    'parent_id',
+    'trace.parent_id'
+  ])('masks a card number under %s', key => {
+    for (const card of [decimalId, cardShapedId]) {
+      expect(redact({ [key]: card })).toEqual({ [key]: '[REDACTED]' })
+    }
+  })
+
   test('keeps a traceparent whose span id reads as a card', () => {
     for (const key of [
       'traceparent',
