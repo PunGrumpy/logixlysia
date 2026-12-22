@@ -12,7 +12,7 @@ description: How Logixlysia compares to other loggers for Elysia
 | Request context accumulation | `mergeContext`, `useLogger()` | `log.set()`, `useLogger()` | Manual |
 | Single access log per request | Auto, next to any line a handler logs itself | Auto (one wide event per request); `log.emit()` in scripts and workers | Auto |
 | Matched route on the request log | `request.route`, the pattern Elysia matched (such as `/users/:id`) | The URL path only, in its Elysia plugin | The URL only |
-| Dropping one request's log | `log.discard()`; an error line and a `4xx` or `5xx` access line are still written | `log.discard()`; an error, or an audit record, still emits the event | `autoLogging.ignore(ctx)`, a predicate the plugin calls for each request |
+| Dropping one request's log | `log.discard()`; an error line and a `4xx` or `5xx` access line are still written | `log.discard()`; an error, a returned `5xx` or an audit record still emits the event | `autoLogging.ignore(ctx)`, a predicate the plugin calls for each request |
 | Background work linked to its request | `log.fork(label, fn)`, and `runJob` for work outside a request | `log.fork(label, fn)` | Manual |
 | Audit records | Not built in | `log.audit()` | Not built in |
 | File rotation | Yes; the file is text or JSON lines | Via the `evlog/fs` drain (NDJSON, one file per day, size and count limits) | No (one file through `pino.destination`) |
@@ -21,7 +21,7 @@ description: How Logixlysia compares to other loggers for Elysia
 | OTel trace correlation | `logixlysia/otel` | A `traceparent` enricher and trace fields in its adapters; no OpenTelemetry API integration | Manual |
 | AI usage on access log | `logixlysia/ai`: a wrapped model; the tools the model asked for as `toolCalls`, each tool's duration and outcome as `tools` and embedding tokens through `aiTelemetry`, and a cost from your `prices` table as `costUsd`; a call that outlives a returned plain-text stream reports on a later line | `evlog/ai`: a wrapped model; `toolCalls`, with the tool inputs, the prompt and the output as options, each tool's duration and outcome through `createEvlogIntegration`, embedding tokens through `captureEmbed`, and a cost from your `cost` table as `estimatedCost` | Manual |
 | Presets (`dev` / `prod`) | Yes | N/A | N/A |
-| Built-in destinations | 9 adapters: Axiom, Better Stack, ClickHouse, Datadog, HyperDX, Loki, OTLP, PostHog (events or Logs), Sentry (`logixlysia/<name>`) | 13 drain adapters: Axiom, OTLP, Datadog, PostHog (Logs or events), Sentry, Better Stack, HyperDX, Sazabi, Grafana Loki, ClickHouse, File system (NDJSON), Memory, Browser to server (subpaths such as `evlog/axiom` and `evlog/fs`) | Manual |
+| Built-in destinations | 9 adapters: Axiom, Better Stack, ClickHouse, Datadog, HyperDX, Loki, OTLP, PostHog (events or Logs), Sentry (`logixlysia/<name>`) | 14 drain adapters: Axiom, OTLP, Datadog, PostHog (Logs or events), Sentry, Better Stack, HyperDX, Sazabi, Grafana Loki, ClickHouse, Polylane, File system (NDJSON), Memory, Browser to server (subpaths such as `evlog/axiom` and `evlog/fs`) | Manual |
 | Concurrent delivery | Each adapter sends one batch at a time by default; `maxConcurrentRequests` allows up to 16 in flight | Its drain pipeline sends one batch at a time | N/A |
 | Sentry Issues for server errors | `createSentryTransport({ issues: true })` | `issues: true` on the Sentry drain | Manual |
 | Serverless delivery | Pass the platform's function as `config.waitUntil`; on Vercel it finds the request's `waitUntil` by itself | Pass `waitUntil`; on Vercel it finds the request's `waitUntil` by itself | Manual |
@@ -42,7 +42,7 @@ description: How Logixlysia compares to other loggers for Elysia
 ## When to consider evlog
 
 - You need a logger that spans more than Elysia: evlog also covers Nuxt, Next.js, SvelteKit, Nitro, TanStack Start, React Router, NestJS, Express, Hono, Fastify, oRPC, Effect and Cloudflare Workers.
-- You want the `evlog` CLI, which scores what each entry point of an app can tell you, for a Nuxt, Nitro, Next.js, TanStack Start, Hono, Express or Fastify app. It does not support Elysia.
+- You want the `evlog` CLI, which scores what each entry point of an app can tell you, for a Nuxt, Nitro, Next.js, SvelteKit, TanStack Start, Hono, Express or Fastify app. It does not support Elysia.
 - You want evlog's client/browser logging, its audit logs, or its Better Auth integration as a package.
 - You want the options of evlog's AI SDK middleware (`evlog/ai`), such as recording tool inputs, prompts and outputs.
 
