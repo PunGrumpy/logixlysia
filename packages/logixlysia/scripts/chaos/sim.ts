@@ -321,7 +321,11 @@ const patchDisk = async (): Promise<void> => {
     }
     const handle = (await pass(original)(self, args)) as object
     if (String(args[0]).endsWith('.gz')) {
+      // zlib works off this thread, so the clock stands still until the
+      // archive is closed.
+      state.io += 1
       gzipTargets.add(handle)
+      streaming.add(handle)
     }
     return handle
   })
@@ -334,7 +338,7 @@ const patchDisk = async (): Promise<void> => {
     const [buffer, offset, length] = args as [Buffer, number, number]
     const short = state.disk.short > 0 && length > 1
     state.disk.short -= short ? 1 : 0
-    return await io(async () => {
+    const write = async (): Promise<unknown> => {
       const result = await original(self, [
         buffer,
         offset,
@@ -342,7 +346,9 @@ const patchDisk = async (): Promise<void> => {
       ])
       await stamp(self)
       return result
-    })
+    }
+    // A slow disk waits on the clock, which an open archive holds still.
+    return await (gzipTargets.has(self as object) ? write() : io(write))
   })
   patch(handles, 'stat', original => async (self, args) => {
     const stat = (await pass(original)(self, args)) as {
@@ -357,15 +363,20 @@ const patchDisk = async (): Promise<void> => {
     stat.birthtimeMs = state.births.get(stat.ino) ?? state.now
     return stat
   })
-  // zlib works off this thread, so the clock stands still while a file that
-  // is being compressed has its streams open.
-  for (const name of ['createReadStream', 'createWriteStream']) {
-    patch(handles, name, original => (self, args) => {
-      state.io += 1
-      streaming.add(self as object)
-      return original(self, args)
-    })
-  }
+  // Never slowed: a stream reads through it while it holds the clock still.
+  patch(handles, 'read', original => async (self, args) => {
+    state.io += 1
+    try {
+      return await original(self, args)
+    } finally {
+      endIo()
+    }
+  })
+  patch(handles, 'createReadStream', original => (self, args) => {
+    state.io += 1
+    streaming.add(self as object)
+    return original(self, args)
+  })
   patch(handles, 'close', original => async (self, args) => {
     const handle = self as object
     if (!streaming.has(handle)) {
