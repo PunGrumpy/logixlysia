@@ -368,80 +368,63 @@ export const resolveRetryDelay = (
   )
 }
 
-const readPreviewChunks = async (
+interface ReadBody {
+  /** The body is at least as long as the limit, and `text` is only its start. */
+  cut: boolean
+  text: string
+}
+
+const readChunks = async (
   reader: ReadableStreamDefaultReader<Uint8Array>,
+  limit: number,
   decoder: TextDecoder,
   text: string,
   bytesRead: number
-): Promise<string> => {
-  if (bytesRead >= ERROR_BODY_MAX_READ) {
-    return text
+): Promise<ReadBody> => {
+  if (bytesRead >= limit) {
+    return { cut: true, text }
   }
   const { done, value } = await reader.read()
-  if (done) {
-    return text
-  }
-  return readPreviewChunks(
-    reader,
-    decoder,
-    text + decoder.decode(value, { stream: true }),
-    bytesRead + value.byteLength
-  )
+  return done
+    ? { cut: false, text }
+    : readChunks(
+        reader,
+        limit,
+        decoder,
+        text + decoder.decode(value, { stream: true }),
+        bytesRead + value.byteLength
+      )
 }
 
-const readErrorPreview = async (response: Response): Promise<string> => {
+/** The body up to about `limit` bytes, or `undefined` when it cannot be read. */
+const readBody = async (
+  response: Response,
+  limit: number
+): Promise<ReadBody | undefined> => {
   const reader = response.body?.getReader()
   if (!reader) {
-    return ''
+    return { cut: false, text: '' }
   }
-  let text = ''
   try {
-    text = await readPreviewChunks(reader, new TextDecoder(), '', 0)
+    return await readChunks(reader, limit, new TextDecoder(), '', 0)
   } catch {
-    text = ''
+    return undefined
   } finally {
     await settle(reader.cancel())
   }
-  return text
-}
-
-const readWholeChunks = async (
-  reader: ReadableStreamDefaultReader<Uint8Array>,
-  decoder: TextDecoder,
-  text: string,
-  bytesRead: number
-): Promise<string | undefined> => {
-  const { done, value } = await reader.read()
-  if (done) {
-    return text
-  }
-  const total = bytesRead + value.byteLength
-  if (total > SUCCESS_BODY_MAX_READ) {
-    return
-  }
-  return readWholeChunks(
-    reader,
-    decoder,
-    text + decoder.decode(value, { stream: true }),
-    total
-  )
 }
 
 /** The whole body, or `undefined` when it is longer than the limit or unreadable. */
 const readWholeBody = async (
   response: Response
 ): Promise<string | undefined> => {
-  const reader = response.body?.getReader()
-  if (!reader) {
-    return ''
-  }
-  try {
-    return await readWholeChunks(reader, new TextDecoder(), '', 0)
-  } catch {
-    return undefined
-  } finally {
-    await settle(reader.cancel())
-  }
+  const body = await readBody(response, SUCCESS_BODY_MAX_READ + 1)
+  return body?.cut ? undefined : body?.text
+}
+
+const readErrorPreview = async (response: Response): Promise<string> => {
+  const body = await readBody(response, ERROR_BODY_MAX_READ)
+  return body?.text ?? ''
 }
 
 /** What `read` says was rejected, when it is a positive whole count; a throw counts as nothing. */
@@ -531,9 +514,7 @@ const redirectError = async (
   name: string,
   response: Response
 ): Promise<Error> => {
-  if (response.body) {
-    await settle(response.body.cancel())
-  }
+  await settle(response.body?.cancel())
   // The Location stays out of the error: it can hold a key in its query.
   return transportError(
     name,
@@ -591,9 +572,7 @@ const attemptPost = async (
     if (input.rejected) {
       return readRejected(response, input.rejected)
     }
-    if (response.body) {
-      await settle(response.body.cancel())
-    }
+    await settle(response.body?.cancel())
     return
   }
   if (isRedirect(response.status)) {
@@ -1609,22 +1588,11 @@ export const createAdapterTransport = (
     : withAuthorization
   assertSendableHeaders(input.name, headers)
 
-  const positiveInteger = (name: string, value: number): number => {
-    if (!Number.isInteger(value) || value < 1) {
-      throw transportError(
-        input.name,
-        `${name} must be a positive integer, got ${value}`
-      )
-    }
-    return value
-  }
-
-  const nonNegativeInteger = (name: string, value: number): number => {
-    if (!Number.isInteger(value) || value < 0) {
-      throw transportError(
-        input.name,
-        `${name} must be an integer at or above 0, got ${value}`
-      )
+  const integerFrom = (min: 0 | 1, name: string, value: number): number => {
+    if (!Number.isInteger(value) || value < min) {
+      const range =
+        min === 0 ? 'an integer at or above 0' : 'a positive integer'
+      throw transportError(input.name, `${name} must be ${range}, got ${value}`)
     }
     return value
   }
@@ -1654,16 +1622,19 @@ export const createAdapterTransport = (
     )
   }
 
-  const maxBatchSize = positiveInteger(
+  const maxBatchSize = integerFrom(
+    1,
     'maxBatchSize',
     input.options.maxBatchSize ?? DEFAULT_MAX_BATCH_SIZE
   )
-  const maxEntriesPerRequest = positiveInteger(
+  const maxEntriesPerRequest = integerFrom(
+    1,
     'maxEntriesPerRequest',
     input.options.maxEntriesPerRequest ?? DEFAULT_MAX_ENTRIES_PER_REQUEST
   )
 
-  const retries = nonNegativeInteger(
+  const retries = integerFrom(
+    0,
     'retries',
     input.options.retries ?? DEFAULT_RETRIES
   )
@@ -1682,7 +1653,8 @@ export const createAdapterTransport = (
     MAX_TIMER_DELAY_MS,
     { integer: false }
   )
-  const maxPendingBatches = positiveInteger(
+  const maxPendingBatches = integerFrom(
+    1,
     'maxPendingBatches',
     input.options.maxPendingBatches ?? DEFAULT_MAX_PENDING_BATCHES
   )
@@ -1792,18 +1764,6 @@ const flattenInto = (
     typeof value === 'boolean'
   ) {
     setFlat(out, prefix, value)
-    return
-  }
-  if (value instanceof Date) {
-    setFlat(
-      out,
-      prefix,
-      Number.isNaN(value.getTime()) ? UNSERIALIZABLE_TEXT : value.toISOString()
-    )
-    return
-  }
-  if (typeof value === 'bigint') {
-    setFlat(out, prefix, value.toString())
     return
   }
   if (isPlainObject(value) && depth < FLATTEN_MAX_DEPTH) {
