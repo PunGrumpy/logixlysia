@@ -83,3 +83,34 @@ test('a body function that changes its entries does not reach another transport'
     fetch.restore()
   }
 })
+
+test('a transport that logs while it is handed a record mixes neither record', async () => {
+  const fetch = stubFetch()
+  const before = axiom('before')
+  const after = axiom('after')
+  let nested = false
+  const logsToo = {
+    log: () => {
+      if (!nested) {
+        nested = true
+        handOut(transports, { state: 'inner' })
+      }
+    }
+  }
+  const transports = [before, logsToo, after]
+  try {
+    handOut(transports, { state: 'outer' })
+    await Promise.all([before.flush(), after.flush()])
+    const states = fetch.calls.map(call =>
+      (JSON.parse(String(call.body)) as { state: string }[]).map(
+        entry => entry.state
+      )
+    )
+    expect(states).toEqual([
+      ['outer', 'inner'],
+      ['inner', 'outer']
+    ])
+  } finally {
+    fetch.restore()
+  }
+})

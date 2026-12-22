@@ -9,7 +9,7 @@ import type {
 import type { PrecomputedLogParts } from '../logger/create-logger'
 import type { LoggedRequest } from '../utils/redact'
 import { createErrorReporter } from '../utils/report'
-import { shareSnapshot } from '../utils/shared-snapshot'
+import { startSharing, stopSharing } from '../utils/shared-snapshot'
 import { jobPath, jobUrl } from '../utils/synthetic-request'
 
 const reportTransportError = createErrorReporter(
@@ -152,26 +152,31 @@ export const logToTransports = (input: LogToTransportsInput): void => {
   const meta = toRecordMeta(input)
   const loggedAt = input.precomputed.time?.getTime() ?? Date.now()
 
-  shareSnapshot(meta, () => {
-    for (const transport of transports) {
-      if (isBelowMinLevel(level, transport.minLevel)) {
-        continue
-      }
-      try {
-        // Each transport gets its own Date: one that mutates it must not move
-        // the time the other sinks write.
-        const result = transport.log(level, message, meta, {
-          time: new Date(loggedAt)
-        })
-        // A JavaScript transport may return anything, such as what `push()` does.
-        if (typeof result === 'object' && result !== null) {
-          watch(transport, result, onError)
-        }
-      } catch (error) {
-        reportTransportError(error, onError)
-      }
+  const shares = transports.length > 1
+  if (shares) {
+    startSharing(meta)
+  }
+  for (const transport of transports) {
+    if (isBelowMinLevel(level, transport.minLevel)) {
+      continue
     }
-  })
+    try {
+      // Each transport gets its own Date: one that mutates it must not move
+      // the time the other sinks write.
+      const result = transport.log(level, message, meta, {
+        time: new Date(loggedAt)
+      })
+      // A JavaScript transport may return anything, such as what `push()` does.
+      if (typeof result === 'object' && result !== null) {
+        watch(transport, result, onError)
+      }
+    } catch (error) {
+      reportTransportError(error, onError)
+    }
+  }
+  if (shares) {
+    stopSharing()
+  }
 }
 
 /** Resolves when `work` settles or `signal` aborts, whichever comes first. */
