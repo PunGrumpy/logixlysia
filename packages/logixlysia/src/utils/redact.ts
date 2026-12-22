@@ -1596,6 +1596,27 @@ const pairValueSpan = (
 }
 
 /**
+ * Whether a bare value right after the `=` belongs to a query, which is masked
+ * by its own rule. Asked before the value is read: one can run to the end of
+ * the text, and reading it for every pair of a long query is quadratic.
+ */
+const isQueryValueAt = (
+  text: string,
+  at: number,
+  beforeName: string,
+  spaced: boolean
+): boolean => {
+  if (
+    !QUERY_NAME_START_REGEX.test(beforeName) ||
+    (spaced && isBlank(text.charAt(at)))
+  ) {
+    return false
+  }
+  OPENING_QUOTE_REGEX.lastIndex = at
+  return !OPENING_QUOTE_REGEX.test(text)
+}
+
+/**
  * The value of each sensitive `name=value` or `name = value` whose name stands
  * after whitespace, a quote, one of `( { , ; & ?` or nothing. Spaces after
  * the `=` belong to a pair only when there are some before it: in
@@ -1642,13 +1663,10 @@ const pairValueSpans = (
       (before === '' || PAIR_NAME_START_REGEX.test(before)) &&
       isSensitiveKey(name, keys)
     ) {
-      const [start, end] = pairValueSpan(
-        text,
-        next,
-        nameEnd < equals,
-        closesQuote
-      )
-      const isQueryValue = start === next && QUERY_NAME_START_REGEX.test(before)
+      const spaced = nameEnd < equals
+      const [start, end] = isQueryValueAt(text, next, before, spaced)
+        ? [next, next]
+        : pairValueSpan(text, next, spaced, closesQuote)
       const isPlaceholder =
         PLACEHOLDER_REGEX.test(text.slice(next, end)) &&
         !isListedKey(name, keys)
