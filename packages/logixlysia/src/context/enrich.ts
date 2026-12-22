@@ -4,6 +4,7 @@ import type {
   EnricherResponseInput,
   SinkErrorContext
 } from '../interfaces'
+import { catchRejection, isThenable } from '../utils/hook'
 import { isRecord } from '../utils/is-record'
 import { createErrorReporter } from '../utils/report'
 import type { RequestContextStore } from './request-context'
@@ -12,19 +13,6 @@ const reportEnricherError = createErrorReporter('enricher', 'enricher failed')
 
 const ASYNC_ENRICHER_MESSAGE =
   'enrichers must be synchronous; this one returned a promise, so its fields were not merged'
-
-const swallowRejection = async (
-  thenable: PromiseLike<unknown>
-): Promise<void> => {
-  try {
-    await thenable
-  } catch {
-    // The enricher is already reported; its rejection must not go unhandled.
-  }
-}
-
-const isThenable = (value: object): value is PromiseLike<unknown> =>
-  typeof (value as { then?: unknown }).then === 'function'
 
 type RequestPhase = (request: Request) => EnricherFields
 type ResponsePhase = (input: EnricherResponseInput) => EnricherFields
@@ -76,7 +64,7 @@ const runPhase = <TInput>(
         continue
       }
       if (isThenable(fields)) {
-        swallowRejection(fields)
+        catchRejection(fields)
         reportEnricherError(new TypeError(ASYNC_ENRICHER_MESSAGE), onError)
         continue
       }

@@ -1,6 +1,7 @@
 import { LOG_LEVELS, levelRank } from '../helpers/level'
 import type { LogLevel, Transport } from '../interfaces'
 import { entryTime } from '../utils/entry-time'
+import { runHook } from '../utils/hook'
 import { stringifyForLog } from '../utils/json'
 import { REDACTED_TEXT } from '../utils/redact'
 import { describeFailure } from '../utils/report'
@@ -725,11 +726,7 @@ export const createQueueReporter = (
 
   return error => {
     if (onError) {
-      try {
-        onError(error)
-      } catch {
-        // Swallow errors thrown by the hook itself.
-      }
+      runHook(() => onError(error))
       return true
     }
 
@@ -750,11 +747,7 @@ const notifyDropped = (
   count: number,
   reason: 'closed' | 'queue-full' | 'rejected' | 'send-failed'
 ): void => {
-  try {
-    onDropped?.({ count, reason })
-  } catch {
-    // A hook that throws must not take the log pipeline with it.
-  }
+  runHook(() => onDropped?.({ count, reason }))
 }
 
 /** The longest a process waits for its adapters while it is about to exit. */

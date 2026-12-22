@@ -56,6 +56,7 @@ import {
 import { resolveAccessLineFilter } from './sampling/access-line'
 import { elapsedMs } from './utils/duration'
 import { normalizeLoggedError } from './utils/error'
+import { catchRejection } from './utils/hook'
 import { createErrorReporter } from './utils/report'
 import { parseRequestUrlOnce } from './utils/request-url'
 import { syntheticRequest } from './utils/synthetic-request'
@@ -687,6 +688,8 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
   )
   const enrichers = resolveEnrichers(options.config?.enrichers)
   const onSinkError = options.config?.onError
+  const reportWaitUntilFailure = (error: unknown): void =>
+    reportWaitUntilError(error, onSinkError)
   const flushWithinDeadline = async (timeoutMs: number): Promise<void> => {
     const deadline = startDeadline(timeoutMs)
     try {
@@ -702,7 +705,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     }
     const flush = { generation, running: true }
     try {
-      waitUntil(
+      const answer: unknown = waitUntil(
         handOffFlushes.run(flush, async () => {
           try {
             await flushWithinDeadline(
@@ -713,8 +716,9 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
           }
         })
       )
+      catchRejection(answer, reportWaitUntilFailure)
     } catch (error) {
-      reportWaitUntilError(error, onSinkError)
+      reportWaitUntilFailure(error)
     }
   }
   /**
@@ -1297,9 +1301,10 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     const lifetime = runForked(request, record, fn)
     if (record.waitUntil) {
       try {
-        record.waitUntil(flushAfter(lifetime))
+        const answer: unknown = record.waitUntil(flushAfter(lifetime))
+        catchRejection(answer, reportWaitUntilFailure)
       } catch (error) {
-        reportWaitUntilError(error, onSinkError)
+        reportWaitUntilFailure(error)
       }
     }
     return lifetime

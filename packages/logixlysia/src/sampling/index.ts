@@ -5,6 +5,7 @@ import type {
   TailSamplingConfig
 } from '../interfaces'
 import type { RequestOutcome } from '../types/config'
+import { catchRejection } from '../utils/hook'
 import { createErrorReporter } from '../utils/report'
 import { globToRegExp, isMatchablePath, matchesAnyGlob } from './glob'
 
@@ -95,10 +96,13 @@ const matchesKeep = (
   outcome: RequestOutcome,
   onError: ((context: SinkErrorContext) => void) | undefined
 ): boolean => {
+  const report = (error: unknown): void => reportKeepError(error, onError)
   try {
-    return keep(outcome) === true
+    const kept: unknown = keep(outcome)
+    catchRejection(kept, report)
+    return kept === true
   } catch (error) {
-    reportKeepError(error, onError)
+    report(error)
     return false
   }
 }

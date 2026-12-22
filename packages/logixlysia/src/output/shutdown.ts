@@ -1,4 +1,5 @@
 import type { Options, SinkErrorContext } from '../interfaces'
+import { runHook } from '../utils/hook'
 import { closeAllFileSinks, flushAllFileSinks } from './file-sink'
 import {
   closeTransports,
@@ -31,11 +32,7 @@ export const reportShutdownTimeout = (
   )
 
   if (onError) {
-    try {
-      onError({ error, sink: 'shutdown' })
-    } catch {
-      // Swallow errors thrown by the hook itself.
-    }
+    runHook(() => onError({ error, sink: 'shutdown' }))
     return
   }
 

@@ -1,5 +1,6 @@
 import { inspect } from 'node:util'
 import type { SinkErrorContext } from '../interfaces'
+import { runHook } from './hook'
 
 const REPORT_INTERVAL_MS = 5000
 
@@ -31,11 +32,7 @@ export const createErrorReporter = (
 
   return (error, onError) => {
     if (onError) {
-      try {
-        onError({ error, sink })
-      } catch {
-        // Swallow errors thrown by the hook itself.
-      }
+      runHook(() => onError({ error, sink }))
       return
     }
 
