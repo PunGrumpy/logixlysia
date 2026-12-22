@@ -1,5 +1,5 @@
 import {
-  createHttpTransport,
+  createAdapterTransport,
   defaultBody,
   envString,
   errorStatus,
@@ -374,7 +374,7 @@ export const createSentryTransport = (
     'Content-Type': 'application/x-sentry-envelope',
     'X-Sentry-Auth': `Sentry sentry_version=7, sentry_client=logixlysia, sentry_key=${publicKey}`
   }
-  const logs = createHttpTransport({
+  const logs = createAdapterTransport({
     body: envelope,
     headers,
     name: 'Sentry',
@@ -391,7 +391,7 @@ export const createSentryTransport = (
   // Sentry takes one event per envelope and no logs beside it, so events
   // have their own queue; it also keeps a rate limit on one kind from
   // holding back the other.
-  const issues = createHttpTransport({
+  const issues = createAdapterTransport({
     body: entries => eventEnvelope(entries[0] as LogEntry),
     headers,
     name: 'Sentry',

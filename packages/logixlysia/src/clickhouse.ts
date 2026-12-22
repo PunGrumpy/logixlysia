@@ -1,5 +1,5 @@
 import {
-  createHttpTransport,
+  createAdapterTransport,
   defaultBody,
   envString,
   flattenMeta,
@@ -155,7 +155,7 @@ export const createClickHouseTransport = (
     headers['X-ClickHouse-Key'] = password
   }
 
-  return createHttpTransport({
+  return createAdapterTransport({
     body: entries => entries.map(toRow).join('\n'),
     headers,
     name: 'ClickHouse',

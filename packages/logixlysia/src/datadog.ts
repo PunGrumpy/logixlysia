@@ -1,5 +1,5 @@
 import {
-  createHttpTransport,
+  createAdapterTransport,
   createQueueReporter,
   defaultBody,
   envString,
@@ -516,7 +516,7 @@ export const createDatadogTransport = (
     return text
   }
 
-  return createHttpTransport({
+  return createAdapterTransport({
     body: entries => `[${entries.map(encode).join(',')}]`,
     headers: {
       'Content-Type': 'application/json',

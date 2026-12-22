@@ -1,5 +1,5 @@
 import {
-  createHttpTransport,
+  createAdapterTransport,
   defaultBody,
   envString,
   stripTrailingSlashes,
@@ -56,7 +56,7 @@ export const createBetterStackTransport = (
     )
   }
 
-  return createHttpTransport({
+  return createAdapterTransport({
     body: entries =>
       stringifyForLog(
         entries.map(entry => ({

@@ -8,6 +8,7 @@ import { describeFailure, printFailure } from '../utils/report'
 import { sanitizeLogText } from '../utils/sanitize'
 import { settle } from '../utils/settle'
 import { settlesBefore } from '../utils/settles-before'
+import { snapshotOnce } from '../utils/shared-snapshot'
 import { jobPathOfRecord } from '../utils/synthetic-request'
 import { UNSERIALIZABLE_TEXT } from '../utils/unserializable'
 
@@ -891,11 +892,15 @@ export const createBatchQueue = (input: {
   name: string
   onDropped?: BatchTransportOptions['onDropped']
   onError?: (error: unknown) => void
+  /** `send` may change an entry, so none is shared with another queue. */
+  ownsEntries?: boolean
   send: (
     entries: LogEntry[],
     retry: { signal: AbortSignal; sleep: (ms: number) => Promise<void> }
   ) => Promise<RejectedEntries | ReturnType<() => void>>
 }): BatchQueue => {
+  const snapshot = (meta: Record<string, unknown>): Record<string, unknown> =>
+    input.ownsEntries ? snapshotMeta(meta) : snapshotOnce(meta, snapshotMeta)
   let buffer: LogEntry[] = []
   let timer: ReturnType<typeof setTimeout> | undefined
   /** Each batch on the wire or sleeping before a retry, and its send, settled. */
@@ -1456,7 +1461,7 @@ export const createBatchQueue = (input: {
     // none, and the copy is the expensive part of logging. It runs the
     // caller's getters and `toJSON`, which can throw or log here themselves,
     // so nothing is evicted before it and the place is checked again after.
-    const copied = { ...entry, meta: snapshotMeta(entry.meta) }
+    const copied = { ...entry, meta: snapshot(entry.meta) }
     if (!admits(entry.level)) {
       return
     }
@@ -1564,6 +1569,8 @@ export const createAdapterTransport = (
     compression?: 'gzip' | 'none'
     /** A 2xx status that means the backend stored none of the batch. */
     failureStatus?: number
+    /** `input.body` is the user's own and may change the entries it gets. */
+    ownsEntries?: boolean
     partial?: PostWithRetryInput['partial']
     retryableStatus?: PostWithRetryInput['retryableStatus']
   } = {}
@@ -1679,6 +1686,7 @@ export const createAdapterTransport = (
     name: input.name,
     onDropped: input.options.onDropped,
     onError: input.options.onError,
+    ownsEntries: backend.ownsEntries,
     send: (entries, { signal, sleep }) =>
       postSplittingOn413(
         entries,
@@ -1723,7 +1731,7 @@ export const createAdapterTransport = (
  */
 export const createHttpTransport = (
   input: HttpTransportInput
-): AdapterTransport => createAdapterTransport(input)
+): AdapterTransport => createAdapterTransport(input, { ownsEntries: true })
 
 export type FlatValue = boolean | number | string
 

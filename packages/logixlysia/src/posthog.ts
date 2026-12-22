@@ -1,6 +1,6 @@
 import { createOtlpCore } from './adapters/otlp-core'
 import {
-  createHttpTransport,
+  createAdapterTransport,
   defaultBody,
   envString,
   flattenMeta,
@@ -142,7 +142,7 @@ export const createPostHogTransport = (
     }
   }
 
-  return createHttpTransport({
+  return createAdapterTransport({
     body: entries =>
       JSON.stringify({ api_key: apiKey, batch: entries.map(toEvent) }),
     headers: { 'Content-Type': 'application/json' },

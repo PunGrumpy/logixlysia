@@ -1,5 +1,5 @@
 import {
-  createHttpTransport,
+  createAdapterTransport,
   envString,
   isPlainObject,
   stripTrailingSlashes,
@@ -154,7 +154,7 @@ export const createAxiomTransport = (
     headers['X-Axiom-Org-Id'] = orgId
   }
 
-  return createHttpTransport({
+  return createAdapterTransport({
     body: entries =>
       stringifyForLog(
         entries.map(entry => ({
