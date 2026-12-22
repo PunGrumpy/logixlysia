@@ -1,4 +1,5 @@
 import type { Stats } from 'node:fs'
+import { realpathSync } from 'node:fs'
 import type { FileHandle } from 'node:fs/promises'
 import { open } from 'node:fs/promises'
 import path from 'node:path'
@@ -341,8 +342,12 @@ class FileSinkImpl implements FileSink {
     // A write issued while the handle was closing is queued behind that step
     // and reopens the file, so the sink stays registered for the next close.
     const idle = this.flushChain === step && this.pendingBatch === null
-    if (idle && sinks.get(this.filePath) === this) {
-      sinks.delete(this.filePath)
+    if (idle) {
+      for (const [key, sink] of sinks) {
+        if (sink === this) {
+          sinks.delete(key)
+        }
+      }
     }
   }
 
@@ -354,20 +359,42 @@ class FileSinkImpl implements FileSink {
   }
 }
 
+/** `dir` with its symlinks followed, as far down as it exists. */
+const realDir = (dir: string): string => {
+  try {
+    return realpathSync(dir)
+  } catch {
+    const parent = path.dirname(dir)
+    return parent === dir ? dir : path.join(realDir(parent), path.basename(dir))
+  }
+}
+
 export const getFileSink = (filePath: string): FileSink => {
   const resolved = path.resolve(filePath)
-  let sink = sinks.get(resolved)
-  if (!sink) {
-    sink = new FileSinkImpl(resolved)
-    sinks.set(resolved, sink)
+  const known = sinks.get(resolved)
+  if (known) {
+    return known
   }
+  // Two sinks on one file lose lines: the one that does not rotate keeps
+  // writing to a file the other compresses and deletes.
+  const real = path.join(
+    realDir(path.dirname(resolved)),
+    path.basename(resolved)
+  )
+  const sink = sinks.get(real) ?? new FileSinkImpl(resolved)
+  sinks.set(real, sink)
+  sinks.set(resolved, sink)
   return sink
 }
 
 export const flushAllFileSinks = async (): Promise<void> => {
-  await Promise.allSettled([...sinks.values()].map(sink => sink.flush()))
+  await Promise.allSettled(
+    [...new Set(sinks.values())].map(sink => sink.flush())
+  )
 }
 
 export const closeAllFileSinks = async (): Promise<void> => {
-  await Promise.allSettled([...sinks.values()].map(sink => sink.close()))
+  await Promise.allSettled(
+    [...new Set(sinks.values())].map(sink => sink.close())
+  )
 }
