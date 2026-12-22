@@ -1362,7 +1362,11 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
         }
         const { returned } = record
         record.returned = undefined
+        // The runtime neither reads nor cancels the body of a HEAD response, so
+        // waiting for its end would leave the request without a line.
+        const sendsBody = request.method !== 'HEAD'
         if (
+          sendsBody &&
           record.phase === 'streaming' &&
           (record.streamPulled ||
             (buildsSseBeforePull && isEventStream(response))) &&
@@ -1375,7 +1379,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
           record.streamStatus = responseStatus(response)
           return response
         }
-        if (response instanceof Response) {
+        if (sendsBody && response instanceof Response) {
           const live = liveStreamBody(response)
           if (live) {
             return finishWhenBodyEnds(request, record, response, live)
