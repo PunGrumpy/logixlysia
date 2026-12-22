@@ -50,6 +50,15 @@ const HOOK_FAILURE_LABEL: Record<WsHookKind, string> = {
   open: 'WebSocket open hook failed'
 }
 
+const loggedHookErrors = new WeakSet<object>()
+
+/**
+ * Whether a hook's own line carries `error`. With `aot: false` Elysia also
+ * hands it to the plugin's `onError`, long after the upgrade was answered.
+ */
+export const isLoggedHookError = (error: unknown): boolean =>
+  typeof error === 'object' && error !== null && loggedHookErrors.has(error)
+
 const wsRequestCache = new Map<string, Request>()
 
 const wsSyntheticRequest = (path: string): Request => {
@@ -304,6 +313,9 @@ export const createWsHandlerWrapper = (
     try {
       if (options.config?.disableWebSocketLogging !== true) {
         logWs(ws, key, path, kind, extra, failure)
+        if (typeof failure?.error === 'object' && failure.error !== null) {
+          loggedHookErrors.add(failure.error)
+        }
       }
     } catch (reportFailure) {
       reportSettleFailure(reportFailure)
