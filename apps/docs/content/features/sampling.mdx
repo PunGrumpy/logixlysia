@@ -109,7 +109,7 @@ sampling: {
 
 ## What It Costs
 
-A head-dropped record that tail sampling holds skips redaction, formatting, and every sink. It keeps its data merged with the request's context as they were when it was logged, the duration at capture and the time it was logged. Plain objects and arrays in that data are copied, so a later `mergeContext` or an edit to an object you passed cannot change what the line shows; anything else, such as an `Error`, a `Date` or a class instance, is kept as it is. A request that is never rescued therefore pays only that copy; a rescued one pays the rest of the pipeline at replay time. A replayed line shows the context, the duration and the time it had when it was logged, not those at replay, so the console line, the file line and every transport keep the trail as it happened.
+A head-dropped record that tail sampling holds skips redaction, formatting, and every sink. It keeps its data merged with the request's context as they were when it was logged, the duration at capture and the time it was logged. Plain objects, arrays, `Date`, `Map` and `Set` values in that data are copied, so a later `mergeContext` or an edit to an object you passed cannot change what the line shows; anything else, such as an `Error` or a class instance, is kept as it is. A value that cannot be read, such as a throwing getter, becomes `[Unserializable]` in its own place, and the rest of the line is still replayed. A request that is never rescued therefore pays only that copy; a rescued one pays the rest of the pipeline at replay time. A replayed line shows the context, the duration and the time it had when it was logged, not those at replay, so the console line, the file line and every transport keep the trail as it happened.
 
 ## Scope
 
