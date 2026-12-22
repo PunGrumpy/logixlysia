@@ -243,7 +243,12 @@ const checkLine = (
   const { check, config, run } = world
   const { path, start, took } = visited
   const { context, key, level, status } = want
-  const line = run.console.find(other => other.key === key && !other.seen)
+  const lines = run.console.filter(other => other.key === key && !other.seen)
+  // A request sent twice at once can end in either order. The id tells the
+  // lines apart, and without a line that has it the first one fails below.
+  const line =
+    lines.find(({ json }) => json.context?.requestId === context.requestId) ??
+    lines[0]
   check(line, 'lost', key, level)
   if (!line) {
     return
