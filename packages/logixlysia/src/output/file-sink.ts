@@ -1,3 +1,4 @@
+import type { Stats } from 'node:fs'
 import type { FileHandle } from 'node:fs/promises'
 import { open } from 'node:fs/promises'
 import path from 'node:path'
@@ -231,7 +232,13 @@ class FileSinkImpl implements FileSink {
 
     await ensureDir(path.dirname(this.filePath), options.logDirMode)
     const handle = await open(this.filePath, 'a', options.logFileMode ?? 0o600)
-    const stat = await handle.stat()
+    let stat: Stats
+    try {
+      stat = await handle.stat()
+    } catch (error) {
+      await settle(handle.close())
+      throw error
+    }
     this.handle = handle
     this.bytesWritten = this.rotationFailed ? 0 : stat.size
     this.rotationFailed = false
