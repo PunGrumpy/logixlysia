@@ -18,6 +18,7 @@ import {
 } from './context/storage'
 import { startServer } from './extensions'
 import { platformWaitUntil } from './helpers/platform-wait-until'
+import { fileFailure } from './helpers/served-file'
 import {
   getStatusCode,
   asStatusResponse,
@@ -241,6 +242,8 @@ interface RequestRecord {
   /** The promise a handler returned unawaited; the line waits for it. */
   pendingHandler?: Promise<unknown>
   phase: 'open' | 'streaming' | 'closed'
+  /** What the handler returned, which the wrap cannot read off the response. */
+  returned?: unknown
   scopeOpen: boolean
   seenByWrap: boolean
   set?: object
@@ -1366,10 +1369,15 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
             return finishWhenBodyEnds(request, record, response, live)
           }
         }
+        const unsent =
+          record.error === undefined
+            ? fileFailure(request, record.returned, response)
+            : undefined
+        record.error ??= unsent?.error
         finishRequest(
           request,
           record,
-          responseStatus(response),
+          unsent?.status ?? responseStatus(response),
           response instanceof Response ? response.headers : undefined
         )
         return response
@@ -1455,6 +1463,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
         )
         return
       }
+      record.returned = handled
       const wrapped = wrapStream(request, record, handled)
       if (wrapped !== undefined) {
         return wrapped

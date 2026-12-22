@@ -40,6 +40,22 @@ logixlysia({
 
 The line is written once Elysia has produced the response, so it carries the status the client received, even when a `mapResponse`, `onError` or `onRequest` hook decided it. For a generator (streaming) handler the line is written when the body finishes, so `{duration}` covers the whole stream, and a throw inside the body produces an error line with the status the headers carried. If the client disconnects from a long-lived stream such as server-sent events, the plugin writes the line as soon as the request is aborted, even while the generator is still waiting for its next value. That line carries the status the client was sent (usually `200`, with no disconnect marker), and `{duration}` runs up to the disconnect. Each stream still gets exactly one line. A generator whose `finally` block throws during cleanup is logged as an `ERROR` line, whether the body was cancelled before or after its first read. A returned `Response` with `content-type: text/event-stream` or `application/x-ndjson`, or with the AI SDK's `x-vercel-ai-ui-message-stream` header, and no `content-encoding`, is logged the same way: when its body ends, fails or is cancelled, or when the client disconnects. Any other `Response`, a file included, and a generator whose first value is a `ReadableStream`, is logged when the response is created. With `aot: false`, or with the plugin mounted inside `group()` or `guard()`, the plugin's hooks write the line instead, when the handler returns or throws.
 
+Bun opens a returned file after Elysia has produced the response. With the plugin mounted on the app, a handler can return `Bun.file(path)` or Elysia's `file(path)`, and the plugin checks that Bun can open the file before it writes the line. If the file is missing, cannot be read or is a directory, the line carries the `ENOENT`, `EACCES` or `EISDIR` error and the status Bun answers with: `500`, or from Bun 1.5 `404`, and `403` for a file it may not read. The plugin cannot see an answer that the server's own `error` handler, or a `wrap` around the plugin, sends in its place.
+
+Inside `group()` or `guard()`, or with `aot: false`, the line keeps the handler's own status, usually `200`. The same goes for a `HEAD` request, for a `204`, `205` or `304`, and for a file that you give another `name`, wrap in a `Response` yourself, pass to the route in place of a handler, return from an `afterHandle` or `mapResponse` hook, or throw with `status()`. Check that such a file exists and answer with a `404` yourself:
+
+```ts
+app.get('/report', async ({ status }) => {
+  const report = Bun.file('./files/report.pdf')
+  if (!(await report.exists())) {
+    return status(404, 'No report yet')
+  }
+  return new Response(report, {
+    headers: { 'content-disposition': 'attachment' }
+  })
+})
+```
+
 ## Examples
 
 ### Minimal Format
