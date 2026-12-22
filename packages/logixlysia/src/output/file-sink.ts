@@ -47,6 +47,52 @@ type RotationTrigger = 'interval' | 'size'
 
 const MAX_WRITE_BYTES = 1024 * 1024
 
+const NEWLINE = 10
+
+/** Whether the file stops inside a line, as a crash or a full disk leaves it. */
+const endsInsideLine = async (
+  filePath: string,
+  size: number
+): Promise<boolean> => {
+  if (size === 0) {
+    return false
+  }
+  let handle: FileHandle | undefined
+  try {
+    // Its own handle: the sink's is open for appending and cannot read.
+    handle = await open(filePath, 'r')
+    const last = Buffer.alloc(1)
+    const { bytesRead } = await handle.read(last, 0, 1, size - 1)
+    return bytesRead === 1 && last[0] !== NEWLINE
+  } catch {
+    // A file that can be written and not read is continued as it is.
+    return false
+  } finally {
+    await handle?.close()
+  }
+}
+
+/**
+ * Settles a batch whose write failed after `written` bytes of its lines. A
+ * full disk takes what fits first, so the lines that are whole in the file
+ * are not lost.
+ */
+const settleCutShort = (
+  { lines, resolvers }: PendingBatch,
+  written: number,
+  error: unknown
+): void => {
+  let end = 0
+  for (const [index, resolver] of resolvers.entries()) {
+    end += Buffer.byteLength(lines[index] ?? '')
+    if (end <= written) {
+      resolver.resolve()
+    } else {
+      resolver.reject(error)
+    }
+  }
+}
+
 const sinks = new Map<string, FileSink>()
 
 class FileSinkImpl implements FileSink {
@@ -55,6 +101,8 @@ class FileSinkImpl implements FileSink {
   private bytesWritten = 0
   private openedAt = 0
   private rotationFailed = false
+  /** The file stops inside a line, so the next write starts a new one. */
+  private midLine = false
   private latestOptions: FileSinkOptions = {}
   private pendingBatch: PendingBatch | null = null
   // Serializes writes per path: every batch, and the rename of a rotation
@@ -147,18 +195,21 @@ class FileSinkImpl implements FileSink {
 
   private async flushBatch(batch: PendingBatch): Promise<void> {
     const options = this.latestOptions
-    const text = batch.lines.join('')
+    let lead = ''
+    let writtenBefore: number | undefined
 
     try {
       await this.ensureOpen(options)
       await this.maybeRotate(options, 'interval')
       await this.ensureOpen(options)
       const handle = this.handle as FileHandle
-      await this.writeAll(handle, Buffer.from(text))
+      lead = this.midLine ? '\n' : ''
+      writtenBefore = this.bytesWritten
+      await this.writeAll(handle, Buffer.from(lead + batch.lines.join('')))
+      this.midLine = false
     } catch (error) {
-      for (const resolver of batch.resolvers) {
-        resolver.reject(error)
-      }
+      const written = this.bytesWritten - (writtenBefore ?? this.bytesWritten)
+      settleCutShort(batch, written - lead.length, error)
       return
     }
 
@@ -187,6 +238,7 @@ class FileSinkImpl implements FileSink {
     }
     this.bytesWritten += bytesWritten
     const nextOffset = offset + bytesWritten
+    this.midLine = buffer[nextOffset - 1] !== NEWLINE
     if (nextOffset < buffer.length) {
       await this.writeAll(handle, buffer, nextOffset)
     }
@@ -204,6 +256,7 @@ class FileSinkImpl implements FileSink {
     this.bytesWritten = this.rotationFailed ? 0 : stat.size
     this.rotationFailed = false
     this.openedAt = resolveOpenedAt(stat.birthtimeMs, Date.now())
+    this.midLine = await endsInsideLine(this.filePath, stat.size)
   }
 
   private shouldRotateNow(
