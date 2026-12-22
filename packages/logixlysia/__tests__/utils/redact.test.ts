@@ -2017,6 +2017,315 @@ describe('trace and span ids', () => {
   })
 })
 
+const redactedMessage = (text: string, keys?: readonly string[]): string =>
+  redact(new Error(text), { keys }).message
+
+describe('secret names in error text', () => {
+  test.each([
+    ['password=opaque', 'password=[REDACTED]'],
+    [
+      'invalid dsn host=db user=app password=opaque sslmode=off',
+      'invalid dsn host=db user=app password=[REDACTED] sslmode=off'
+    ],
+    ['dsn password = opaque', 'dsn password = [REDACTED]'],
+    [
+      'host = db password = opaque port = 5432',
+      'host = db password = [REDACTED] port = 5432'
+    ],
+    [
+      'login password = 0paque was rejected',
+      'login password = [REDACTED] was rejected'
+    ],
+    ['User{name=x, password=opaque}', 'User{name=x, password=[REDACTED]}'],
+    ['connect(token=opaque) failed', 'connect(token=[REDACTED]) failed'],
+    ['bad flag "--password=opaque"', 'bad flag "--password=[REDACTED]"'],
+    ["pair 'secret=opaque' refused", "pair 'secret=[REDACTED]' refused"],
+    ['host=db password= port=5432', 'host=db password= port=5432'],
+    ['password="a b, c" next', 'password="[REDACTED]" next'],
+    [String.raw`password='a\' b' next`, "password='[REDACTED]' next"],
+    [
+      String.raw`{"dsn":"password=\"a b\" port=1"}`,
+      String.raw`{"dsn":"password=\"[REDACTED]\" port=1"}`
+    ],
+    ['password="a b\nat x', 'password="[REDACTED]\nat x'],
+    [
+      'Server=db;User Id=sa;Password="a; b";Encrypt=true',
+      'Server=db;User Id=sa;Password="[REDACTED]";Encrypt=true'
+    ],
+    [
+      "Server=db;Password='a b';Encrypt=true",
+      "Server=db;Password=[REDACTED]';Encrypt=true"
+    ],
+    ['Server=db;Password = "a b";', 'Server=db;Password = "[REDACTED]";'],
+    [
+      '/x?page=2&token="a b"&sort=up failed',
+      '/x?page=2&token="[REDACTED]"&sort=up failed'
+    ],
+    [
+      'GET /page;jsessionid=opaque/next?token=a,b#top failed',
+      'GET /page;jsessionid=[REDACTED]/next?token=[REDACTED]#top failed'
+    ],
+    ["password=':opaque' port=1", "password='[REDACTED]' port=1"],
+    ['password=nullable token=$1x', 'password=[REDACTED] token=[REDACTED]'],
+    ['password=nonesuch token=nil1', 'password=[REDACTED] token=[REDACTED]']
+  ])('masks the value in %s', (text, masked) => {
+    expect(redactedMessage(text)).toBe(masked)
+  })
+
+  test.each([
+    String.raw`{"body":"{\"dsn\":\"host=db password=opaque\",\"b\":1}"}`,
+    String.raw`{"body":"{\"body\":\"{\\\"dsn\\\":\\\"password=opaque\\\",\\\"b\\\":1}\"}"}`
+  ])('leaves %s valid JSON', text => {
+    const masked = redactedMessage(text)
+    expect(masked).toBe(text.replace('opaque', '[REDACTED]'))
+    expect(() => JSON.parse(masked)).not.toThrow()
+  })
+
+  test.each([
+    [
+      'upstream 400 body: {"client_secret":"opaque","page":"2"}',
+      'upstream 400 body: {"client_secret":"[REDACTED]","page":"2"}'
+    ],
+    ['{ "password" : "a, \\" b" }', '{ "password" : "[REDACTED]" }'],
+    [
+      String.raw`{"password":"ends in a slash\\","page":"2"}`,
+      '{"password":"[REDACTED]","page":"2"}'
+    ],
+    [
+      String.raw`{"body":"{\"token\":\"a \\\" b\",\"page\":\"2\"}"}`,
+      String.raw`{"body":"{\"token\":\"[REDACTED]\",\"page\":\"2\"}"}`
+    ],
+    [
+      String.raw`{"body":"{\"token\":\"cut"}`,
+      String.raw`{"body":"{\"token\":\"[REDACTED]"}`
+    ],
+    ['cut short: {"token":"opa', 'cut short: {"token":"[REDACTED]'],
+    ['{"token":""}', '{"token":""}']
+  ])('masks the JSON value in %s', (text, masked) => {
+    expect(redactedMessage(text)).toBe(masked)
+  })
+
+  test.each([
+    'GET "/cb?token=" failed: 502 upstream unreachable',
+    'failed to load "/cb?token=". Try again',
+    'failed to load "/cb?token="',
+    'fetch("http://x/cb?token=") failed with status 502',
+    "can't open '--password=' or the file next to it",
+    'don\'t\nGET "/cb?token=" failed: 502',
+    '{"dsn":"host=db password=","port":5432,"code":"E1"}',
+    String.raw`{"body":"{\"dsn\":\"host=db password=\",\"port\":5432}","code":"E1"}`,
+    'set "a=1" and "token = " and "secret=" to a value'
+  ])('ends an empty value at the quote around it in %s', text => {
+    expect(redactedMessage(text)).toBe(text)
+  })
+
+  test.each([
+    ["can't connect: password='a b'", "can't connect: password='[REDACTED]'"],
+    [
+      'the "db" said password=" a b" is wrong',
+      'the "db" said password="[REDACTED]" is wrong'
+    ],
+    ['pipe "a password="b c" failed', 'pipe "a password="[REDACTED]" failed'],
+    [
+      'GET "/cb?token=" with password="a b"',
+      'GET "/cb?token=" with password="[REDACTED]"'
+    ]
+  ])('still masks the quoted value in %s', (text, masked) => {
+    expect(redactedMessage(text)).toBe(masked)
+  })
+
+  test.each([
+    [
+      'password=a,bREST {"secret":"x&y"}',
+      'password=[REDACTED] {"secret":"[REDACTED]"}'
+    ],
+    [
+      '{"token":"a?b"};secret=x/REST',
+      '{"token":"[REDACTED]"};secret=[REDACTED]'
+    ],
+    [
+      `{"secret":"a password='b"} token=c {"note":"it' s"}`,
+      `{"secret":"[REDACTED]"} token=[REDACTED] {"note":"it' s"}`
+    ],
+    [
+      String.raw`{"body":"{\"secret\":\"/a?token=b\"}"}`,
+      String.raw`{"body":"{\"secret\":\"[REDACTED]\"}"}`
+    ]
+  ])(
+    'reads JSON, query and pair names from the same text in %s',
+    (text, masked) => {
+      expect(redactedMessage(text)).toBe(masked)
+    }
+  )
+
+  test.each([
+    'password: must be at least 8 characters',
+    'invalid token = expected ")"',
+    'invalid token = expected identifier',
+    'Unexpected token < in JSON',
+    'secret is required',
+    'token expired',
+    '{"hasPassword":true}',
+    '{"token":null}',
+    'if (token === undefined)',
+    'if (token == null)',
+    'token => token.id',
+    'at check (/app/token=1/x.ts:3:9)',
+    'maxTokens=5 cache_key="a b" {"publickey":"p"}',
+    'SET password = $1, token = $2 WHERE session_id = $3',
+    'SET password=:password, token = :new_token',
+    'hasPassword=true, token=null, secret = undefined, mfaToken = FALSE',
+    'password=None port=5432, token = nil'
+  ])('keeps %s', text => {
+    expect(redactedMessage(text)).toBe(text)
+  })
+
+  test('masks a name listed in redactKeys whatever its value is', () => {
+    expect(redactedMessage('tenant=null token=null', ['tenant'])).toBe(
+      'tenant=[REDACTED] token=null'
+    )
+  })
+
+  test('masks a name listed in redactKeys', () => {
+    expect(
+      redactedMessage('tenant=acme {"accountRef":"a 1"}', [
+        'tenant',
+        'account_ref'
+      ])
+    ).toBe('tenant=[REDACTED] {"accountRef":"[REDACTED]"}')
+  })
+
+  test('masks the message and the stack of an Error at any depth', () => {
+    const cause = new Error('dsn password=opaque')
+    const out = redact({
+      context: { failure: new Error('outer', { cause }) }
+    }).context.failure.cause as Error
+    expect(out.message).toBe('dsn password=[REDACTED]')
+    expect(out.stack).toContain('dsn password=[REDACTED]')
+    expect(out.stack).not.toContain('opaque')
+  })
+
+  test('masks a normalised error, its causes and the message of its line', () => {
+    const text = 'dsn password=opaque'
+    const masked = 'dsn password=[REDACTED]'
+    expect(
+      redact({
+        error: {
+          cause: { cause: text, message: text, name: 'Error' },
+          message: text,
+          name: 'Error',
+          stack: `Error: ${text}\n    at x (/app/token=1/x.ts:3:9)`,
+          value: text
+        },
+        message: `WebSocket failed: ${text}`,
+        status: 500
+      })
+    ).toEqual({
+      error: {
+        cause: { cause: masked, message: masked, name: 'Error' },
+        message: masked,
+        name: 'Error',
+        stack: `Error: ${masked}\n    at x (/app/token=1/x.ts:3:9)`,
+        value: masked
+      },
+      message: `WebSocket failed: ${masked}`,
+      status: 500
+    })
+  })
+
+  test('masks a string cause and a boxed message', () => {
+    const { failure } = redact({
+      failure: new Error('outer', { cause: 'dsn password=opaque' })
+    })
+    expect(failure.cause).toBe('dsn password=[REDACTED]')
+    expect(
+      redact<unknown>({ error: { message: new Object('password=opaque') } })
+    ).toEqual({ error: { message: 'password=[REDACTED]' } })
+  })
+
+  test.each<[key: string, value: unknown, masked: unknown]>([
+    ['error', 'password=opaque', 'password=[REDACTED]'],
+    ['err', { message: 'token=a' }, { message: 'token=[REDACTED]' }]
+  ])('masks context.%s and the message of its line', (key, value, masked) => {
+    expect(
+      redact<unknown>({
+        context: { [key]: value, note: 'token=opaque' },
+        message: 'failed: password=opaque'
+      })
+    ).toEqual({
+      context: { [key]: masked, note: 'token=opaque' },
+      message: 'failed: password=[REDACTED]'
+    })
+  })
+
+  test('masks the message of a line with an Error under any context key', () => {
+    const { context, message } = redact({
+      context: { failure: new Error('password=opaque') },
+      message: 'failed: password=opaque'
+    })
+    expect(context.failure.message).toBe('password=[REDACTED]')
+    expect(message).toBe('failed: password=[REDACTED]')
+  })
+
+  test('masks the message of a line whose context cannot be read', () => {
+    const { proxy, revoke } = Proxy.revocable({}, {})
+    revoke()
+    expect(
+      redact({ context: proxy, message: 'failed: password=opaque' }).message
+    ).toBe('failed: password=[REDACTED]')
+  })
+
+  test('keeps an ordinary message and a context value as they are', () => {
+    const line = {
+      context: {
+        error: undefined,
+        job: { error: 'token=opaque', message: 'a password=opaque' },
+        note: 'token=opaque'
+      },
+      message: 'retry with password=opaque'
+    }
+    expect(redact(line)).toBe(line)
+    expect(redactString('retry with password=opaque')).toBe(
+      'retry with password=opaque'
+    )
+  })
+
+  test('stays linear on long runs of pair-shaped text', () => {
+    const size = 200_000
+    const fill = (unit: string): string =>
+      unit.repeat(Math.ceil(size / unit.length))
+    for (const text of [
+      fill('a='),
+      fill('"a":"'),
+      fill(' '),
+      fill('token='),
+      fill('token = a '),
+      `token${fill(' ')}`,
+      `token="${fill('token=\\"')}`,
+      `"token":"${fill('\\')}`,
+      fill('\\'),
+      fill('คำ'),
+      `password="${fill('a')}`,
+      `token=${fill('\\')}"`,
+      `token=:${fill('a')}ก`,
+      fill(';token="'),
+      fill('"token="'),
+      fill('"token=",'),
+      fill('{"token":"a password="},'),
+      `"token="${fill('\\')}`,
+      fill(String.raw`\"token=\",`),
+      `;token='${fill('คำ')}`
+    ]) {
+      const error = new Error('x')
+      error.message = text
+      error.stack = ''
+      const start = performance.now()
+      redact(error)
+      expect(performance.now() - start).toBeLessThan(1000)
+    }
+  })
+})
+
 describe('error.cause redaction', () => {
   test('preserves and redacts error.cause instead of dropping it', () => {
     const outer = new Error('outer', { cause: new Error('a@b.co') })
