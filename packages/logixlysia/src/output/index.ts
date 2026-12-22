@@ -217,17 +217,6 @@ const runLifecycleCall = async (
   await (signal ? untilSettledOrAborted(call, signal) : call)
 }
 
-const runTransportLifecycle = (
-  options: Options,
-  method: 'close' | 'flush',
-  signal?: AbortSignal
-): Promise<unknown>[] => {
-  const onError = options.config?.onError
-  return (options.config?.transports ?? []).map(transport =>
-    runLifecycleCall(transport, method, signal, onError)
-  )
-}
-
 const flushTransport = async (
   transport: Transport,
   signal: AbortSignal | undefined,
@@ -264,5 +253,10 @@ export const closeTransports = async (
   options: Options,
   signal?: AbortSignal
 ): Promise<void> => {
-  await Promise.allSettled(runTransportLifecycle(options, 'close', signal))
+  const onError = options.config?.onError
+  await Promise.allSettled(
+    (options.config?.transports ?? []).map(transport =>
+      runLifecycleCall(transport, 'close', signal, onError)
+    )
+  )
 }
