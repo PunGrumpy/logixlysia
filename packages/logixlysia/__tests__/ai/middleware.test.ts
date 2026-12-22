@@ -210,6 +210,46 @@ const failedCallMessage = async (log: RequestScopedLogger): Promise<string> => {
   }
 }
 
+// The tokens the rate counts, read back from the logged rate and times.
+const ratedTokens = async (outputTokens: {
+  reasoning: number | undefined
+  total: number
+}): Promise<number | undefined> => {
+  const { lines, plugin } = capturingPlugin()
+  const model = new MockLanguageModelV4({
+    doStream: {
+      stream: simulateReadableStream({
+        chunkDelayInMs: 5,
+        chunks: [
+          ...streamChunks.slice(0, -1),
+          {
+            finishReason,
+            type: 'finish' as const,
+            usage: {
+              ...usage,
+              outputTokens: { text: undefined, ...outputTokens }
+            }
+          }
+        ]
+      })
+    }
+  })
+  const app = new Elysia()
+    .use(plugin)
+    .post(
+      '/',
+      ({ log }) => streamText({ model: wrapped(log, model), prompt: 'x' }).text
+    )
+  await app.handle(post('/'))
+
+  const ai = lines[0]?.ai as Record<string, number | undefined>
+  expect(ai).toMatchObject({ outputTokens: outputTokens.total })
+  const { msToFinish = 0, msToFirstChunk = 0, tokensPerSecond } = ai
+  return tokensPerSecond === undefined
+    ? undefined
+    : (tokensPerSecond * (msToFinish - msToFirstChunk)) / 1000
+}
+
 describe('aiMiddleware', () => {
   test('generateText lands on the access line', async () => {
     const { lines, plugin } = capturingPlugin()
@@ -294,6 +334,24 @@ describe('aiMiddleware', () => {
     expect(lines[0]?.ai?.msToFirstChunk).toBeGreaterThan(0)
     expect(lines[0]?.ai?.tokensPerSecond).toBeGreaterThan(0)
   })
+
+  test('tokensPerSecond leaves out the reasoning tokens', async () => {
+    expect(await ratedTokens({ reasoning: 2000, total: 2020 })).toBeCloseTo(20)
+  })
+
+  test.each([undefined, 0])(
+    'tokensPerSecond counts every token with reasoning %p',
+    async reasoning => {
+      expect(await ratedTokens({ reasoning, total: 20 })).toBeCloseTo(20)
+    }
+  )
+
+  test.each([20, 25])(
+    'tokensPerSecond is left out with %d reasoning tokens of 20',
+    async reasoning => {
+      expect(await ratedTokens({ reasoning, total: 20 })).toBeUndefined()
+    }
+  )
 
   test('a custom log first leaves the usage on the access line', async () => {
     const { lines, plugin } = capturingPlugin()

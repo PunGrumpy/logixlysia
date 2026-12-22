@@ -254,6 +254,17 @@ const MS_PER_SECOND = 1000
 const positive = (tokens: unknown): number | undefined =>
   typeof tokens === 'number' && tokens > 0 ? tokens : undefined
 
+// Reasoning mostly comes before the first text, where the rate's clock starts.
+const ratedTokens = ({
+  reasoning,
+  total
+}: AIUsage['outputTokens']): number | undefined => {
+  const hidden = positive(reasoning)
+  return total === undefined || hidden === undefined
+    ? total
+    : positive(total - hidden)
+}
+
 const isFinishChunk = (
   chunk: AIStreamChunk
 ): chunk is AIStreamChunk & AIFinish => chunk.type === 'finish'
@@ -285,6 +296,7 @@ const recordCall = (
   try {
     const inputTokens = usage.inputTokens.total
     const outputTokens = usage.outputTokens.total
+    const rated = ratedTokens(usage.outputTokens)
     const msToFinish = performance.now() - startedAt
     const msStreaming =
       msToFirstChunk === undefined ? 0 : msToFinish - msToFirstChunk
@@ -304,8 +316,8 @@ const recordCall = (
       provider: model.provider,
       reasoningTokens: usage.outputTokens.reasoning,
       tokensPerSecond:
-        outputTokens !== undefined && msStreaming > 0
-          ? outputTokens / (msStreaming / MS_PER_SECOND)
+        rated !== undefined && msStreaming > 0
+          ? rated / (msStreaming / MS_PER_SECOND)
           : undefined,
       toolCalls,
       totalTokens:
