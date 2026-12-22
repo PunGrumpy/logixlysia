@@ -2314,7 +2314,8 @@ const walker = {
       const plain = walker.toJson(
         originalError as unknown as { toJSON: () => unknown },
         inProgress,
-        rules
+        rules,
+        'error'
       )
       defineOwn('toJSON', () => plain)
     }

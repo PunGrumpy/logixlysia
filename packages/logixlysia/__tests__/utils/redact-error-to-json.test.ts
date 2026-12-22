@@ -23,6 +23,18 @@ describe('an error with a toJSON method', () => {
     expect(line).not.toContain('fake-hunter2')
   })
 
+  test.each(['message', 'stack'])(
+    'hides a secret named in the text of its `%s`',
+    key => {
+      const failure = Object.assign(new Error('x'), {
+        toJSON: () => ({ [key]: 'connect failed: password=fake-hunter2' })
+      })
+      const line = stringifyForLog(redact({ failure }))
+      expect(line).toContain('connect failed')
+      expect(line).not.toContain('fake-hunter2')
+    }
+  )
+
   test('keeps its class', () => {
     const { failure } = redact({ failure: new LoginError('fake-hunter2') })
     expect(failure).toBeInstanceOf(LoginError)
