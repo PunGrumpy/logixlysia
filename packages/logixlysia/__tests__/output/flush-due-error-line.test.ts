@@ -56,3 +56,17 @@ test('a flush after a failed request sends its line inside group()', async () =>
   expect(response.status).toBe(500)
   expect(sent).toEqual(['ERROR'])
 })
+
+test('a flush with timeoutMs 0 does not wait for the line of a failed request', async () => {
+  const { options } = batching()
+  const app = new Elysia({ aot: false }).use(logixlysia(options)).get('/', boom)
+  await app.handle(new Request('http://localhost/'))
+
+  let waited = false
+  setImmediate(() => {
+    waited = true
+  })
+  await flushLogixlysia(options, { timeoutMs: 0 })
+
+  expect(waited).toBe(false)
+})

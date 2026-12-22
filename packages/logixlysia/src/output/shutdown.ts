@@ -55,7 +55,8 @@ export const flushAll = async (
   signal?: AbortSignal
 ): Promise<void> => {
   if (dueLines.size > 0) {
-    await Promise.all(dueLines)
+    const due = Promise.all(dueLines)
+    await (signal ? untilSettledOrAborted(due, signal) : due)
   }
   const files = flushAllFileSinks()
   await Promise.allSettled([
