@@ -8,6 +8,8 @@
 - **Branch**: `improve/p24-447-a-missing-file-is-logged-as-500`
 - **Planned at**: commit `a21fd8e7`, 2026-12-22
 
+> **What was merged differs from this plan.** Bun 1.5 answers 404 for a missing file and 403 for one it may not read, so the line carries that status there. The check is synchronous and runs only where the plugin wraps the app; inside `group()` and with `aot: false` the line is as before. See the review record in [README.md](README.md).
+
 ## Why this matters
 
 A route that returns `Bun.file(path)` or Elysia's `file(path)` for a path that does not exist answers 500: Bun opens the file after Elysia has returned the response. The line is already written by then, as `INFO 200`. Alerts, `sampling.tail.status` and `onError` see a success, no line carries the `ENOENT`, and with `INFO` head sampling there may be no line at all. The page on formatting says the line carries the status the client received. Reproduced on a real server on Bun 1.3.14 and 1.4.5.
