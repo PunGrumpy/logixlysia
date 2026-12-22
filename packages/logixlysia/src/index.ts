@@ -1537,7 +1537,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       if (record.phase === 'closed') {
         // Thrown after the line was written (a route afterHandle, a response
         // schema): a second, error line.
-        if (!isLoggedHookError(error)) {
+        if (!(upgradedRequests.has(request) && isLoggedHookError(error))) {
           logger.handleHttpError(request, error, {
             beforeTime: record.startedAt
           })
