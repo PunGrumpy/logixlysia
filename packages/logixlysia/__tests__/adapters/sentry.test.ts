@@ -756,6 +756,60 @@ describe('logixlysia/sentry issues', () => {
     }
   })
 
+  // Written as each runtime prints them; Bun never leaves the name out of an
+  // async frame.
+  test.each<[string, string[], (string | undefined)[][]]>([
+    [
+      'V8',
+      [
+        'at boom (file:///app/server.mjs:1:43)',
+        'at async named (file:///app/server.mjs:2:26)',
+        'at async Object.async (file:///app/server.mjs:5:36)',
+        'at async file:///app/server.mjs:6:40',
+        'at async (/app/server.cjs:6:28)',
+        'at handler (/app/my (old) dir/server.cjs:1:43)',
+        'at async /app/my (old) dir/server.cjs:7:23',
+        'at /app/my (old) dir/server.cjs:8:3'
+      ],
+      [
+        ['boom', 'file:///app/server.mjs'],
+        ['named', 'file:///app/server.mjs'],
+        ['Object.async', 'file:///app/server.mjs'],
+        [undefined, 'file:///app/server.mjs'],
+        ['async', '/app/server.cjs'],
+        ['handler', '/app/my (old) dir/server.cjs'],
+        [undefined, '/app/my (old) dir/server.cjs'],
+        [undefined, '/app/my (old) dir/server.cjs']
+      ]
+    ],
+    [
+      'Bun',
+      [
+        'at <anonymous> (/app/server.ts:1:47)',
+        'at async named (/app/server.ts:2:32)',
+        'at async <anonymous> (/app/server.ts:7:33)',
+        'at async (/app/server.ts:6:28)',
+        'at /app/my (old) dir/server.ts:8:3'
+      ],
+      [
+        ['<anonymous>', '/app/server.ts'],
+        ['named', '/app/server.ts'],
+        ['<anonymous>', '/app/server.ts'],
+        ['async', '/app/server.ts'],
+        [undefined, '/app/my (old) dir/server.ts']
+      ]
+    ]
+  ])(
+    'reads the function and the file of each %s frame',
+    async (_runtime, lines, expected) => {
+      const stack = ['Error: x', ...lines.map(line => `    ${line}`)].join('\n')
+      const frames = await framesOf('x', stack)
+      expect(
+        frames?.toReversed().map(frame => [frame.function, frame.filename])
+      ).toEqual(expected)
+    }
+  )
+
   test('a stack line over 1024 characters gives no frame', async () => {
     const frames = await framesOf(
       'boom',
