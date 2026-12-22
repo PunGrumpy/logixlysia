@@ -7,7 +7,8 @@ import type {
 import type { RequestOutcome } from '../types/config'
 import { catchRejection } from '../utils/hook'
 import { createErrorReporter } from '../utils/report'
-import { globToRegExp, isMatchablePath, matchesAnyGlob } from './glob'
+import { compileGlob, isMatchablePath, matchesAnyGlob } from './glob'
+import type { PathGlob } from './glob'
 
 const FULL_RATE = 100
 const DEFAULT_MAX_BUFFERED_PER_REQUEST = 100
@@ -57,7 +58,7 @@ export interface SamplingRuntime {
 interface ResolvedTail {
   durationMs?: number
   keep?: TailSamplingConfig['keep']
-  paths?: RegExp[]
+  paths?: PathGlob[]
   status?: number
 }
 
@@ -68,7 +69,7 @@ const resolveTail = (
     return
   }
 
-  const paths = tail.paths?.length ? tail.paths.map(globToRegExp) : undefined
+  const paths = tail.paths?.length ? tail.paths.map(compileGlob) : undefined
   if (
     tail.durationMs === undefined &&
     tail.keep === undefined &&
