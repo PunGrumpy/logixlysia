@@ -22,8 +22,14 @@ const REDACTED_SOURCE = REDACTED_TEXT.replaceAll(
 // Local part ≤64, domain ≤253, TLD 2–63 (RFC 5321 / 1035-ish limits; bounded to avoid ReDoS)
 const EMAIL_REGEX =
   /[a-zA-Z0-9._%+-]{1,64}@[a-zA-Z0-9.-]{1,253}\.[a-zA-Z]{2,63}/gu
-const IPV4_REGEX =
-  /(?<![\w/.])(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?![\w.])/gu
+const IPV4_SOURCE = String.raw`(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?![\w.])`
+/** After a `/` it is a version, as in `Chrome/120.0.0.0`. */
+const IPV4_REGEX = new RegExp(String.raw`(?<![\w/.])${IPV4_SOURCE}`, 'gu')
+/**
+ * The host of a URL, which does follow a `/`. A pattern of its own, because
+ * telling the two apart in the lookbehind above slows every stack trace.
+ */
+const URL_IPV4_REGEX = new RegExp(`://${IPV4_SOURCE}`, 'gu')
 const IPV6_REGEX =
   /(?<![\w:])(?:(?:[0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}|(?:[0-9a-fA-F]{1,4}:){1,7}:(?:[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4}){0,6})?|::(?:[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4}){0,6}))(?![\w:])/gu
 /**
@@ -91,16 +97,21 @@ const QUERY_VALUE_REGEX = /[^\s&;#"<>]*/uy
 const PATH_PARAMETER_VALUE_REGEX = /[^\s;/#"<>]*/uy
 /** Whitespace starts a new token, and a `?` or `#` ends a token's path. */
 const TOKEN_MARK_REGEX = /[\s?#]/gu
+const URL_AUTHORITY_MARK = '://'
+/** What ends the authority of a URL in free text, its `user:password@host:port`. */
+const URL_AUTHORITY_END_REGEX = /[\s/?#]/gu
 /**
- * `://user:password@` in free text (the user part may be empty, as in a Redis
- * URL); a password is a secret whatever it looks like. The scheme in front is
- * checked by `endsWithUrlScheme` instead of matched here: a pattern that
- * starts with `[a-z][a-z0-9+.-]*` retries from every letter of a long word,
- * which is quadratic in the word's length. The lookaheads are there for the
- * reason given on `QUERY_NAME_REGEX`.
+ * What ends the host of a URL in JSON, in HTML or before a pair, whose value
+ * may hold an `@`: `amqp://u:p@h;password=a@b`. The name is read as in
+ * `QUERY_NAME_REGEX`.
  */
-const URL_PASSWORD_REGEX =
-  /(?<prefix>:\/\/(?=(?<user>[^\s/?#@:]*))\k<user>:)(?=(?<password>[^\s/?#@]+))\k<password>@/gu
+const URL_HOST_END_REGEX = /["<>]|[;&](?=(?<name>[^\s=&;"<>@]*))\k<name>=/gu
+/**
+ * A port that ends a JSON string, when another string starts before any `@`.
+ * The text between is read as a name is in `QUERY_NAME_REGEX`.
+ */
+const URL_JSON_PORT_REGEX =
+  /^\d{1,5}\\*"[,:}\]](?=(?<between>[^"@]*))\k<between>"/u
 const URL_SCHEME_LETTER_REGEX = /[a-z]/iu
 const URL_SCHEME_MARK_REGEX = /[\d+.-]/u
 const HTTP_TOKEN_CHAR_SOURCE = String.raw`[\w\-.~+/]`
@@ -1162,8 +1173,13 @@ const isSensitiveQueryName = (
   )
 }
 
+/**
+ * `isForm` tells whether the text as logged holds a `&`: masking a URL
+ * password can take the only one out of `text`.
+ */
 const replaceSensitiveQueryValues = (
   text: string,
+  isForm: boolean,
   keys?: readonly string[]
 ): string => {
   let result = ''
@@ -1189,9 +1205,7 @@ const replaceSensitiveQueryValues = (
     }
     return inPath
   }
-  const [first] = text.includes('&')
-    ? (FORM_FIRST_NAME_REGEX.exec(text) ?? [])
-    : []
+  const [first] = isForm ? (FORM_FIRST_NAME_REGEX.exec(text) ?? []) : []
   if (first !== undefined && isSensitiveQueryName(first.slice(0, -1), keys)) {
     maskValueFrom(first.length, QUERY_VALUE_REGEX)
   }
@@ -1218,11 +1232,65 @@ const replaceSensitiveQueryValues = (
 // Only text with an `=` and a character a name can follow holds a pair.
 const maskSensitiveQueryValues = (
   text: string,
+  logged: string,
   keys?: readonly string[]
 ): string =>
-  text.includes('=') && PAIR_SEPARATOR_REGEX.test(text)
-    ? replaceSensitiveQueryValues(text, keys)
+  text.includes('=') && PAIR_SEPARATOR_REGEX.test(logged)
+    ? replaceSensitiveQueryValues(text, logged.includes('&'), keys)
     : text
+
+/** Where the first host end at or after `from` is, or the length. */
+const nextHostEnd = (authority: string, from: number): number => {
+  URL_HOST_END_REGEX.lastIndex = from
+  return URL_HOST_END_REGEX.exec(authority)?.index ?? authority.length
+}
+
+/**
+ * Where the password in a URL's authority starts and ends, or `undefined`. It
+ * is read as `new URL()` reads it, from the first `:` to the last `@`, so a raw
+ * `@` in it does not leave its end in the log. A `"`, `<` or `>` can stand in a
+ * password too, so it ends the authority only after an `@` or a port. Without
+ * that, compact JSON would lose the fields between a URL and a later email. A
+ * pair such as `;token=` ends it only after an `@`.
+ */
+const passwordInAuthority = (authority: string): Span | undefined => {
+  const colon = authority.indexOf(':')
+  const start = colon + 1
+  if (
+    colon === -1 ||
+    nextHostEnd(authority, authority.indexOf('@')) < colon ||
+    URL_JSON_PORT_REGEX.test(authority.slice(start))
+  ) {
+    return undefined
+  }
+  const end = nextHostEnd(authority, authority.indexOf('@', start))
+  const at = authority.lastIndexOf('@', end)
+  return at > start ? [start, at] : undefined
+}
+
+/**
+ * The password of each URL in `text` (the user part may be empty, as in a
+ * Redis URL); a password is a secret whatever it looks like. A loop, not a
+ * pattern: finding the last `@` by giving characters back is slow for the
+ * reason given on `QUERY_NAME_REGEX`. No two authorities overlap, so this
+ * stays linear.
+ */
+const urlPasswordSpans = (text: string): Span[] => {
+  const spans: Span[] = []
+  let mark = text.indexOf(URL_AUTHORITY_MARK)
+  while (mark !== -1) {
+    const start = mark + URL_AUTHORITY_MARK.length
+    URL_AUTHORITY_END_REGEX.lastIndex = start
+    const end = URL_AUTHORITY_END_REGEX.exec(text)?.index ?? text.length
+    const password = passwordInAuthority(text.slice(start, end))
+    if (password !== undefined && endsWithUrlScheme(text, mark)) {
+      spans.push([start + password[0], start + password[1]])
+    }
+    // The `:` that ends this authority can start the next URL's `://`.
+    mark = text.indexOf(URL_AUTHORITY_MARK, Math.max(start, end - 1))
+  }
+  return spans
+}
 
 /** A group of an address has at most four digits, so its colons are this close. */
 const IPV6_COLON_GAP = 5
@@ -1286,24 +1354,12 @@ export const redactString = (
   }
 
   if (result === text ? !textMayHoldSecret : !mayHoldSecret(result)) {
-    return maskSensitiveQueryValues(result, keyNames)
+    return maskSensitiveQueryValues(result, text, keyNames)
   }
 
-  // A pattern is skipped only when the text lacks what every match contains.
-  // Every match contains `://`.
-  if (result.includes('://')) {
-    result = result.replaceAll(
-      URL_PASSWORD_REGEX,
-      (
-        match: string,
-        prefix: string,
-        _user: string,
-        _password: string,
-        offset: number,
-        whole: string
-      ) =>
-        endsWithUrlScheme(whole, offset) ? `${prefix}${REDACTED_TEXT}@` : match
-    )
+  // A rule is skipped only when the text lacks what every match contains.
+  if (result.includes(URL_AUTHORITY_MARK)) {
+    result = maskSpans(result, urlPasswordSpans(result))
   }
   // Every match contains `@`.
   if (result.includes('@')) {
@@ -1311,7 +1367,9 @@ export const redactString = (
   }
   // Every match contains a digit, a `.` and a digit.
   if (DIGIT_DOT_DIGIT_REGEX.test(result)) {
-    result = result.replaceAll(IPV4_REGEX, REDACTED_TEXT)
+    result = result
+      .replaceAll(URL_IPV4_REGEX, `${URL_AUTHORITY_MARK}${REDACTED_TEXT}`)
+      .replaceAll(IPV4_REGEX, REDACTED_TEXT)
   }
   if (mayHoldIpv6(result)) {
     result = result.replaceAll(IPV6_REGEX, REDACTED_TEXT)
@@ -1335,7 +1393,7 @@ export const redactString = (
 
   // Last, so the rules above still see a value as logged: masking
   // `authorization=Bearer` first would hide the token after it from them.
-  return maskSensitiveQueryValues(result, keyNames)
+  return maskSensitiveQueryValues(result, text, keyNames)
 }
 
 const redactText = (text: string, rules?: RedactRules): string =>

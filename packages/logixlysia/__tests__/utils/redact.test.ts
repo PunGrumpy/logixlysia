@@ -159,6 +159,123 @@ describe('redactString', () => {
     ).toBe('dsn postgres://app:[REDACTED]@db.internal.example/main')
   })
 
+  test.each([
+    [
+      'postgres://app:p@REST@localhost:5432/db',
+      'postgres://app',
+      '@localhost:5432/db'
+    ],
+    [
+      'postgres://app:p@RE@ST@localhost:5432/db',
+      'postgres://app',
+      '@localhost:5432/db'
+    ],
+    [
+      'postgres://app:p@REST@db.internal.example:5432/db',
+      'postgres://app',
+      '@db.internal.example:5432/db'
+    ],
+    [
+      'postgres://app:p@REST@[::1]:5432/db',
+      'postgres://app',
+      '@[[REDACTED]]:5432/db'
+    ],
+    ['redis://:p@ss@cache:6379', 'redis://', '@cache:6379'],
+    ['amqp://app:p@REST@mq?heartbeat=5', 'amqp://app', '@mq?heartbeat=5'],
+    [
+      'postgres://ops@corp:pREST@localhost/db',
+      'postgres://ops@corp',
+      '@localhost/db'
+    ],
+    [
+      'mongodb://app:p@REST@h1:27017,h2:27017/db',
+      'mongodb://app',
+      '@h1:27017,h2:27017/db'
+    ]
+  ])('masks the whole password of %s', (url, before, after) => {
+    const masked = `${before}:[REDACTED]${after}`
+    expect(redactString(url)).toBe(masked)
+    expect(redactString(`connect ${url} failed`)).toBe(
+      `connect ${masked} failed`
+    )
+  })
+
+  test('masks a URL password an earlier rule already masked a part of', () => {
+    expect(
+      redactString('postgres://app:p@tag-1@REST@localhost/db', [/tag-\d/gu])
+    ).toBe('postgres://app:[REDACTED]@localhost/db')
+  })
+
+  test('masks the password of each URL in a string', () => {
+    expect(
+      redactString(
+        'from redis://:p@1@a:6379,redis://:p@2@b:6379 to amqp://u:p@3@c'
+      )
+    ).toBe(
+      'from redis://:[REDACTED]@a:6379,redis://:[REDACTED]@b:6379 to amqp://u:[REDACTED]@c'
+    )
+  })
+
+  test('ends a URL password before the path, whatever address follows', () => {
+    expect(redactString('postgres://u:p@db/x contact ops@example.com')).toBe(
+      'postgres://u:[REDACTED]@db/x contact [REDACTED]'
+    )
+    expect(redactString('http://db:5432/x?to=a@b')).toBe(
+      'http://db:5432/x?to=a@b'
+    )
+    expect(redactString('http://ops@db:5432/x')).toBe('http://ops@db:5432/x')
+    expect(redactString('http://ops:@db/x')).toBe('http://ops:@db/x')
+  })
+
+  test.each([
+    [
+      '{"url":"http://localhost:3000","from":"a@x.io","code":500,"to":"b@x.io"}',
+      '{"url":"http://localhost:3000","from":"[REDACTED]","code":500,"to":"[REDACTED]"}'
+    ],
+    [
+      String.raw`{\"url\":\"http://localhost:3000\",\"from\":\"a@x.io\",\"to\":\"b@x.io\"}`,
+      String.raw`{\"url\":\"http://localhost:3000\",\"from\":\"[REDACTED]\",\"to\":\"[REDACTED]\"}`
+    ],
+    [
+      '{"dsn":"redis://:p@REST@cache:6379","code":500,"to":"b@x.io"}',
+      '{"dsn":"redis://:[REDACTED]@cache:6379","code":500,"to":"[REDACTED]"}'
+    ],
+    [
+      '{"url":"http://ops@localhost","from":"b@x.io","code":500}',
+      '{"url":"http://ops@localhost","from":"[REDACTED]","code":500}'
+    ],
+    [
+      '<redis://:pREST@cache:6379>,<ops:b@localhost>',
+      '<redis://:[REDACTED]@cache:6379>,<ops:b@localhost>'
+    ]
+  ])('keeps the fields around the URL in %s', (text, masked) => {
+    expect(redactString(text)).toBe(masked)
+  })
+
+  test.each(['p"REST', 'p<RE>ST', '123"REST', '123",REST'])(
+    'masks the whole URL password %s',
+    password => {
+      expect(redactString(`postgres://app:${password}@localhost/db`)).toBe(
+        'postgres://app:[REDACTED]@localhost/db'
+      )
+    }
+  )
+
+  test.each([
+    [
+      'amqp://u:p@h;password=a@REST failed',
+      'amqp://u:[REDACTED]@h;password=[REDACTED] failed'
+    ],
+    [
+      'https://u:p@h&token=a@REST failed',
+      'https://u:[REDACTED]@h&token=[REDACTED] failed'
+    ],
+    ['amqp://u:p;x=1@h;vhost=a', 'amqp://u:[REDACTED]@h;vhost=a'],
+    ['token=a http://u:p@b&c@h', 'token=[REDACTED] http://u:[REDACTED]@h']
+  ])('masks the password and the pairs around the URL in %s', (url, masked) => {
+    expect(redactString(url)).toBe(masked)
+  })
+
   test('masks Bearer and Basic credentials', () => {
     expect(redactString('got Bearer abcdefghijklmnop.qrs')).toBe(
       'got Bearer [REDACTED]'
@@ -1952,6 +2069,29 @@ describe('IPv4/IPv6 redaction precision', () => {
   test('still redacts real IPv4 addresses', () => {
     expect(redactString('IP is 192.168.1.1')).toBe('IP is [REDACTED]')
     expect(redactString('0.0.0.0')).toBe('[REDACTED]')
+  })
+
+  test.each([
+    [
+      'fetch http://10.0.0.5:3000/x failed; peer 10.0.0.5',
+      'fetch http://[REDACTED]:3000/x failed; peer [REDACTED]'
+    ],
+    ['GET https://10.0.0.5', 'GET https://[REDACTED]'],
+    ['redis://ops@10.0.0.5:6379', 'redis://ops@[REDACTED]:6379'],
+    ['redis://:p@ss@10.0.0.5:6379', 'redis://:[REDACTED]@[REDACTED]:6379']
+  ])('redacts the IPv4 host of a URL in %s', (text, masked) => {
+    expect(redactString(text)).toBe(masked)
+  })
+
+  test.each([
+    'Chrome/120.0.0.0',
+    '/v/1.2.3.4',
+    'node/10.0.0.1',
+    'https://cdn.example/lib/1.2.3.4/x.js',
+    'file:///opt/1.2.3.4/x',
+    'http://1.2.3.4.example/x'
+  ])('keeps the version in %s', text => {
+    expect(redactString(text)).toBe(text)
   })
 
   test('does not redact an out-of-range octet run', () => {
