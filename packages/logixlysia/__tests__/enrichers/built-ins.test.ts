@@ -173,6 +173,21 @@ describe('userAgentEnricher', () => {
     ).toMatchObject({ device: 'tablet', os: 'iOS' })
   })
 
+  test.each([
+    'Mozilla/5.0 (Windows NT 10.0; Microsoft Windows 10.0.19045; en-US) PowerShell/7.4.1',
+    'Microsoft Office/16.0 (Windows NT 10.0; Microsoft Outlook 16.0.17328; Pro)'
+  ])('reports Windows for %s', value => {
+    expect(parse(value)?.os).toBe('Windows')
+  })
+
+  test.each(['x86_64', 'aarch64'])('identifies a Chromebook on %s', arch => {
+    expect(
+      parse(
+        `Mozilla/5.0 (X11; CrOS ${arch} 14541.0.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36`
+      )
+    ).toMatchObject({ browser: 'Chrome', device: 'desktop', os: 'ChromeOS' })
+  })
+
   test('flags a crawler', () => {
     expect(
       parse(
