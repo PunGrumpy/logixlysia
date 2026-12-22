@@ -1,17 +1,64 @@
 import {
   CIRCULAR_TEXT,
   DEPTH_TEXT,
+  readOrUnserializable,
   UNSERIALIZABLE_TEXT
 } from './unserializable'
 
 const MAX_DEPTH = 64
 const UNSERIALIZABLE = `"${UNSERIALIZABLE_TEXT}"`
 
+const MAX_LISTED_ERRORS = 10
+
+/**
+ * The `errors` of an AggregateError, or a placeholder when they cannot be
+ * read. `undefined` for any other error: a validation library's error can have
+ * an `errors` field of its own. The name covers a class from another realm.
+ */
+export const aggregatedErrors = (error: Error): unknown => {
+  try {
+    if (!(error instanceof AggregateError || error.name === 'AggregateError')) {
+      return undefined
+    }
+  } catch {
+    return undefined
+  }
+  return readOrUnserializable(() => {
+    const { errors } = error as { errors?: unknown }
+    return Array.isArray(errors) ? errors : undefined
+  })
+}
+
+/**
+ * How many more errors an AggregateError may list. Every AggregateError
+ * inside it draws on the same count, or each level would multiply the line.
+ */
+export interface ErrorBudget {
+  left: number
+}
+
+export const errorBudget = (): ErrorBudget => ({ left: MAX_LISTED_ERRORS })
+
+/**
+ * The first of `errors`, as many as `budget` has left, and how many were left
+ * out. Anything but an array is returned as it is.
+ */
+export const firstErrors = (errors: unknown, budget: ErrorBudget): unknown => {
+  if (!Array.isArray(errors)) {
+    return errors
+  }
+  const { left } = budget
+  budget.left = Math.max(0, left - errors.length)
+  return errors.length > left
+    ? [...errors.slice(0, left), `... and ${errors.length - left} more`]
+    : errors
+}
+
 /**
  * What JSON would lose entirely: an Error's own fields are not enumerable,
  * and a Map or Set has no enumerable fields at all, so each would be `{}`.
  */
-const toJsonShape = (value: object): object => {
+const toJsonShape = (value: object, budget = errorBudget()): object => {
   if (value instanceof Error) {
     const shape: Record<string, unknown> = {
       ...value,
@@ -20,6 +67,10 @@ const toJsonShape = (value: object): object => {
     }
     if (value.cause !== undefined) {
       shape.cause = value.cause
+    }
+    const errors = aggregatedErrors(value)
+    if (errors !== undefined) {
+      shape.errors = firstErrors(errors, budget)
     }
     return shape
   }
@@ -72,6 +123,8 @@ const readChildren = (shape: object): object => {
 }
 
 interface OpenLevel {
+  /** Shared by an outermost Error and everything inside it. */
+  budget?: ErrorBudget
   origin: unknown
   plain: unknown
 }
@@ -181,19 +234,23 @@ const stringifyWithReplacer = (value: unknown, isolate: boolean): string => {
         if (levels.length >= MAX_DEPTH) {
           return DEPTH_TEXT
         }
+        let budget = levels.at(-1)?.budget
         let plain: object
         try {
+          if (current instanceof Error) {
+            budget ??= errorBudget()
+          }
           const primitive = unboxPrimitive(current)
           if (primitive !== undefined) {
             return primitive
           }
           plain = isolate
-            ? readChildren(toJsonShape(current))
-            : toJsonShape(current)
+            ? readChildren(toJsonShape(current, budget))
+            : toJsonShape(current, budget)
         } catch {
           return UNSERIALIZABLE_TEXT
         }
-        levels.push({ origin: current, plain })
+        levels.push({ budget, origin: current, plain })
         seen.add(current)
         return plain
       }
@@ -207,8 +264,9 @@ const stringifyWithReplacer = (value: unknown, isolate: boolean): string => {
  * becomes "[Circular]". A value shared by two siblings is written twice, as
  * JSON would. A value nested deeper than 64 levels becomes "[Depth]".
  * An `Error` is written as its `name`, `message`, `cause` and own fields (no
- * stack), a `Map` as an object keyed by `String(key)`, and a `Set` as an
- * array. Anything else that fails, such as a throwing `toJSON` or getter,
+ * stack), an `AggregateError` with its `errors` too, 10 at most over all the
+ * ones inside it, a `Map` as an object keyed by `String(key)`, and a `Set` as
+ * an array. Anything else that fails, such as a throwing `toJSON` or getter,
  * becomes "[Unserializable]" in its own place; the rest of the value is
  * written. Returns '' when there is nothing to write
  * (`undefined`, a function, a symbol).
