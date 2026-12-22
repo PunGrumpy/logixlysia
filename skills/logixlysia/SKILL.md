@@ -299,14 +299,16 @@ logixlysia({
 
 ### Serverless delivery
 
-Destinations send in batches, so a serverless function that freezes after its response loses the batch. Pass the platform's `waitUntil` function, such as the one from `@vercel/functions`, as `config.waitUntil`. After each request or `runJob` job, the plugin flushes every transport and the file sink, bounded by `flushTimeoutMs`, and hands the promise to `waitUntil`, so the function stays alive until that request's logs are delivered. A `log.fork()` hands `waitUntil` its promise as soon as it starts. Leave it unset on a long-running server.
+Destinations send in batches, so a serverless function that freezes after its response loses the batch. On a platform other than Vercel, pass its `waitUntil` function as `config.waitUntil`. After each request or `runJob` job, the plugin flushes every transport and the file sink, bounded by `flushTimeoutMs`, and hands the promise to `waitUntil`, so the function stays alive until that request's logs are delivered. A `log.fork()` hands `waitUntil` its promise as soon as it starts. Leave it unset on a long-running server.
 
-On Vercel it is optional: with it unset, the plugin finds the request's `waitUntil` by itself (the one `@vercel/functions` exports), so each request's lines are flushed on their own. It looks it up when the request's line is written, after the response or when a streamed body ends; if Vercel has no context for the request by then, the lines wait for a later flush and are lost if the function freezes for good before one. A `waitUntil` you pass, as below, takes precedence.
+On Vercel, leave `waitUntil` unset too: the plugin finds the request's own by itself, while the function `@vercel/functions` exports reads the request's context when it is called, so the flush of a stream the client cut would be lost. The plugin looks it up when the request enters, and again when it hands the flush over only if it found none then. If Vercel has no context at either moment, the lines wait for a later flush and are lost if the function freezes for good before one. A `waitUntil` you pass takes precedence. See [`waitUntil`](https://logixlysia.vercel.app/docs/configuration#waituntil).
 
 ```typescript
-import { waitUntil } from '@vercel/functions'
 import logixlysia from 'logixlysia'
 import { createAxiomTransport } from 'logixlysia/axiom'
+
+// Your platform's function. Not on Vercel: leave `waitUntil` unset there.
+declare function waitUntil(promise: Promise<void>): void
 
 logixlysia({ config: { transports: [createAxiomTransport()], waitUntil } })
 ```
