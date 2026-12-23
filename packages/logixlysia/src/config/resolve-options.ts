@@ -7,7 +7,7 @@ import type {
 } from '../interfaces'
 import { requestIdHeaderName } from '../middleware/request-id'
 import { resolveRates } from '../sampling'
-import { globToRegExp } from '../sampling/glob'
+import { compileGlob } from '../sampling/glob'
 import { parseInterval, parseRetention, parseSize } from '../utils/rotation'
 
 const VALID_PRESETS: ReadonlySet<LogPreset> = new Set(['dev', 'prod', 'json'])
@@ -88,7 +88,7 @@ const checkGlobs = (
 ): void => {
   for (const glob of globs) {
     try {
-      globToRegExp(glob)
+      compileGlob(glob)
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       invalid(`${label}: '${glob}' — ${message}`)

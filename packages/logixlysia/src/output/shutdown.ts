@@ -1,4 +1,6 @@
 import type { Options, SinkErrorContext } from '../interfaces'
+import { runHook } from '../utils/hook'
+import { printFailure } from '../utils/report'
 import { closeAllFileSinks, flushAllFileSinks } from './file-sink'
 import {
   closeTransports,
@@ -31,15 +33,11 @@ export const reportShutdownTimeout = (
   )
 
   if (onError) {
-    try {
-      onError({ error, sink: 'shutdown' })
-    } catch {
-      // Swallow errors thrown by the hook itself.
-    }
+    runHook(() => onError({ error, sink: 'shutdown' }))
     return
   }
 
-  console.error(error.message)
+  printFailure(error.message)
 }
 
 /** Lines that are due but wait a moment for Elysia's last hooks. */
@@ -57,7 +55,8 @@ export const flushAll = async (
   signal?: AbortSignal
 ): Promise<void> => {
   if (dueLines.size > 0) {
-    await Promise.all(dueLines)
+    const due = Promise.all(dueLines)
+    await (signal ? untilSettledOrAborted(due, signal) : due)
   }
   const files = flushAllFileSinks()
   await Promise.allSettled([

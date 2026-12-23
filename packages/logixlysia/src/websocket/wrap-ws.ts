@@ -50,6 +50,60 @@ const HOOK_FAILURE_LABEL: Record<WsHookKind, string> = {
   open: 'WebSocket open hook failed'
 }
 
+/** What the hooks of one socket threw and logged. */
+interface LoggedFailures {
+  errors: WeakSet<object>
+  /** Thrown values that are not objects, which a WeakSet cannot hold. */
+  primitives: Set<unknown>
+}
+
+const loggedFailures = new WeakMap<Request, LoggedFailures>()
+/** Compiled Elysia never asks, so a long-lived socket must not keep them all. */
+const MAX_PRIMITIVES = 32
+
+const isObject = (value: unknown): value is object =>
+  typeof value === 'object' && value !== null
+
+const upgradeOf = (ws: WebSocketLike): Request | undefined => {
+  const upgrade = ws.data?.request ?? ws.request
+  return upgrade instanceof Request ? upgrade : undefined
+}
+
+const rememberFailure = (ws: WebSocketLike, error: unknown): void => {
+  const upgrade = upgradeOf(ws)
+  if (upgrade === undefined) {
+    return
+  }
+  let logged = loggedFailures.get(upgrade)
+  if (logged === undefined) {
+    logged = { errors: new WeakSet(), primitives: new Set() }
+    loggedFailures.set(upgrade, logged)
+  }
+  if (isObject(error)) {
+    logged.errors.add(error)
+    return
+  }
+  if (logged.primitives.size >= MAX_PRIMITIVES) {
+    logged.primitives.clear()
+  }
+  logged.primitives.add(error)
+}
+
+/**
+ * Whether a hook of this socket logged the failure on a line of its own. With
+ * `aot: false` Elysia also hands it to the plugin's `onError` with the upgrade
+ * request, long after that was answered.
+ */
+export const isLoggedFailure = (upgrade: Request, error: unknown): boolean => {
+  const logged = loggedFailures.get(upgrade)
+  if (logged === undefined) {
+    return false
+  }
+  return isObject(error)
+    ? logged.errors.has(error)
+    : logged.primitives.has(error)
+}
+
 const wsRequestCache = new Map<string, Request>()
 
 const wsSyntheticRequest = (path: string): Request => {
@@ -222,6 +276,7 @@ export const createWsHandlerWrapper = (
     Readonly<Record<string, unknown>>
   >()
 
+  /** Whether the path filter let the line through. */
   const logWs = (
     ws: WebSocketLike,
     key: ContextKey,
@@ -229,10 +284,10 @@ export const createWsHandlerWrapper = (
     kind: WsHookKind,
     extra: Record<string, unknown> | undefined,
     failure: HookFailure | undefined
-  ): void => {
+  ): boolean => {
     const request = wsSyntheticRequest(path)
     if (pathFilter?.excludes(request)) {
-      return
+      return false
     }
     const beforeTime = wsTimings.get(key) ?? process.hrtime.bigint()
     const store: StoreData = { beforeTime }
@@ -254,7 +309,7 @@ export const createWsHandlerWrapper = (
         { context, message: HOOK_LABEL[kind], status: 200 },
         store
       )
-      return
+      return true
     }
     // No status: a failed hook sends the client none, as with a line from
     // `log.error`. The message names the hook and the error, since a file
@@ -275,6 +330,7 @@ export const createWsHandlerWrapper = (
       },
       store
     )
+    return true
   }
 
   const reportSettleFailure = (failure: unknown): void => {
@@ -303,7 +359,10 @@ export const createWsHandlerWrapper = (
   ): void => {
     try {
       if (options.config?.disableWebSocketLogging !== true) {
-        logWs(ws, key, path, kind, extra, failure)
+        const written = logWs(ws, key, path, kind, extra, failure)
+        if (written && failure) {
+          rememberFailure(ws, failure.error)
+        }
       }
     } catch (reportFailure) {
       reportSettleFailure(reportFailure)
@@ -399,11 +458,8 @@ export const createWsHandlerWrapper = (
         const key = keyOf(ws)
         wsTimings.set(key, process.hrtime.bigint())
         closedContexts.delete(key)
-        const upgrade = ws.data?.request ?? ws.request
-        const requestId =
-          upgrade instanceof Request
-            ? contextStore.peekContext(upgrade).requestId
-            : undefined
+        const upgrade = upgradeOf(ws)
+        const requestId = upgrade && contextStore.peekContext(upgrade).requestId
         if (typeof requestId === 'string') {
           wsRequestIds.set(key, requestId)
         } else {

@@ -135,8 +135,11 @@ export const getRotatedFiles = async (filePath: string): Promise<string[]> => {
   let entries: string[]
   try {
     entries = await fs.readdir(dir)
-  } catch {
-    return []
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
+      return []
+    }
+    throw error
   }
 
   // The whole suffix must be the timestamp, so `app.error.<timestamp>` is not
@@ -147,5 +150,5 @@ export const getRotatedFiles = async (filePath: string): Promise<string[]> => {
         name.startsWith(base) &&
         ROTATED_SUFFIX_REGEX.test(name.slice(base.length))
     )
-    .map(name => `${dir}/${name}`)
+    .map(name => path.join(dir, name))
 }

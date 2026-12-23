@@ -1,10 +1,6 @@
 import type { RequestContextStore } from '../context/request-context'
-import {
-  asStatusResponse,
-  isStatusResponse,
-  levelForStatus
-} from '../helpers/status'
-import type { LogLevel, Options, RequestInfo, StoreData } from '../interfaces'
+import { asStatusResponse, levelForStatus } from '../helpers/status'
+import type { Options, RequestInfo, StoreData } from '../interfaces'
 import type { SamplingRuntime } from '../sampling'
 import { normalizeLoggedError } from '../utils/error'
 import type { FormatContext } from './create-logger'
@@ -44,8 +40,9 @@ export const handleHttpError = (
   const { config } = options
 
   const status = store.status ?? errorStatus(error)
-  const level: LogLevel =
-    isStatusResponse(error) || status >= 400 ? levelForStatus(status) : 'ERROR'
+  const thrownCode = asStatusResponse(error)?.code
+  // What the client got as a 2xx or 3xx keeps the level of what was thrown.
+  const level = levelForStatus(status >= 400 ? status : (thrownCode ?? 500))
 
   if (isSuppressed(sinks, level, config?.logFilter, request)) {
     return

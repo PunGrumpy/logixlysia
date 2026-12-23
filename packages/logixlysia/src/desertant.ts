@@ -1,6 +1,7 @@
 import type { AdapterTransport } from './adapters/shared'
 import type { LogDetails, LogLevel, Transport } from './interfaces'
 import { entryTime } from './utils/entry-time'
+import { runHook } from './utils/hook'
 import { settlesBefore } from './utils/settles-before'
 import { CIRCULAR_TEXT, UNSERIALIZABLE_TEXT } from './utils/unserializable'
 
@@ -619,22 +620,14 @@ export const withRedaction = (
       writeToStderr(kind, error)
       return
     }
-    try {
-      onError(error)
-    } catch {
-      // A reporting hook that throws must not take the log pipeline with it.
-    }
+    runHook(() => onError(error))
   }
 
   const notifyDropped = (
     reason: 'closed' | 'queue-full' | 'redaction-failed',
     count = 1
   ): void => {
-    try {
-      onDropped?.({ count, reason })
-    } catch {
-      // A hook that throws must not take the log pipeline with it.
-    }
+    runHook(() => onDropped?.({ count, reason }))
   }
 
   const pendingDeliveries = new Set<Promise<void>>()
@@ -741,11 +734,14 @@ export const withRedaction = (
       return
     }
 
-    let redacted: { message: string; meta?: Record<string, unknown> }
+    let redacted: QueuedRecord
     try {
-      redacted = await withCallGroup(redactor, group =>
+      // Read in here: a model whose call group returns nothing fails its own
+      // record, not every record queued behind it.
+      const { message, meta } = await withCallGroup(redactor, group =>
         redactRecord(redactor, record.message, record.meta, group)
       )
+      redacted = { level: record.level, message, meta, time: record.time }
     } catch (error) {
       failRecord('redaction', error, record)
       return
@@ -754,12 +750,7 @@ export const withRedaction = (
       return
     }
 
-    deliverRecord({
-      level: record.level,
-      message: redacted.message,
-      meta: redacted.meta,
-      time: record.time
-    })
+    deliverRecord(redacted)
   }
 
   const log = (

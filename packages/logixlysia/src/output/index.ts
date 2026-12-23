@@ -9,6 +9,7 @@ import type {
 import type { PrecomputedLogParts } from '../logger/create-logger'
 import type { LoggedRequest } from '../utils/redact'
 import { createErrorReporter } from '../utils/report'
+import { shareCopy, stopSharing } from '../utils/shared-snapshot'
 import { jobPath, jobUrl } from '../utils/synthetic-request'
 
 const reportTransportError = createErrorReporter(
@@ -151,22 +152,34 @@ export const logToTransports = (input: LogToTransportsInput): void => {
   const meta = toRecordMeta(input)
   const loggedAt = input.precomputed.time?.getTime() ?? Date.now()
 
+  const shares = transports.length > 1
   for (const transport of transports) {
-    if (isBelowMinLevel(level, transport.minLevel)) {
-      continue
-    }
     try {
+      if (isBelowMinLevel(level, transport.minLevel)) {
+        continue
+      }
+      if (shares) {
+        shareCopy(transport, meta)
+      }
       // Each transport gets its own Date: one that mutates it must not move
       // the time the other sinks write.
       const result = transport.log(level, message, meta, {
         time: new Date(loggedAt)
       })
-      if (result) {
+      // A JavaScript transport may return anything, such as what `push()` does.
+      // Only an object or a function can be a promise.
+      if (
+        (typeof result === 'object' && result !== null) ||
+        typeof result === 'function'
+      ) {
         watch(transport, result, onError)
       }
     } catch (error) {
       reportTransportError(error, onError)
     }
+  }
+  if (shares) {
+    stopSharing()
   }
 }
 
@@ -216,17 +229,6 @@ const runLifecycleCall = async (
   await (signal ? untilSettledOrAborted(call, signal) : call)
 }
 
-const runTransportLifecycle = (
-  options: Options,
-  method: 'close' | 'flush',
-  signal?: AbortSignal
-): Promise<unknown>[] => {
-  const onError = options.config?.onError
-  return (options.config?.transports ?? []).map(transport =>
-    runLifecycleCall(transport, method, signal, onError)
-  )
-}
-
 const flushTransport = async (
   transport: Transport,
   signal: AbortSignal | undefined,
@@ -263,5 +265,10 @@ export const closeTransports = async (
   options: Options,
   signal?: AbortSignal
 ): Promise<void> => {
-  await Promise.allSettled(runTransportLifecycle(options, 'close', signal))
+  const onError = options.config?.onError
+  await Promise.allSettled(
+    (options.config?.transports ?? []).map(transport =>
+      runLifecycleCall(transport, 'close', signal, onError)
+    )
+  )
 }

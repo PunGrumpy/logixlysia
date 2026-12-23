@@ -1,5 +1,5 @@
 import {
-  createHttpTransport,
+  createAdapterTransport,
   defaultBody,
   envString,
   errorStatus,
@@ -19,6 +19,7 @@ import type {
 } from './adapters/shared'
 import { traceIds } from './adapters/trace-ids'
 import type { LogLevel } from './interfaces'
+import { onlyReads } from './utils/shared-snapshot'
 
 const MILLIS_PER_SECOND = 1000
 const TRACE_ID_BYTES = 16
@@ -374,7 +375,7 @@ export const createSentryTransport = (
     'Content-Type': 'application/x-sentry-envelope',
     'X-Sentry-Auth': `Sentry sentry_version=7, sentry_client=logixlysia, sentry_key=${publicKey}`
   }
-  const logs = createHttpTransport({
+  const logs = createAdapterTransport({
     body: envelope,
     headers,
     name: 'Sentry',
@@ -391,7 +392,7 @@ export const createSentryTransport = (
   // Sentry takes one event per envelope and no logs beside it, so events
   // have their own queue; it also keeps a rate limit on one kind from
   // holding back the other.
-  const issues = createHttpTransport({
+  const issues = createAdapterTransport({
     body: entries => eventEnvelope(entries[0] as LogEntry),
     headers,
     name: 'Sentry',
@@ -403,13 +404,13 @@ export const createSentryTransport = (
       waitAll([logs.close(closeOptions), issues.close(closeOptions)]),
     flush: (flushOptions?: { signal?: AbortSignal }) =>
       waitAll([logs.flush(flushOptions), issues.flush(flushOptions)]),
-    log: (level, message, meta, details) => {
+    log: onlyReads((level, message, meta, details) => {
       const logged = logs.log(level, message, meta, details)
       if (!opensIssue(level, meta)) {
         return logged
       }
       return waitAll([logged, issues.log(level, message, meta, details)])
-    },
+    }),
     minLevel: logs.minLevel
   }
 }

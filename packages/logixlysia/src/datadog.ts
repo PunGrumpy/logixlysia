@@ -1,5 +1,5 @@
 import {
-  createHttpTransport,
+  createAdapterTransport,
   createQueueReporter,
   defaultBody,
   envString,
@@ -29,7 +29,7 @@ const MAX_ENTRIES_PER_REQUEST = 1000
 const MAX_LOG_BYTES = 1_000_000
 const TRIMMED_FIELDS_KEY = 'logixlysiaTrimmedFields'
 const TRUNCATED_MARK = '…[truncated]'
-/** Fields Datadog reads to place the log; they are never removed. */
+/** Fields Datadog reads to place the log, removed only when one is huge. */
 const KEPT_FIELDS = new Set([
   'ddsource',
   'ddtags',
@@ -56,6 +56,20 @@ const fitsLimit = (text: string): boolean =>
   encoder.encode(text).length <= MAX_LOG_BYTES
 
 const byteLength = (text: string): number => encoder.encode(text).length
+
+/** All kept fields at this size still leave room for the message. */
+const MAX_KEPT_FIELD_BYTES = 50_000
+const MAX_LISTED_NAME_LENGTH = 200
+
+const endsInHighSurrogate = (text: string): boolean => {
+  const last = text.codePointAt(text.length - 1) ?? 0
+  return last >= 0xd8_00 && last <= 0xdb_ff
+}
+
+const cutTo = (text: string, length: number): string => {
+  const cut = text.slice(0, length)
+  return endsInHighSurrogate(cut) ? cut.slice(0, -1) : cut
+}
 
 const MAX_LISTED_FIELDS = 50
 const listed = (paths: string[]): string[] =>
@@ -89,20 +103,30 @@ const isRecord = (value: unknown): value is Record<string, unknown> => {
 // Copies each record-valued field so a removal never reaches entry.meta.
 const trimCandidates = (event: Record<string, unknown>): TrimCandidate[] => {
   const candidates: TrimCandidate[] = []
-  const add = (owner: Record<string, unknown>, key: string, path: string) => {
+  const add = (
+    owner: Record<string, unknown>,
+    key: string,
+    path: string,
+    value = owner[key]
+  ) => {
     candidates.push({
       key,
       owner,
-      path,
+      path:
+        path.length > MAX_LISTED_NAME_LENGTH
+          ? `${cutTo(path, MAX_LISTED_NAME_LENGTH)}…`
+          : path,
       // The key, its colon, the value and one comma.
       size:
-        byteLength(JSON.stringify(key)) +
-        2 +
-        byteLength(stringifyForLog(owner[key]))
+        byteLength(JSON.stringify(key)) + 2 + byteLength(stringifyForLog(value))
     })
   }
   for (const [key, value] of Object.entries(event)) {
-    if (KEPT_FIELDS.has(key)) {
+    if (
+      key === 'message' ||
+      (KEPT_FIELDS.has(key) &&
+        byteLength(stringifyForLog(value)) <= MAX_KEPT_FIELD_BYTES)
+    ) {
       continue
     }
     if (isRecord(value)) {
@@ -114,6 +138,8 @@ const trimCandidates = (event: Record<string, unknown>): TrimCandidate[] => {
         value: copy,
         writable: true
       })
+      // Its name can be what is large, and stays after its last child goes.
+      add(event, key, key, {})
       for (const child of Object.keys(copy)) {
         add(copy, child, `${key}.${child}`)
       }
@@ -122,11 +148,6 @@ const trimCandidates = (event: Record<string, unknown>): TrimCandidate[] => {
     }
   }
   return candidates.toSorted((a, b) => b.size - a.size)
-}
-
-const endsInHighSurrogate = (text: string): boolean => {
-  const last = text.codePointAt(text.length - 1) ?? 0
-  return last >= 0xd8_00 && last <= 0xdb_ff
 }
 
 /**
@@ -179,13 +200,10 @@ const fitToLimit = (
   removed.push('message')
   for (let round = 0; round < 4 && message !== ''; round += 1) {
     const over = byteLength(text)
-    message = message.slice(
-      0,
+    message = cutTo(
+      message,
       Math.max(0, Math.floor((message.length * MAX_LOG_BYTES) / over) - 64)
     )
-    if (endsInHighSurrogate(message)) {
-      message = message.slice(0, -1)
-    }
     event.message = `${message}${TRUNCATED_MARK}`
     if (fits()) {
       break
@@ -503,7 +521,7 @@ export const createDatadogTransport = (
     return text
   }
 
-  return createHttpTransport({
+  return createAdapterTransport({
     body: entries => `[${entries.map(encode).join(',')}]`,
     headers: {
       'Content-Type': 'application/json',

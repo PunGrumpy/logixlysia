@@ -1,12 +1,14 @@
 import { LOG_LEVELS, levelRank } from '../helpers/level'
 import type { LogLevel, Transport } from '../interfaces'
 import { entryTime } from '../utils/entry-time'
+import { runHook } from '../utils/hook'
 import { stringifyForLog } from '../utils/json'
 import { REDACTED_TEXT } from '../utils/redact'
-import { describeFailure } from '../utils/report'
+import { describeFailure, printFailure } from '../utils/report'
 import { sanitizeLogText } from '../utils/sanitize'
 import { settle } from '../utils/settle'
 import { settlesBefore } from '../utils/settles-before'
+import { onlyReads, snapshotOnce } from '../utils/shared-snapshot'
 import { jobPathOfRecord } from '../utils/synthetic-request'
 import { UNSERIALIZABLE_TEXT } from '../utils/unserializable'
 
@@ -367,80 +369,63 @@ export const resolveRetryDelay = (
   )
 }
 
-const readPreviewChunks = async (
+interface ReadBody {
+  /** The body is at least as long as the limit, and `text` is only its start. */
+  cut: boolean
+  text: string
+}
+
+const readChunks = async (
   reader: ReadableStreamDefaultReader<Uint8Array>,
+  limit: number,
   decoder: TextDecoder,
   text: string,
   bytesRead: number
-): Promise<string> => {
-  if (bytesRead >= ERROR_BODY_MAX_READ) {
-    return text
+): Promise<ReadBody> => {
+  if (bytesRead >= limit) {
+    return { cut: true, text }
   }
   const { done, value } = await reader.read()
-  if (done) {
-    return text
-  }
-  return readPreviewChunks(
-    reader,
-    decoder,
-    text + decoder.decode(value, { stream: true }),
-    bytesRead + value.byteLength
-  )
+  return done
+    ? { cut: false, text }
+    : readChunks(
+        reader,
+        limit,
+        decoder,
+        text + decoder.decode(value, { stream: true }),
+        bytesRead + value.byteLength
+      )
 }
 
-const readErrorPreview = async (response: Response): Promise<string> => {
+/** The body up to about `limit` bytes, or `undefined` when it cannot be read. */
+const readBody = async (
+  response: Response,
+  limit: number
+): Promise<ReadBody | undefined> => {
   const reader = response.body?.getReader()
   if (!reader) {
-    return ''
+    return { cut: false, text: '' }
   }
-  let text = ''
   try {
-    text = await readPreviewChunks(reader, new TextDecoder(), '', 0)
+    return await readChunks(reader, limit, new TextDecoder(), '', 0)
   } catch {
-    text = ''
+    return undefined
   } finally {
     await settle(reader.cancel())
   }
-  return text
-}
-
-const readWholeChunks = async (
-  reader: ReadableStreamDefaultReader<Uint8Array>,
-  decoder: TextDecoder,
-  text: string,
-  bytesRead: number
-): Promise<string | undefined> => {
-  const { done, value } = await reader.read()
-  if (done) {
-    return text
-  }
-  const total = bytesRead + value.byteLength
-  if (total > SUCCESS_BODY_MAX_READ) {
-    return
-  }
-  return readWholeChunks(
-    reader,
-    decoder,
-    text + decoder.decode(value, { stream: true }),
-    total
-  )
 }
 
 /** The whole body, or `undefined` when it is longer than the limit or unreadable. */
 const readWholeBody = async (
   response: Response
 ): Promise<string | undefined> => {
-  const reader = response.body?.getReader()
-  if (!reader) {
-    return ''
-  }
-  try {
-    return await readWholeChunks(reader, new TextDecoder(), '', 0)
-  } catch {
-    return undefined
-  } finally {
-    await settle(reader.cancel())
-  }
+  const body = await readBody(response, SUCCESS_BODY_MAX_READ + 1)
+  return body?.cut ? undefined : body?.text
+}
+
+const readErrorPreview = async (response: Response): Promise<string> => {
+  const body = await readBody(response, ERROR_BODY_MAX_READ)
+  return body?.text ?? ''
 }
 
 /** What `read` says was rejected, when it is a positive whole count; a throw counts as nothing. */
@@ -530,9 +515,7 @@ const redirectError = async (
   name: string,
   response: Response
 ): Promise<Error> => {
-  if (response.body) {
-    await settle(response.body.cancel())
-  }
+  await settle(response.body?.cancel())
   // The Location stays out of the error: it can hold a key in its query.
   return transportError(
     name,
@@ -590,9 +573,7 @@ const attemptPost = async (
     if (input.rejected) {
       return readRejected(response, input.rejected)
     }
-    if (response.body) {
-      await settle(response.body.cancel())
-    }
+    await settle(response.body?.cancel())
     return
   }
   if (isRedirect(response.status)) {
@@ -725,11 +706,7 @@ export const createQueueReporter = (
 
   return error => {
     if (onError) {
-      try {
-        onError(error)
-      } catch {
-        // Swallow errors thrown by the hook itself.
-      }
+      runHook(() => onError(error))
       return true
     }
 
@@ -738,7 +715,7 @@ export const createQueueReporter = (
       return false
     }
     lastReportedAt = now
-    console.error(
+    printFailure(
       `[logixlysia] ${name} transport failed: ${describeFailure(error)}`
     )
     return true
@@ -750,11 +727,7 @@ const notifyDropped = (
   count: number,
   reason: 'closed' | 'queue-full' | 'rejected' | 'send-failed'
 ): void => {
-  try {
-    onDropped?.({ count, reason })
-  } catch {
-    // A hook that throws must not take the log pipeline with it.
-  }
+  runHook(() => onDropped?.({ count, reason }))
 }
 
 /** The longest a process waits for its adapters while it is about to exit. */
@@ -919,11 +892,15 @@ export const createBatchQueue = (input: {
   name: string
   onDropped?: BatchTransportOptions['onDropped']
   onError?: (error: unknown) => void
+  /** `send` may change an entry, so none is shared with another queue. */
+  ownsEntries?: boolean
   send: (
     entries: LogEntry[],
     retry: { signal: AbortSignal; sleep: (ms: number) => Promise<void> }
   ) => Promise<RejectedEntries | ReturnType<() => void>>
 }): BatchQueue => {
+  const snapshot = (meta: Record<string, unknown>): Record<string, unknown> =>
+    input.ownsEntries ? snapshotMeta(meta) : snapshotOnce(meta, snapshotMeta)
   let buffer: LogEntry[] = []
   let timer: ReturnType<typeof setTimeout> | undefined
   /** Each batch on the wire or sleeping before a retry, and its send, settled. */
@@ -937,11 +914,14 @@ export const createBatchQueue = (input: {
   let closed = false
   /** Entries logged after the process exited, by a hook the exit report ran. */
   let loggedAfterExit = 0
-  /** Until then the queue starts no send on its own, as a `Retry-After` asked. */
+  /**
+   * Until then the queue starts no send on its own, as a `Retry-After` asked.
+   * On the monotonic clock: the wall clock can be set back during a hold.
+   */
   let heldUntil = 0
   /** How many `Retry-After` answers have set the hold so far. */
   let holdsBegun = 0
-  const onHold = (): boolean => Date.now() < heldUntil
+  const onHold = (): boolean => performance.now() < heldUntil
   /** Whether the queue starts no send on its own: a hold, or a spent exit budget. */
   const holdsOwnSends = (): boolean => onHold() || exitBudget.spent
   const sleeping = new Set<ReturnType<typeof setTimeout>>()
@@ -1047,11 +1027,7 @@ export const createBatchQueue = (input: {
   }
 
   const setCallers = (count: number): void => {
-    const held = callers > 0
     callers = count
-    if (held === callers > 0) {
-      return
-    }
     for (const sleeper of sleeping) {
       if (callers > 0) {
         sleeper.ref?.()
@@ -1121,7 +1097,7 @@ export const createBatchQueue = (input: {
         // cut short a longer hold.
         heldUntil = Math.max(
           heldUntil,
-          Date.now() + Math.min(retryAfterMs, MAX_RETRY_HOLD_MS)
+          performance.now() + Math.min(retryAfterMs, MAX_RETRY_HOLD_MS)
         )
       }
       if (endBatch(batch, { outcome: 'failed' })) {
@@ -1205,7 +1181,7 @@ export const createBatchQueue = (input: {
       clearTimeout(timer)
       armTimer(
         onHold()
-          ? Math.min(heldUntil - Date.now(), MAX_TIMER_DELAY_MS)
+          ? Math.min(heldUntil - performance.now(), MAX_TIMER_DELAY_MS)
           : input.flushIntervalMs
       )
       return
@@ -1481,7 +1457,7 @@ export const createBatchQueue = (input: {
     // none, and the copy is the expensive part of logging. It runs the
     // caller's getters and `toJSON`, which can throw or log here themselves,
     // so nothing is evicted before it and the place is checked again after.
-    const copied = { ...entry, meta: snapshotMeta(entry.meta) }
+    const copied = { ...entry, meta: snapshot(entry.meta) }
     if (!admits(entry.level)) {
       return
     }
@@ -1589,6 +1565,8 @@ export const createAdapterTransport = (
     compression?: 'gzip' | 'none'
     /** A 2xx status that means the backend stored none of the batch. */
     failureStatus?: number
+    /** `input.body` is the user's own and may change the entries it gets. */
+    ownsEntries?: boolean
     partial?: PostWithRetryInput['partial']
     retryableStatus?: PostWithRetryInput['retryableStatus']
   } = {}
@@ -1613,22 +1591,11 @@ export const createAdapterTransport = (
     : withAuthorization
   assertSendableHeaders(input.name, headers)
 
-  const positiveInteger = (name: string, value: number): number => {
-    if (!Number.isInteger(value) || value < 1) {
-      throw transportError(
-        input.name,
-        `${name} must be a positive integer, got ${value}`
-      )
-    }
-    return value
-  }
-
-  const nonNegativeInteger = (name: string, value: number): number => {
-    if (!Number.isInteger(value) || value < 0) {
-      throw transportError(
-        input.name,
-        `${name} must be an integer at or above 0, got ${value}`
-      )
+  const integerFrom = (min: 0 | 1, name: string, value: number): number => {
+    if (!Number.isInteger(value) || value < min) {
+      const range =
+        min === 0 ? 'an integer at or above 0' : 'a positive integer'
+      throw transportError(input.name, `${name} must be ${range}, got ${value}`)
     }
     return value
   }
@@ -1658,16 +1625,19 @@ export const createAdapterTransport = (
     )
   }
 
-  const maxBatchSize = positiveInteger(
+  const maxBatchSize = integerFrom(
+    1,
     'maxBatchSize',
     input.options.maxBatchSize ?? DEFAULT_MAX_BATCH_SIZE
   )
-  const maxEntriesPerRequest = positiveInteger(
+  const maxEntriesPerRequest = integerFrom(
+    1,
     'maxEntriesPerRequest',
     input.options.maxEntriesPerRequest ?? DEFAULT_MAX_ENTRIES_PER_REQUEST
   )
 
-  const retries = nonNegativeInteger(
+  const retries = integerFrom(
+    0,
     'retries',
     input.options.retries ?? DEFAULT_RETRIES
   )
@@ -1686,7 +1656,8 @@ export const createAdapterTransport = (
     MAX_TIMER_DELAY_MS,
     { integer: false }
   )
-  const maxPendingBatches = positiveInteger(
+  const maxPendingBatches = integerFrom(
+    1,
     'maxPendingBatches',
     input.options.maxPendingBatches ?? DEFAULT_MAX_PENDING_BATCHES
   )
@@ -1711,6 +1682,7 @@ export const createAdapterTransport = (
     name: input.name,
     onDropped: input.options.onDropped,
     onError: input.options.onError,
+    ownsEntries: backend.ownsEntries,
     send: (entries, { signal, sleep }) =>
       postSplittingOn413(
         entries,
@@ -1736,13 +1708,14 @@ export const createAdapterTransport = (
   return {
     close: queue.close,
     flush: queue.flush,
-    log: (level, message, meta, details) =>
+    log: onlyReads((level, message, meta, details) =>
       queue.push({
         level,
         message,
         meta: meta ?? {},
         timestamp: entryTime(details?.time)
-      }),
+      })
+    ),
     minLevel
   }
 }
@@ -1755,7 +1728,7 @@ export const createAdapterTransport = (
  */
 export const createHttpTransport = (
   input: HttpTransportInput
-): AdapterTransport => createAdapterTransport(input)
+): AdapterTransport => createAdapterTransport(input, { ownsEntries: true })
 
 export type FlatValue = boolean | number | string
 
@@ -1796,18 +1769,6 @@ const flattenInto = (
     typeof value === 'boolean'
   ) {
     setFlat(out, prefix, value)
-    return
-  }
-  if (value instanceof Date) {
-    setFlat(
-      out,
-      prefix,
-      Number.isNaN(value.getTime()) ? UNSERIALIZABLE_TEXT : value.toISOString()
-    )
-    return
-  }
-  if (typeof value === 'bigint') {
-    setFlat(out, prefix, value.toString())
     return
   }
   if (isPlainObject(value) && depth < FLATTEN_MAX_DEPTH) {

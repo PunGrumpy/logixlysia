@@ -1,15 +1,13 @@
-const REGEXP_SPECIALS = /[.*+?^${}()|[\]\\]/gu
 const REPEATED_RECURSIVE_PATTERN = /\*\*.*\*\*/u
 const RECURSIVE_WILDCARD_SPLIT = /\*\*/u
 const ALPHANUMERIC_PATTERN = /[a-zA-Z0-9]/u
 const RECURSIVE_WILDCARD = /\*\*/gu
 const SINGLE_WILDCARD = /\*/gu
+const WILDCARD = /[*?]/u
+const GLOB_TOKEN = /\*\*|[^]/gu
 const TRAILING_RECURSIVE_WILDCARD = '/**'
 const MAX_SINGLE_WILDCARDS_PER_SEGMENT = 2
 const MAX_MATCHED_PATHNAME_LENGTH = 2048
-
-const escapeRegExp = (value: string): string =>
-  value.replaceAll(REGEXP_SPECIALS, '\\$&')
 
 const hasRepeatedRecursiveWildcards = (pattern: string): boolean => {
   if (!REPEATED_RECURSIVE_PATTERN.test(pattern)) {
@@ -43,7 +41,29 @@ const hasTooManySingleWildcards = (pattern: string): boolean => {
   return false
 }
 
-export const globToRegExp = (pattern: string): RegExp => {
+/** A compiled path glob; `test` has the shape of `RegExp.test`. */
+export interface PathGlob {
+  test: (pathname: string) => boolean
+}
+
+// A symbol, so that a literal character can never be read as the wildcard.
+const ANY_CHAR = Symbol('?')
+
+type GlobToken = string | typeof ANY_CHAR
+
+/** One entry per character, with `*` and `**` as entries of their own. */
+const tokenize = (pattern: string): GlobToken[] =>
+  Array.from(pattern.matchAll(GLOB_TOKEN), ([token]) =>
+    token === '?' ? ANY_CHAR : token
+  )
+
+/**
+ * Compiles a glob to a matcher that walks every position the pattern can be at
+ * together. A `RegExp` tries them one after another, and the ways two stars can
+ * share a path multiply with each further star, so a client could pick a path
+ * that takes seconds.
+ */
+export const compileGlob = (pattern: string): PathGlob => {
   if (hasRepeatedRecursiveWildcards(pattern)) {
     throw new Error(
       'Invalid glob pattern: repeated recursive wildcards (**) can cause performance issues'
@@ -61,41 +81,69 @@ export const globToRegExp = (pattern: string): RegExp => {
   const body = coversBasePath
     ? pattern.slice(0, -TRAILING_RECURSIVE_WILDCARD.length)
     : pattern
+  // Most paths differ from most globs before the first wildcard.
+  const firstWildcard = body.search(WILDCARD)
+  const prefix = firstWildcard === -1 ? body : body.slice(0, firstWildcard)
+  const tokens = tokenize(pattern.slice(prefix.length))
+  const end = tokens.length
+  const baseEnd = coversBasePath ? end - 2 : end
+  // The step a position was last entered in, so none is walked twice.
+  const enteredAt = new Int32Array(end + 1)
 
-  let source = ''
-  let index = 0
-
-  while (index < body.length) {
-    const char = body[index]
-
-    if (char === '*') {
-      const crossesSegments = body[index + 1] === '*'
-      source += crossesSegments ? '.*' : '[^/]*'
-      index += crossesSegments ? 2 : 1
-      continue
+  const enter = (positions: number[], position: number, step: number): void => {
+    if (enteredAt[position] === step) {
+      return
     }
-
-    if (char === '?') {
-      source += '[^/]'
-      index += 1
-      continue
+    enteredAt[position] = step
+    positions.push(position)
+    if (tokens[position] === '*' || tokens[position] === '**') {
+      // A star may match nothing.
+      enter(positions, position + 1, step)
     }
-
-    source += escapeRegExp(char)
-    index += 1
   }
 
-  if (coversBasePath) {
-    source += '(?:/.*)?'
+  const advance = (positions: number[], char: string, step: number) => {
+    const next: number[] = []
+    for (const position of positions) {
+      const token = tokens[position]
+      if (token === '**' || (token === '*' && char !== '/')) {
+        enter(next, position, step)
+      } else if (token === char || (token === ANY_CHAR && char !== '/')) {
+        enter(next, position + 1, step)
+      }
+    }
+    return next
   }
 
-  return new RegExp(`^${source}$`, 'u')
+  return {
+    test: pathname => {
+      if (!pathname.startsWith(prefix)) {
+        return false
+      }
+      enteredAt.fill(0)
+      let step = 1
+      let positions: number[] = []
+      enter(positions, 0, step)
+      for (const char of pathname.slice(prefix.length)) {
+        step += 1
+        positions = advance(positions, char, step)
+        if (positions.length === 0) {
+          return false
+        }
+        if (tokens[end - 1] === '**' && enteredAt[end] === step) {
+          // Whatever follows, the last star takes it.
+          return true
+        }
+      }
+      return enteredAt[end] === step || enteredAt[baseEnd] === step
+    }
+  }
 }
 
 export const isMatchablePath = (pathname: string): boolean =>
   pathname.length <= MAX_MATCHED_PATHNAME_LENGTH
 
 export const matchesAnyGlob = (
-  globs: readonly RegExp[],
+  globs: readonly PathGlob[],
   pathname: string
 ): boolean => globs.some(glob => glob.test(pathname))

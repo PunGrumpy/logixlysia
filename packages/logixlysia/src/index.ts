@@ -56,10 +56,11 @@ import {
 import { resolveAccessLineFilter } from './sampling/access-line'
 import { elapsedMs } from './utils/duration'
 import { normalizeLoggedError } from './utils/error'
+import { catchRejection } from './utils/hook'
 import { createErrorReporter } from './utils/report'
 import { parseRequestUrlOnce } from './utils/request-url'
 import { syntheticRequest } from './utils/synthetic-request'
-import { createWsHandlerWrapper } from './websocket/wrap-ws'
+import { createWsHandlerWrapper, isLoggedFailure } from './websocket/wrap-ws'
 
 /**
  * Empty singleton slots must not use `Record<string, never>`: intersecting that with Elysia's `Context`
@@ -268,6 +269,12 @@ const threwAnswer = (thrown: unknown): boolean => {
   }
 }
 
+/** `undefined` in a record means nothing failed, yet a stream can fail with it. */
+const streamFailure = (thrown: unknown): unknown =>
+  thrown === undefined
+    ? new Error('The response stream failed with undefined')
+    : thrown
+
 const responseStatus = (response: unknown): number =>
   response instanceof Response ? response.status : DEFAULT_STATUS
 
@@ -334,7 +341,7 @@ const observeBody = (
       try {
         next = await reader.read()
       } catch (error) {
-        end(error)
+        end(streamFailure(error))
         controller.error(error)
         return
       }
@@ -400,7 +407,7 @@ const returnRecordingError = async (
   try {
     await iterator.return?.()
   } catch (error) {
-    record.error ??= error
+    record.error ??= streamFailure(error)
     throw error
   }
 }
@@ -412,7 +419,7 @@ const returnSyncRecordingError = (
   try {
     iterator.return?.()
   } catch (error) {
-    record.error ??= error
+    record.error ??= streamFailure(error)
     throw error
   }
 }
@@ -441,7 +448,7 @@ const wrapAsyncStream = async function* wrapAsyncStream(
     yield first.value
     return yield* { [Symbol.asyncIterator]: () => scoped }
   } catch (error) {
-    record.error = error
+    record.error = streamFailure(error)
     throw error
   } finally {
     // A body cancelled before its first read parks this generator at the
@@ -480,7 +487,7 @@ const wrapSyncStream = function* wrapSyncStream(
     yield first.value
     return yield* { [Symbol.iterator]: () => scoped }
   } catch (error) {
-    record.error = error
+    record.error = streamFailure(error)
     throw error
   } finally {
     try {
@@ -687,6 +694,8 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
   )
   const enrichers = resolveEnrichers(options.config?.enrichers)
   const onSinkError = options.config?.onError
+  const reportWaitUntilFailure = (error: unknown): void =>
+    reportWaitUntilError(error, onSinkError)
   const flushWithinDeadline = async (timeoutMs: number): Promise<void> => {
     const deadline = startDeadline(timeoutMs)
     try {
@@ -702,7 +711,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     }
     const flush = { generation, running: true }
     try {
-      waitUntil(
+      const answer: unknown = waitUntil(
         handOffFlushes.run(flush, async () => {
           try {
             await flushWithinDeadline(
@@ -713,8 +722,9 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
           }
         })
       )
+      catchRejection(answer, reportWaitUntilFailure)
     } catch (error) {
-      reportWaitUntilError(error, onSinkError)
+      reportWaitUntilFailure(error)
     }
   }
   /**
@@ -901,6 +911,33 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
   }
 
   /**
+   * Puts the request id on the headers object a handler assigned over the one
+   * the id was written to. On a copy, because an app may assign one shared
+   * object from every request.
+   */
+  const keepRequestIdHeader = (
+    record: RequestRecord,
+    set: { headers: Record<string, string | number> }
+  ): void => {
+    const written = record.setHeaders
+    if (!requestIdConfig || written === undefined || written === set.headers) {
+      return
+    }
+    const key = requestIdHeaderKey(written, requestIdConfig)
+    const id = written[key]
+    if (id === undefined) {
+      return
+    }
+    if (set.headers instanceof Headers) {
+      const headers = new Headers(set.headers)
+      headers.set(key, String(id))
+      Reflect.set(set, 'headers', headers)
+    } else {
+      set.headers = { ...set.headers, [key]: id }
+    }
+  }
+
+  /**
    * Everything the exits share once the status is known: echo the request id,
    * run the response-phase enrichers, and resolve tail sampling — all before
    * the request's final log line, so it and any replayed records see the same
@@ -973,6 +1010,10 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
    * a 3xx, or a streamed body may have failed after a 200 went out); a thrown
    * status() result is an error only when its code says so, and a thrown
    * `Response` is logged like a returned one, its body left unread.
+   *
+   * The record lets go of the thrown value here, and of the returned one in
+   * the wrap. The logger scope reaches the record, and a `Response` body
+   * created inside that scope holds the scope, a cycle Bun 1.3 never collects.
    */
   const finishRequest = (
     request: Request,
@@ -987,8 +1028,10 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       ? SWITCHING_PROTOCOLS_STATUS
       : givenStatus
     record.phase = 'closed'
-    const answered = threwAnswer(record.error)
-    const error = answered ? undefined : record.error
+    const { error: thrown } = record
+    record.error = undefined
+    const answered = threwAnswer(thrown)
+    const error = answered ? undefined : thrown
     const owner =
       record.setHeaders === undefined
         ? undefined
@@ -1020,10 +1063,11 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
         // A thrown status() still takes its message from its body; a thrown
         // Response is logged like a returned one, its body left unread.
         const thrownLine = answered
-          ? status >= 400 && !(record.error instanceof Response)
-          : record.error !== undefined
+          ? Math.max(status, asStatusResponse(thrown)?.code ?? 0) >= 400 &&
+            !(thrown instanceof Response)
+          : thrown !== undefined
         if (thrownLine) {
-          logger.handleHttpError(request, record.error, { ...store, status })
+          logger.handleHttpError(request, thrown, { ...store, status })
         } else if (!hidesAccessLine(request, record, status)) {
           emitAccessLine(request, status, store)
         }
@@ -1164,7 +1208,8 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     record: RequestRecord,
     set: { headers: object; status?: number | string }
   ): void => {
-    const closeIfStillOpen = (): void => {
+    const closeIfStillOpen = async (): Promise<void> => {
+      await afterResponseHooks()
       if (record.phase === 'closed') {
         return
       }
@@ -1174,9 +1219,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
           : getStatusCode(set.status)
       finishUnwrapped(request, record, set.headers, status)
     }
-    setImmediate(() => {
-      setImmediate(closeIfStillOpen)
-    })
+    holdFlushes(closeIfStillOpen())
   }
 
   const finishJob = (
@@ -1297,9 +1340,10 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     const lifetime = runForked(request, record, fn)
     if (record.waitUntil) {
       try {
-        record.waitUntil(flushAfter(lifetime))
+        const answer: unknown = record.waitUntil(flushAfter(lifetime))
+        catchRejection(answer, reportWaitUntilFailure)
       } catch (error) {
-        reportWaitUntilError(error, onSinkError)
+        reportWaitUntilFailure(error)
       }
     }
     return lifetime
@@ -1350,7 +1394,13 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
           finishRequest(request, record, SERVER_ERROR_STATUS)
           throw error
         }
+        const { returned } = record
+        record.returned = undefined
+        // The runtime neither reads nor cancels the body of a HEAD response, so
+        // waiting for its end would leave the request without a line.
+        const sendsBody = request.method !== 'HEAD'
         if (
+          sendsBody &&
           record.phase === 'streaming' &&
           (record.streamPulled ||
             (buildsSseBeforePull && isEventStream(response))) &&
@@ -1363,7 +1413,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
           record.streamStatus = responseStatus(response)
           return response
         }
-        if (response instanceof Response) {
+        if (sendsBody && response instanceof Response) {
           const live = liveStreamBody(response)
           if (live) {
             return finishWhenBodyEnds(request, record, response, live)
@@ -1373,7 +1423,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
           record.error === undefined
             ? fileFailure(
                 request,
-                record.returned,
+                returned,
                 response,
                 options.config?.autoRedact === true
               )
@@ -1454,6 +1504,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       // `response`.
       const handled = responseValue ?? response
       const record = openRecord(request)
+      keepRequestIdHeader(record, set)
       if (!record.seenByWrap) {
         if (handled instanceof Promise) {
           finishWhenSettled(request, record, set, handled)
@@ -1479,13 +1530,18 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       rememberRoute(request, route)
       const record = openRecord(request)
       record.error = error
+      keepRequestIdHeader(record, set)
       if (record.seenByWrap) {
         return
       }
       if (record.phase === 'closed') {
         // Thrown after the line was written (a route afterHandle, a response
         // schema): a second, error line.
-        logger.handleHttpError(request, error, { beforeTime: record.startedAt })
+        if (!isLoggedFailure(request, error)) {
+          logger.handleHttpError(request, error, {
+            beforeTime: record.startedAt
+          })
+        }
         exitRequestScope(request)
       } else {
         // An instance whose wrap saw the request finishes it before the close

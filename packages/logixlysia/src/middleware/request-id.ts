@@ -1,4 +1,5 @@
 import type { RequestIdConfig, SinkErrorContext } from '../interfaces'
+import { catchRejection } from '../utils/hook'
 import { createErrorReporter } from '../utils/report'
 
 const DEFAULT_HEADER = 'X-Request-Id'
@@ -80,6 +81,8 @@ export const getOrCreateRequestId = (
 
   try {
     const generated: unknown = config.generator()
+    // Reported below as an id that is not valid.
+    catchRejection(generated)
     if (typeof generated === 'string' && VALID_REQUEST_ID.test(generated)) {
       return generated
     }

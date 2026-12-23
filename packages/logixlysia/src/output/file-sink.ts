@@ -1,11 +1,13 @@
+import type { Stats } from 'node:fs'
+import { realpathSync } from 'node:fs'
 import type { FileHandle } from 'node:fs/promises'
 import { open } from 'node:fs/promises'
 import path from 'node:path'
 import type { LogRotationConfig } from '../interfaces'
-import { describeFailure } from '../utils/report'
+import { describeFailure, printFailure } from '../utils/report'
 import { parseInterval, parseSize } from '../utils/rotation'
 import { settle } from '../utils/settle'
-import { ensureDir } from './fs'
+import { ensureDir, writeWhole } from './fs'
 import { archivesSettled, queueArchive, rotateFile } from './rotation-manager'
 
 /**
@@ -47,6 +49,52 @@ type RotationTrigger = 'interval' | 'size'
 
 const MAX_WRITE_BYTES = 1024 * 1024
 
+const NEWLINE = 10
+
+/** Whether the file stops inside a line, as a crash or a full disk leaves it. */
+const endsInsideLine = async (
+  filePath: string,
+  size: number
+): Promise<boolean> => {
+  if (size === 0) {
+    return false
+  }
+  let handle: FileHandle | undefined
+  try {
+    // Its own handle: the sink's is open for appending and cannot read.
+    handle = await open(filePath, 'r')
+    const last = Buffer.alloc(1)
+    const { bytesRead } = await handle.read(last, 0, 1, size - 1)
+    return bytesRead === 1 && last[0] !== NEWLINE
+  } catch {
+    // A file that can be written and not read is continued as it is.
+    return false
+  } finally {
+    await handle?.close()
+  }
+}
+
+/**
+ * Settles a batch whose write failed after `written` bytes of its lines. A
+ * full disk takes what fits first, so the lines that are whole in the file
+ * are not lost.
+ */
+const settleCutShort = (
+  { lines, resolvers }: PendingBatch,
+  written: number,
+  error: unknown
+): void => {
+  let end = 0
+  for (const [index, resolver] of resolvers.entries()) {
+    end += Buffer.byteLength(lines[index] ?? '')
+    if (end <= written) {
+      resolver.resolve()
+    } else {
+      resolver.reject(error)
+    }
+  }
+}
+
 const sinks = new Map<string, FileSink>()
 
 class FileSinkImpl implements FileSink {
@@ -55,6 +103,8 @@ class FileSinkImpl implements FileSink {
   private bytesWritten = 0
   private openedAt = 0
   private rotationFailed = false
+  /** The file stops inside a line, so the next write starts a new one. */
+  private midLine = false
   private latestOptions: FileSinkOptions = {}
   private pendingBatch: PendingBatch | null = null
   // Serializes writes per path: every batch, and the rename of a rotation
@@ -132,7 +182,7 @@ class FileSinkImpl implements FileSink {
       maxSize === undefined
         ? Number.POSITIVE_INFINITY
         : parseSize(maxSize) - this.bytesWritten
-    let bytes = 0
+    let bytes = this.midLine ? 1 : 0
     for (const [index, line] of lines.entries()) {
       bytes += Buffer.byteLength(line)
       if (bytes > MAX_WRITE_BYTES && index > 0) {
@@ -147,18 +197,25 @@ class FileSinkImpl implements FileSink {
 
   private async flushBatch(batch: PendingBatch): Promise<void> {
     const options = this.latestOptions
-    const text = batch.lines.join('')
+    let lead = ''
+    let writtenBefore: number | undefined
 
     try {
       await this.ensureOpen(options)
       await this.maybeRotate(options, 'interval')
       await this.ensureOpen(options)
       const handle = this.handle as FileHandle
-      await this.writeAll(handle, Buffer.from(text))
+      lead = this.midLine ? '\n' : ''
+      writtenBefore = this.bytesWritten
+      const buffer = Buffer.from(lead + batch.lines.join(''))
+      await writeWhole(handle, buffer, (bytes, end) => {
+        this.bytesWritten += bytes
+        this.midLine = buffer[end - 1] !== NEWLINE
+      })
+      this.midLine = false
     } catch (error) {
-      for (const resolver of batch.resolvers) {
-        resolver.reject(error)
-      }
+      const written = this.bytesWritten - (writtenBefore ?? this.bytesWritten)
+      settleCutShort(batch, written - lead.length, error)
       return
     }
 
@@ -169,29 +226,6 @@ class FileSinkImpl implements FileSink {
     }
   }
 
-  private async writeAll(
-    handle: FileHandle,
-    buffer: Buffer,
-    offset = 0
-  ): Promise<void> {
-    if (buffer.length === 0) {
-      return
-    }
-    const { bytesWritten } = await handle.write(
-      buffer,
-      offset,
-      buffer.length - offset
-    )
-    if (bytesWritten === 0) {
-      throw new Error('logixlysia: the log file accepted no bytes')
-    }
-    this.bytesWritten += bytesWritten
-    const nextOffset = offset + bytesWritten
-    if (nextOffset < buffer.length) {
-      await this.writeAll(handle, buffer, nextOffset)
-    }
-  }
-
   private async ensureOpen(options: FileSinkOptions): Promise<void> {
     if (this.handle) {
       return
@@ -199,11 +233,18 @@ class FileSinkImpl implements FileSink {
 
     await ensureDir(path.dirname(this.filePath), options.logDirMode)
     const handle = await open(this.filePath, 'a', options.logFileMode ?? 0o600)
-    const stat = await handle.stat()
+    let stat: Stats
+    try {
+      stat = await handle.stat()
+    } catch (error) {
+      await settle(handle.close())
+      throw error
+    }
     this.handle = handle
     this.bytesWritten = this.rotationFailed ? 0 : stat.size
     this.rotationFailed = false
     this.openedAt = resolveOpenedAt(stat.birthtimeMs, Date.now())
+    this.midLine = await endsInsideLine(this.filePath, stat.size)
   }
 
   private shouldRotateNow(
@@ -278,7 +319,7 @@ class FileSinkImpl implements FileSink {
       if (options.onRotationError) {
         options.onRotationError(error)
       } else {
-        console.error(
+        printFailure(
           `[logixlysia] Failed to rotate log file ${this.filePath}: ${describeFailure(error)}`
         )
       }
@@ -301,8 +342,12 @@ class FileSinkImpl implements FileSink {
     // A write issued while the handle was closing is queued behind that step
     // and reopens the file, so the sink stays registered for the next close.
     const idle = this.flushChain === step && this.pendingBatch === null
-    if (idle && sinks.get(this.filePath) === this) {
-      sinks.delete(this.filePath)
+    if (idle) {
+      for (const [key, sink] of sinks) {
+        if (sink === this) {
+          sinks.delete(key)
+        }
+      }
     }
   }
 
@@ -314,20 +359,42 @@ class FileSinkImpl implements FileSink {
   }
 }
 
+/** `dir` with its symlinks followed, as far down as it exists. */
+const realDir = (dir: string): string => {
+  try {
+    return realpathSync(dir)
+  } catch {
+    const parent = path.dirname(dir)
+    return parent === dir ? dir : path.join(realDir(parent), path.basename(dir))
+  }
+}
+
 export const getFileSink = (filePath: string): FileSink => {
   const resolved = path.resolve(filePath)
-  let sink = sinks.get(resolved)
-  if (!sink) {
-    sink = new FileSinkImpl(resolved)
-    sinks.set(resolved, sink)
+  const known = sinks.get(resolved)
+  if (known) {
+    return known
   }
+  // Two sinks on one file lose lines: the one that does not rotate keeps
+  // writing to a file the other compresses and deletes.
+  const real = path.join(
+    realDir(path.dirname(resolved)),
+    path.basename(resolved)
+  )
+  const sink = sinks.get(real) ?? new FileSinkImpl(resolved)
+  sinks.set(real, sink)
+  sinks.set(resolved, sink)
   return sink
 }
 
 export const flushAllFileSinks = async (): Promise<void> => {
-  await Promise.allSettled([...sinks.values()].map(sink => sink.flush()))
+  await Promise.allSettled(
+    [...new Set(sinks.values())].map(sink => sink.flush())
+  )
 }
 
 export const closeAllFileSinks = async (): Promise<void> => {
-  await Promise.allSettled([...sinks.values()].map(sink => sink.close()))
+  await Promise.allSettled(
+    [...new Set(sinks.values())].map(sink => sink.close())
+  )
 }

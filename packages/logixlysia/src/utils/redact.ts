@@ -20,8 +20,9 @@ const REDACTED_SOURCE = REDACTED_TEXT.replaceAll(
 )
 
 // Local part ≤64, domain ≤253, TLD 2–63 (RFC 5321 / 1035-ish limits; bounded to avoid ReDoS)
-const EMAIL_REGEX =
-  /[a-zA-Z0-9._%+-]{1,64}@[a-zA-Z0-9.-]{1,253}\.[a-zA-Z]{2,63}/gu
+const EMAIL_DOMAIN_REGEX = /@[a-zA-Z0-9.-]{1,253}\.[a-zA-Z]{2,63}/uy
+const EMAIL_LOCAL_CHAR_REGEX = /[a-zA-Z0-9._%+-]/u
+const EMAIL_LOCAL_MAX = 64
 const IPV4_SOURCE = String.raw`(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?![\w.])`
 /** After a `/` it is a version, as in `Chrome/120.0.0.0`. */
 const IPV4_REGEX = new RegExp(String.raw`(?<![\w/.])${IPV4_SOURCE}`, 'gu')
@@ -39,7 +40,7 @@ const IPV6_REGEX =
  * instead of at the card. One character class, because a repeated group keeps
  * a backtrack entry per digit and gives up on a very long run.
  */
-const DIGIT_RUN_REGEX = /\b\d[\d -]*/gu
+const DIGIT_RUN_REGEX = /\b\d[\d -]{12,}/gu
 /**
  * Word boundaries on both ends, so the text on each side of a UUID starts and
  * ends outside a word and a digit run cut there is cut where it would end.
@@ -203,6 +204,43 @@ const redactHttpCredentials = (text: string): string => {
     match = HTTP_CREDENTIAL_REGEX.exec(text)
   }
   return copiedTo === 0 ? text : `${result}${text.slice(copiedTo)}`
+}
+
+/** Where a key starts and where it ends, past its last character. */
+type Span = readonly [start: number, end: number]
+
+/**
+ * The runs of overlapping spans, which are sorted by start. Spans that only
+ * touch stay apart, as two keys masked one after the other do.
+ */
+const mergeSpans = (spans: readonly Span[]): Span[] => {
+  const runs: Span[] = []
+  for (const span of spans) {
+    const last = runs.at(-1)
+    if (last === undefined || span[0] >= last[1]) {
+      runs.push(span)
+    } else if (span[1] > last[1]) {
+      runs[runs.length - 1] = [last[0], span[1]]
+    }
+  }
+  return runs
+}
+
+/**
+ * Writes one `[REDACTED]` for each of `runs`, which are sorted by start and do
+ * not overlap.
+ */
+const maskSpans = (text: string, runs: readonly Span[]): string => {
+  if (runs.length === 0) {
+    return text
+  }
+  let result = ''
+  let copiedTo = 0
+  for (const [start, end] of runs) {
+    result += `${text.slice(copiedTo, start)}${REDACTED_TEXT}`
+    copiedTo = end
+  }
+  return `${result}${text.slice(copiedTo)}`
 }
 
 const PAN_MIN_LEN = 13
@@ -669,9 +707,6 @@ const lastGroupOfCard = (run: DigitRun, first: number): number => {
     return -1
   }
   const networks = cardNetworksAt(run.digits, from)
-  if (networks.length === 0) {
-    return -1
-  }
   for (; last >= first; last -= 1) {
     const to = run.digitsThrough[last] ?? 0
     const length = to - from
@@ -679,7 +714,6 @@ const lastGroupOfCard = (run: DigitRun, first: number): number => {
       return -1
     }
     if (
-      length <= PAN_MAX_LEN &&
       networks.some(network => network.lengths.includes(length)) &&
       passesLuhn(run.digits, from, to)
     ) {
@@ -700,10 +734,6 @@ const redactCardsInRun = (
   offset: number,
   whole: string
 ): string => {
-  if (text.length < PAN_MIN_LEN) {
-    return text
-  }
-
   const run: DigitRun = { digits: '', digitsThrough: [], groups: [] }
   for (const group of text.matchAll(DIGIT_GROUP_REGEX)) {
     run.digits += group[0]
@@ -717,30 +747,14 @@ const redactCardsInRun = (
     run.digitsThrough.pop()
   }
 
-  let result = ''
-  let copiedTo = 0
-  let spanFirst = -1
-  let spanLast = -1
-  const closeSpan = (): void => {
-    const firstGroup = run.groups[spanFirst]
-    const lastGroup = run.groups[spanLast]
-    if (firstGroup !== undefined && lastGroup !== undefined) {
-      result += `${text.slice(copiedTo, firstGroup.index)}${REDACTED_TEXT}`
-      copiedTo = lastGroup.index + lastGroup[0].length
+  const cards: Span[] = []
+  for (const [first, start] of run.groups.entries()) {
+    const end = run.groups[lastGroupOfCard(run, first)]
+    if (end !== undefined) {
+      cards.push([start.index, end.index + end[0].length])
     }
   }
-
-  for (let first = 0; first < run.groups.length; first += 1) {
-    const last = lastGroupOfCard(run, first)
-    if (last !== -1 && first > spanLast) {
-      closeSpan()
-      spanFirst = first
-    }
-    spanLast = Math.max(spanLast, last)
-  }
-  closeSpan()
-
-  return copiedTo === 0 ? text : `${result}${text.slice(copiedTo)}`
+  return maskSpans(text, mergeSpans(cards))
 }
 
 const redactCardsIn = (text: string): string =>
@@ -909,23 +923,19 @@ const ibanEnd = (text: string, start: number, candidate: string): number => {
 }
 
 const redactIbans = (text: string): string => {
-  let result = ''
-  let copiedTo = 0
+  const ibans: Span[] = []
   IBAN_CANDIDATE_REGEX.lastIndex = 0
   let match = IBAN_CANDIDATE_REGEX.exec(text)
   while (match !== null) {
     const end = ibanEnd(text, match.index, match[0])
-    if (end === -1) {
-      // An IBAN can start at a later group of a candidate that is not one.
-      IBAN_CANDIDATE_REGEX.lastIndex = match.index + 1
-    } else {
-      result += `${text.slice(copiedTo, match.index)}${REDACTED_TEXT}`
-      copiedTo = end
-      IBAN_CANDIDATE_REGEX.lastIndex = end
+    if (end !== -1) {
+      ibans.push([match.index, end])
     }
+    // An IBAN can start at a later group of a candidate that is not one.
+    IBAN_CANDIDATE_REGEX.lastIndex = end === -1 ? match.index + 1 : end
     match = IBAN_CANDIDATE_REGEX.exec(text)
   }
-  return copiedTo === 0 ? text : `${result}${text.slice(copiedTo)}`
+  return maskSpans(text, ibans)
 }
 
 const endsWithUrlScheme = (text: string, end: number): boolean => {
@@ -973,9 +983,6 @@ const mayHoldKey = (text: string): boolean =>
 
 const holdsLineBreak = (text: string): boolean =>
   text.includes('\n') || text.includes('\r')
-
-/** Where a key starts and where it ends, past its last character. */
-type Span = readonly [start: number, end: number]
 
 /**
  * Where a private key block whose header ends at `headerEnd` ends: after the
@@ -1097,40 +1104,6 @@ const bySpanStart = (spans: readonly Span[]): Span[] =>
   spans.toSorted((x, y) => x[0] - y[0])
 
 /**
- * The runs of overlapping spans, which are sorted by start. Spans that only
- * touch stay apart, as two keys masked one after the other do.
- */
-const mergeSpans = (spans: readonly Span[]): Span[] => {
-  const runs: Span[] = []
-  for (const span of spans) {
-    const last = runs.at(-1)
-    if (last === undefined || span[0] >= last[1]) {
-      runs.push(span)
-    } else if (span[1] > last[1]) {
-      runs[runs.length - 1] = [last[0], span[1]]
-    }
-  }
-  return runs
-}
-
-/**
- * Writes one `[REDACTED]` for each of `runs`, which are sorted by start and do
- * not overlap.
- */
-const maskSpans = (text: string, runs: readonly Span[]): string => {
-  if (runs.length === 0) {
-    return text
-  }
-  let result = ''
-  let copiedTo = 0
-  for (const [start, end] of runs) {
-    result += `${text.slice(copiedTo, start)}${REDACTED_TEXT}`
-    copiedTo = end
-  }
-  return `${result}${text.slice(copiedTo)}`
-}
-
-/**
  * The private key blocks and provider keys in `text`, and `text` with each of
  * them written as one marker. The provider rules run on the text with its
  * blocks masked, where they would find a key once the blocks are masked, and
@@ -1171,7 +1144,7 @@ const maskKeysAndPatterns = (
   text: string,
   keys: readonly Span[],
   masked: string,
-  patterns: readonly RegExp[]
+  patterns: readonly RegExp[] = []
 ): string => {
   let runs = keys
   let result = masked
@@ -1315,6 +1288,35 @@ const urlPasswordSpans = (text: string): Span[] => {
   return spans
 }
 
+/**
+ * Each email, read outwards from its `@`. A pattern for the whole address
+ * tries a match from every word of a stack trace, which made it the slowest
+ * rule there.
+ */
+const emailSpans = (text: string): Span[] => {
+  const spans: Span[] = []
+  let from = 0
+  let at = text.indexOf('@')
+  while (at !== -1) {
+    let start = at
+    const earliest = Math.max(from, at - EMAIL_LOCAL_MAX)
+    while (
+      start > earliest &&
+      EMAIL_LOCAL_CHAR_REGEX.test(text.charAt(start - 1))
+    ) {
+      start -= 1
+    }
+    from = at + 1
+    EMAIL_DOMAIN_REGEX.lastIndex = at
+    if (start < at && EMAIL_DOMAIN_REGEX.test(text)) {
+      from = EMAIL_DOMAIN_REGEX.lastIndex
+      spans.push([start, from])
+    }
+    at = text.indexOf('@', from)
+  }
+  return spans
+}
+
 /** A group of an address has at most four digits, so its colons are this close. */
 const IPV6_COLON_GAP = 5
 const IPV6_COLONS = 7
@@ -1345,6 +1347,17 @@ const mayHoldIpv6 = (text: string): boolean => {
   return false
 }
 
+const redactCallerPatterns = (
+  text: string,
+  patterns: readonly RegExp[] = []
+): string => {
+  let result = text
+  for (const pattern of patterns) {
+    result = result.replaceAll(pattern, REDACTED_TEXT)
+  }
+  return result
+}
+
 /** Masks what looks like a secret, whatever name stands in front of it. */
 const redactByShape = (text: string, patterns?: readonly RegExp[]): string => {
   const textMayHoldSecret = mayHoldSecret(text)
@@ -1361,17 +1374,10 @@ const redactByShape = (text: string, patterns?: readonly RegExp[]): string => {
   const { keys, masked } = textMayHoldKeys
     ? maskKeys(text)
     : { keys: [], masked: text }
-  let result = masked
-
-  if (patterns !== undefined) {
-    if (keys.length > 0) {
-      result = maskKeysAndPatterns(text, keys, masked, patterns)
-    } else {
-      for (const pattern of patterns) {
-        result = result.replaceAll(pattern, REDACTED_TEXT)
-      }
-    }
-  }
+  let result =
+    keys.length > 0
+      ? maskKeysAndPatterns(text, keys, masked, patterns)
+      : redactCallerPatterns(text, patterns)
 
   if (result === text ? !textMayHoldSecret : !mayHoldSecret(result)) {
     return result
@@ -1383,7 +1389,7 @@ const redactByShape = (text: string, patterns?: readonly RegExp[]): string => {
   }
   // Every match contains `@`.
   if (result.includes('@')) {
-    result = result.replaceAll(EMAIL_REGEX, REDACTED_TEXT)
+    result = maskSpans(result, emailSpans(result))
   }
   // Every match contains a digit, a `.` and a digit.
   if (DIGIT_DOT_DIGIT_REGEX.test(result)) {
@@ -1596,6 +1602,27 @@ const pairValueSpan = (
 }
 
 /**
+ * Whether a bare value right after the `=` belongs to a query, which is masked
+ * by its own rule. Asked before the value is read: one can run to the end of
+ * the text, and reading it for every pair of a long query is quadratic.
+ */
+const isQueryValueAt = (
+  text: string,
+  at: number,
+  beforeName: string,
+  spaced: boolean
+): boolean => {
+  if (
+    !QUERY_NAME_START_REGEX.test(beforeName) ||
+    (spaced && isBlank(text.charAt(at)))
+  ) {
+    return false
+  }
+  OPENING_QUOTE_REGEX.lastIndex = at
+  return !OPENING_QUOTE_REGEX.test(text)
+}
+
+/**
  * The value of each sensitive `name=value` or `name = value` whose name stands
  * after whitespace, a quote, one of `( { , ; & ?` or nothing. Spaces after
  * the `=` belong to a pair only when there are some before it: in
@@ -1642,17 +1669,14 @@ const pairValueSpans = (
       (before === '' || PAIR_NAME_START_REGEX.test(before)) &&
       isSensitiveKey(name, keys)
     ) {
-      const [start, end] = pairValueSpan(
-        text,
-        next,
-        nameEnd < equals,
-        closesQuote
-      )
-      const isQueryValue = start === next && QUERY_NAME_START_REGEX.test(before)
+      const spaced = nameEnd < equals
+      const [start, end] = isQueryValueAt(text, next, before, spaced)
+        ? [next, next]
+        : pairValueSpan(text, next, spaced, closesQuote)
       const isPlaceholder =
         PLACEHOLDER_REGEX.test(text.slice(next, end)) &&
         !isListedKey(name, keys)
-      if (end > start && !isQueryValue && !isPlaceholder) {
+      if (end > start && !isPlaceholder) {
         spans.push([start, end])
         next = end
       }
@@ -1716,14 +1740,6 @@ const isTraceId = (key: unknown, value: unknown): value is string => {
   return ID_REGEX.test(value) && readKeyName(key).namesTraceId
 }
 
-const redactCallerPatterns = (text: string, rules?: RedactRules): string => {
-  let result = text
-  for (const pattern of rules?.patterns ?? []) {
-    result = result.replaceAll(pattern, REDACTED_TEXT)
-  }
-  return result
-}
-
 /**
  * The host cannot hold `[REDACTED]`: `[` opens an IPv6 literal. Userinfo would
  * percent-encode it, so one bracket-free token serves both.
@@ -1761,7 +1777,6 @@ const maskPathParameters = (
   keys?: readonly string[]
 ): string => {
   const [base, ...parameters] = segment.split(';')
-  let changed = false
   const masked = parameters.map(parameter => {
     const equals = parameter.indexOf('=')
     if (
@@ -1769,12 +1784,11 @@ const maskPathParameters = (
       equals < parameter.length - 1 &&
       isSensitiveQueryName(parameter.slice(0, equals), keys)
     ) {
-      changed = true
       return `${parameter.slice(0, equals + 1)}${REDACTED_TEXT}`
     }
     return parameter
   })
-  return changed ? [base, ...masked].join(';') : segment
+  return [base, ...masked].join(';')
 }
 
 const PATH_END_REGEX = /[?#]/u
@@ -1794,17 +1808,13 @@ const maskPathParametersInPath = (
   const path = pathEnd === -1 ? url : url.slice(0, pathEnd)
   const masked = path
     .split('/')
-    .map(segment =>
-      segment.includes(';') ? maskPathParameters(segment, keys) : segment
-    )
+    .map(segment => maskPathParameters(segment, keys))
     .join('/')
-  return masked === path ? url : `${masked}${url.slice(path.length)}`
+  return `${masked}${url.slice(path.length)}`
 }
 
 const redactPathSegment = (segment: string, rules?: RedactRules): string => {
-  const raw = segment.includes(';')
-    ? maskPathParameters(segment, rules?.keys)
-    : segment
+  const raw = maskPathParameters(segment, rules?.keys)
   const decoded = decodeOrRaw(raw)
   const redacted = redactText(decoded, rules)
   if (decoded === raw) {
@@ -1816,18 +1826,24 @@ const redactPathSegment = (segment: string, rules?: RedactRules): string => {
 const redactRequestUrl = (urlString: string, rules?: RedactRules): string => {
   try {
     const u = new URL(urlString)
-    if (u.username !== '') {
-      u.username = redactUrlAuthoritySegment(u.username, rules)
-    }
+    u.username = redactUrlAuthoritySegment(u.username, rules)
     if (u.password !== '') {
       u.password = URL_SAFE_REDACT
     }
-    u.hostname = redactUrlAuthoritySegment(u.hostname, rules)
+    const hostname = redactUrlAuthoritySegment(u.hostname, rules)
+    // An IPv6 host keeps its brackets here, and the setter silently refuses
+    // `[redacted]`, which is no address.
+    u.hostname =
+      hostname.startsWith('[') && hostname !== u.hostname
+        ? URL_SAFE_REDACT
+        : hostname
     const pathname = u.pathname
       .split('/')
       .map(segment => redactPathSegment(segment, rules))
       .join('/')
-    if (pathname !== u.pathname) {
+    // The path of a URL such as `mailto:` is opaque and has no working setter.
+    const opaque = pathname !== u.pathname && !u.pathname.startsWith('/')
+    if (pathname !== u.pathname && !opaque) {
       u.pathname = pathname
     }
     // Assigning `search` re-serializes the query, so do it only when a value
@@ -1838,12 +1854,11 @@ const redactRequestUrl = (urlString: string, rules?: RedactRules): string => {
       u.search = query
     }
     u.hash = redactText(u.hash, rules)
-    return u.toString()
+    return opaque
+      ? `${u.protocol}${pathname}${u.search}${u.hash}`
+      : u.toString()
   } catch {
-    return redactText(urlString, rules).replaceAll(
-      REDACTED_TEXT,
-      URL_SAFE_REDACT
-    )
+    return redactUrlAuthoritySegment(urlString, rules)
   }
 }
 
@@ -1992,7 +2007,7 @@ const redactHeaderValue = (
     return REDACTED_TEXT
   }
   if (isTraceId(name, value)) {
-    return redactCallerPatterns(value, rules)
+    return redactCallerPatterns(value, rules?.patterns)
   }
   if (!URL_VALUED_HEADERS.has(name.toLowerCase())) {
     return redactText(value, rules)
@@ -2287,10 +2302,28 @@ const walker = {
       )
     }
 
+    // The copy keeps the class, so JSON would call the class's own method.
+    const toJSON = readToJson(originalError)
+    const hasToJson = typeof toJSON === 'function'
+    if (hasToJson) {
+      const plain = walker.toJson(
+        originalError as unknown as { toJSON: () => unknown },
+        inProgress,
+        rules,
+        'error'
+      )
+      defineOwn('toJSON', () => (plain === originalError ? newError : plain))
+    }
+
     const errorRecord = originalError as unknown as Record<string, unknown>
 
     for (const key of ownNamesOrNone(errorRecord)) {
-      if (key === 'message' || key === 'name' || key === 'stack') {
+      if (
+        key === 'message' ||
+        key === 'name' ||
+        key === 'stack' ||
+        (hasToJson && key === 'toJSON')
+      ) {
         continue
       }
 
@@ -2344,7 +2377,7 @@ const walker = {
     place?: Place
   ): unknown =>
     isTraceId(key, value)
-      ? redactCallerPatterns(value, rules)
+      ? redactCallerPatterns(value, rules?.patterns)
       : walker.value(value, inProgress, rules, place),
 
   map: (
@@ -2526,6 +2559,11 @@ const walker = {
     }
     const toJsonReturnedItself = plain === value
     if (toJsonReturnedItself) {
+      if (value instanceof Error) {
+        // `walker.error` puts its own copy here, which holds the text a walk
+        // over the enumerable fields would miss.
+        return value
+      }
       return walker.record(
         value as unknown as Record<string, unknown>,
         inProgress,
