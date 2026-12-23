@@ -1,5 +1,5 @@
 import type { LogFilter } from '../interfaces'
-import { compileGlob, isMatchablePath, matchesAnyGlob } from '../sampling/glob'
+import { resolveAccessLineFilter } from '../sampling/access-line'
 import { parseRequestUrlOnce } from '../utils/request-url'
 import { isJobRequest } from '../utils/synthetic-request'
 
@@ -12,38 +12,25 @@ export interface PathFilter {
  * Compiles `include`/`exclude` into a filter of its own, with its own
  * per-request verdicts; `undefined` when neither is set. The caller builds it
  * once and hands the same filter to everything that must agree on a request.
+ * A path too long to match is logged, or padding one would hide a route.
  */
 export const resolvePathFilter = (
   filter: LogFilter | undefined
 ): PathFilter | undefined => {
-  const exclude = filter?.exclude?.map(compileGlob) ?? []
-  const include = filter?.include?.map(compileGlob) ?? []
-  if (exclude.length === 0 && include.length === 0) {
+  const hidesPath = resolveAccessLineFilter(filter)
+  if (hidesPath === undefined) {
     return
   }
 
   const verdicts = new WeakMap<Request, boolean>()
-  const decide = (request: Request): boolean => {
-    // A job is not a route; its name is not a path to match.
-    if (isJobRequest(request)) {
-      return false
-    }
-    const { pathname } = parseRequestUrlOnce(request)
-    // A path too long to match is logged, or padding one would hide a route.
-    if (!isMatchablePath(pathname)) {
-      return false
-    }
-    if (matchesAnyGlob(exclude, pathname)) {
-      return true
-    }
-    return include.length > 0 && !matchesAnyGlob(include, pathname)
-  }
-
   return {
     excludes(request) {
       let verdict = verdicts.get(request)
       if (verdict === undefined) {
-        verdict = decide(request)
+        // A job is not a route; its name is not a path to match.
+        verdict =
+          !isJobRequest(request) &&
+          hidesPath(parseRequestUrlOnce(request).pathname)
         verdicts.set(request, verdict)
       }
       return verdict
