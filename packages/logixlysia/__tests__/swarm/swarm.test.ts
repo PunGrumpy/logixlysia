@@ -6,10 +6,10 @@ const packageRoot = path.join(import.meta.dir, '..', '..')
 const SWARM_TIMEOUT_MS = 120_000
 
 // In a child process, because the harness replaces `fetch` and the console.
-// Replay a failure with `bun run swarm --seed <n>`.
+// Replay a failure with `--seed <n>`, for example `bun run swarm --seed 7`.
 const runSeeds = async (script: string, seeds: number) => {
   const child = Bun.spawn(
-    [process.execPath, `scripts/swarm/${script}`, '--seeds', `${seeds}`],
+    [process.execPath, `scripts/${script}`, '--seeds', `${seeds}`],
     {
       cwd: packageRoot,
       stderr: 'ignore',
@@ -27,9 +27,11 @@ const runSeeds = async (script: string, seeds: number) => {
 // The harness drives Elysia 1.x only.
 describe.skipIf(isElysia2)('the swarm', () => {
   test.each([
-    ['run.ts', 100],
-    ['stop.ts', 8]
-  ])(
+    ['swarm/run.ts', 100],
+    ['swarm/stop.ts', 8],
+    // It fills a disk with `setrlimit` and reads `/proc`.
+    ...(process.platform === 'linux' ? [['lives/run.ts', 32] as const] : [])
+  ] as const)(
     '%s passes its first %d seeds',
     async (script, seeds) => {
       expect(await runSeeds(script, seeds)).toEqual({
