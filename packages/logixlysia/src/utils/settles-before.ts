@@ -3,7 +3,7 @@
  * first. A rejection of `work` before the abort passes through.
  */
 export const settlesBefore = async (
-  work: Promise<void>,
+  work: Promise<unknown>,
   signal: AbortSignal | undefined
 ): Promise<boolean> => {
   if (!signal) {

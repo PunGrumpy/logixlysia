@@ -1,15 +1,9 @@
 import { getStatusCode } from '../helpers/status'
-import type {
-  LogLevel,
-  Options,
-  SinkErrorContext,
-  StoreData
-} from '../interfaces'
-import type { PrecomputedLogParts } from '../logger/create-logger'
-import type { LoggedRequest } from '../utils/redact'
+import type { Options, SinkErrorContext } from '../interfaces'
 import { createErrorReporter, reportFormatError } from '../utils/report'
 import { sanitizeLogText } from '../utils/sanitize'
 import { closeAllFileSinks, getFileSink } from './file-sink'
+import type { LogToTransportsInput } from './index'
 import { formatJsonLine } from './json-line'
 
 const reportFileError = createErrorReporter(
@@ -21,61 +15,38 @@ const reportRotationError = createErrorReporter(
   'log rotation failed'
 )
 
-interface LogToFileInput {
-  data: Record<string, unknown>
+interface LogToFileInput extends LogToTransportsInput {
   filePath: string
-  level: LogLevel
-  options: Options
-  precomputed: PrecomputedLogParts
-  request: LoggedRequest
-  store: StoreData
 }
 
-const resolvePathname = (
-  logQueryParams: boolean | undefined,
-  { pathname, search }: PrecomputedLogParts
-): string => (logQueryParams ? `${pathname}${search}` : pathname)
-
-const resolveStatus = (status: unknown): string =>
+const statusText = (status: unknown): string =>
   status === undefined || status === null ? '-' : String(getStatusCode(status))
 
-const resolveContext = (context: unknown): string => {
-  if (
-    context === null ||
-    typeof context !== 'object' ||
-    Array.isArray(context) ||
-    Object.keys(context).length === 0
-  ) {
-    return ''
-  }
-  return ` ${sanitizeLogText(context, Number.POSITIVE_INFINITY)}`
-}
-
-const formatTextLine = (
-  level: LogLevel,
-  data: Record<string, unknown>,
-  request: LoggedRequest,
-  precomputed: PrecomputedLogParts,
-  config: Options['config']
-): string => {
-  const message = typeof data.message === 'string' ? data.message : ''
-  const { durationMs, time = new Date() } = precomputed
-
-  const pathname = resolvePathname(config?.logQueryParams, precomputed)
-  const head = `${time.toISOString()} ${level} ${request.method} ${sanitizeLogText(pathname, 1024)} ${resolveStatus(data.status)} ${durationMs.toFixed(2)}ms`
-  return `${head}${message ? ` ${sanitizeLogText(message)}` : ''}${resolveContext(data.context)}\n`
-}
+const contextText = (context: unknown): string =>
+  typeof context === 'object' &&
+  context !== null &&
+  !Array.isArray(context) &&
+  Object.keys(context).length > 0
+    ? ` ${sanitizeLogText(context, Number.POSITIVE_INFINITY)}`
+    : ''
 
 const formatLine = ({
   data,
   level,
+  options: { config },
   options,
   precomputed,
   request
-}: LogToFileInput): string =>
-  options.config?.fileFormat === 'json'
-    ? `${formatJsonLine(level, data, request, precomputed, options)}\n`
-    : formatTextLine(level, data, request, precomputed, options.config)
+}: LogToFileInput): string => {
+  if (config?.fileFormat === 'json') {
+    return `${formatJsonLine(level, data, request, precomputed, options)}\n`
+  }
+  const message = typeof data.message === 'string' ? data.message : ''
+  const { durationMs, pathname, search, time = new Date() } = precomputed
+  const target = config?.logQueryParams ? `${pathname}${search}` : pathname
+  const head = `${time.toISOString()} ${level} ${request.method} ${sanitizeLogText(target, 1024)} ${statusText(data.status)} ${durationMs.toFixed(2)}ms`
+  return `${head}${message ? ` ${sanitizeLogText(message)}` : ''}${contextText(data.context)}\n`
+}
 
 const reportFailedWrite = async (
   written: Promise<void>,
@@ -118,8 +89,5 @@ export const logToFile = (input: LogToFileInput): Promise<void> => {
 }
 
 /** A network disk may report a lost write only when its file is closed. */
-export const closeLogFiles = (options: Options): Promise<void> => {
-  const onCloseError = (error: unknown): void =>
-    reportFileError(error, options.config?.onError)
-  return closeAllFileSinks(onCloseError)
-}
+export const closeLogFiles = (options: Options): Promise<void> =>
+  closeAllFileSinks(reason => reportFileError(reason, options.config?.onError))

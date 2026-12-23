@@ -1,13 +1,10 @@
-import type { Options, SinkErrorContext } from '../interfaces'
+import type { Options } from '../interfaces'
 import { runHook } from '../utils/hook'
 import { printFailure } from '../utils/report'
+import { settlesBefore } from '../utils/settles-before'
 import { closeLogFiles } from './file'
 import { flushAllFileSinks } from './file-sink'
-import {
-  closeTransports,
-  flushTransports,
-  untilSettledOrAborted
-} from './index'
+import { closeTransports, flushTransports } from './index'
 
 /**
  * An `AbortSignal` that aborts `ms` from now, or at once for `0`. Its timer
@@ -23,22 +20,6 @@ export const startDeadline = (
     controller.abort()
   }
   return { dispose: () => clearTimeout(timer), signal: controller.signal }
-}
-
-export const reportShutdownTimeout = (
-  onError: ((context: SinkErrorContext) => void) | undefined,
-  timeoutMs: number
-): void => {
-  const error = new Error(
-    `[logixlysia] shutdown flush did not complete within ${timeoutMs}ms; some transport or file writes may not have been flushed.`
-  )
-
-  if (onError) {
-    runHook(() => onError({ error, sink: 'shutdown' }))
-    return
-  }
-
-  printFailure(error.message)
 }
 
 /** Resolves once Elysia has run the `afterResponse` hooks of this turn. */
@@ -73,16 +54,12 @@ export const flushAll = async (
 ): Promise<void> => {
   const isAfterHooks = flushedAfterHooks.has(options)
   if (isAfterHooks || dueLines.size > 0) {
-    const due = Promise.all([
-      isAfterHooks ? afterResponseHooks() : undefined,
-      ...dueLines
-    ])
-    await (signal ? untilSettledOrAborted(due, signal) : due)
+    const due = [isAfterHooks ? afterResponseHooks() : undefined, ...dueLines]
+    await settlesBefore(Promise.all(due), signal)
   }
-  const files = flushAllFileSinks()
   await Promise.allSettled([
-    flushTransports(options, signal),
-    signal ? untilSettledOrAborted(files, signal) : files
+    settlesBefore(flushAllFileSinks(), signal),
+    flushTransports(options, signal)
   ])
 }
 
@@ -104,13 +81,21 @@ export const shutdownWithin = async (
     if (close) {
       await Promise.allSettled([
         closeTransports(options, deadline.signal),
-        untilSettledOrAborted(closeLogFiles(options), deadline.signal)
+        settlesBefore(closeLogFiles(options), deadline.signal)
       ])
     }
   } finally {
     deadline.dispose()
   }
   if (deadline.signal.aborted && timeoutMs > 0) {
-    reportShutdownTimeout(options.config?.onError, timeoutMs)
+    const onError = options.config?.onError
+    const error = new Error(
+      `[logixlysia] shutdown flush did not complete within ${timeoutMs}ms; some transport or file writes may not have been flushed.`
+    )
+    if (onError) {
+      runHook(() => onError({ error, sink: 'shutdown' }))
+    } else {
+      printFailure(error.message)
+    }
   }
 }

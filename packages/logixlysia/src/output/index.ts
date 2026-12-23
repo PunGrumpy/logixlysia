@@ -9,6 +9,7 @@ import type {
 import type { PrecomputedLogParts } from '../logger/create-logger'
 import type { LoggedRequest } from '../utils/redact'
 import { createErrorReporter } from '../utils/report'
+import { settlesBefore } from '../utils/settles-before'
 import { shareText, stopSharing } from '../utils/shared-text'
 import { jobPath, jobUrl } from '../utils/synthetic-request'
 
@@ -62,33 +63,13 @@ const watch = async (
   }
 }
 
-const isBelowMinLevel = (
-  level: LogLevel,
-  minLevel: LogLevel | undefined
-): boolean => minLevel !== undefined && levelRank(level) < levelRank(minLevel)
-
-interface LogToTransportsInput {
+export interface LogToTransportsInput {
   data: Record<string, unknown>
   level: LogLevel
   options: Options
   precomputed: PrecomputedLogParts
   request: LoggedRequest
   store: StoreData
-}
-
-const withoutQuery = (url: string): string => {
-  const query = url.indexOf('?')
-  const fragment = url.indexOf('#')
-  if (query === -1 && fragment === -1) {
-    return url
-  }
-  if (query === -1) {
-    return url.slice(0, fragment)
-  }
-  if (fragment === -1) {
-    return url.slice(0, query)
-  }
-  return url.slice(0, Math.min(query, fragment))
 }
 
 const recordUrl = (
@@ -99,7 +80,9 @@ const recordUrl = (
   if (path !== undefined) {
     return jobUrl(path)
   }
-  return logQueryParams ? request.url : withoutQuery(request.url)
+  const { url } = request
+  const end = logQueryParams ? -1 : url.search(/[?#]/u)
+  return end === -1 ? url : url.slice(0, end)
 }
 
 /** `config.service` when it names something, else `undefined`. */
@@ -123,21 +106,17 @@ export const toRecordMeta = ({
     recordRequest.route = precomputed.route
   }
   const service = configuredService(options)
-  if (service === undefined) {
-    return {
-      request: recordRequest,
-      ...ownData,
-      durationMs: precomputed.durationMs
-    }
-  }
-  // The configured service wins over a `service` key in the data.
-  const { service: _dataService, ...dataWithoutService } = ownData
-  return {
+  const meta: Record<string, unknown> = {
     request: recordRequest,
-    service,
-    ...dataWithoutService,
+    ...(service && { service }),
+    ...ownData,
     durationMs: precomputed.durationMs
   }
+  if (service) {
+    // It wins over a `service` key in the data.
+    meta.service = service
+  }
+  return meta
 }
 
 export const logToTransports = (input: LogToTransportsInput): void => {
@@ -155,7 +134,8 @@ export const logToTransports = (input: LogToTransportsInput): void => {
   const shares = transports.length > 1
   for (const transport of transports) {
     try {
-      if (isBelowMinLevel(level, transport.minLevel)) {
+      const { minLevel } = transport
+      if (minLevel !== undefined && levelRank(level) < levelRank(minLevel)) {
         continue
       }
       if (shares) {
@@ -183,38 +163,6 @@ export const logToTransports = (input: LogToTransportsInput): void => {
   }
 }
 
-/** Resolves when `work` settles or `signal` aborts, whichever comes first. */
-export const untilSettledOrAborted = async (
-  work: Promise<unknown>,
-  signal: AbortSignal
-): Promise<void> => {
-  if (signal.aborted) {
-    return
-  }
-  const { promise: aborted, resolve }: PromiseWithResolvers<void> =
-    Promise.withResolvers()
-  const stop = (): void => resolve()
-  signal.addEventListener('abort', stop, { once: true })
-  try {
-    await Promise.race([work, aborted])
-  } finally {
-    signal.removeEventListener('abort', stop)
-  }
-}
-
-const callTransport = async (
-  transport: Transport,
-  method: 'close' | 'flush',
-  signal: AbortSignal | undefined,
-  onError: ((context: SinkErrorContext) => void) | undefined
-): Promise<void> => {
-  try {
-    await (signal ? transport[method]?.({ signal }) : transport[method]?.())
-  } catch (error) {
-    reportTransportError(error, onError)
-  }
-}
-
 const runLifecycleCall = async (
   transport: Transport,
   method: 'close' | 'flush',
@@ -223,30 +171,16 @@ const runLifecycleCall = async (
 ): Promise<void> => {
   // Yield first so the method is called from a microtask, never inline.
   await Promise.resolve()
-  const call = callTransport(transport, method, signal, onError)
+  const call = (async () => {
+    try {
+      await (signal ? transport[method]?.({ signal }) : transport[method]?.())
+    } catch (error) {
+      reportTransportError(error, onError)
+    }
+  })()
   // Stops waiting at the deadline whether or not the transport reads the
   // signal. A failure after that is still reported.
-  await (signal ? untilSettledOrAborted(call, signal) : call)
-}
-
-const flushTransport = async (
-  transport: Transport,
-  signal: AbortSignal | undefined,
-  onError: ((context: SinkErrorContext) => void) | undefined
-): Promise<void> => {
-  const ownPending = [...(pendingByTransport.get(transport) ?? [])]
-  await runLifecycleCall(transport, 'flush', signal, onError)
-  if (ownPending.length === 0) {
-    return
-  }
-  // A log() still running when flush() started may buffer its entry after
-  // flush() looked, so flush once more when it settles.
-  const settled = Promise.allSettled(ownPending)
-  await (signal ? untilSettledOrAborted(settled, signal) : settled)
-  if (signal?.aborted) {
-    return
-  }
-  await runLifecycleCall(transport, 'flush', signal, onError)
+  await settlesBefore(call, signal)
 }
 
 export const flushTransports = async (
@@ -255,9 +189,19 @@ export const flushTransports = async (
 ): Promise<void> => {
   const onError = options.config?.onError
   await Promise.allSettled(
-    (options.config?.transports ?? []).map(transport =>
-      flushTransport(transport, signal, onError)
-    )
+    (options.config?.transports ?? []).map(async transport => {
+      const ownPending = [...(pendingByTransport.get(transport) ?? [])]
+      await runLifecycleCall(transport, 'flush', signal, onError)
+      if (ownPending.length === 0) {
+        return
+      }
+      // A log() still running when flush() started may buffer its entry after
+      // flush() looked, so flush once more when it settles.
+      await settlesBefore(Promise.allSettled(ownPending), signal)
+      if (!signal?.aborted) {
+        await runLifecycleCall(transport, 'flush', signal, onError)
+      }
+    })
   )
 }
 
