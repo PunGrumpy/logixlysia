@@ -1681,6 +1681,10 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
           callerLoggers.set(request, loggerStorage.getStore())
         }
         loggerStorage.enterWith(getRequestScopedLogger(request))
+        queueMicrotask(() => {
+          // Until it has run a microtask, Bun before 1.4 keeps what a server
+          // callback entered for whatever comes next: a timer or a request.
+        })
       }
     })
     .onAfterHandle(({ request, response, responseValue, set }) => {
