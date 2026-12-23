@@ -201,42 +201,28 @@ const transactionOf = (
   return method && path ? `${method} ${path}` : undefined
 }
 
-interface ParsedDsn {
-  envelopeUrl: string
-  publicKey: string
-}
+const invalidDsn = (problem: string): Error =>
+  transportError(
+    'Sentry',
+    `invalid DSN (expected https://<public-key>@<host>/<project-id>; ${problem})`
+  )
 
-const describeDsnProblem = (
-  url: URL | undefined,
-  projectId: string | undefined
-): string => {
+const parseDsn = (dsn: string) => {
+  const url = tryParseUrl(dsn)
   if (!url) {
-    return 'could not be parsed as a URL'
+    throw invalidDsn('could not be parsed as a URL')
   }
   if (!url.username) {
-    return 'missing public key'
+    throw invalidDsn('missing public key')
   }
+  const path = url.pathname.split('/').filter(Boolean)
+  const projectId = path.pop()
   if (!projectId) {
-    return 'missing project id'
+    throw invalidDsn('missing project id')
   }
-  return 'is invalid'
-}
-
-const parseDsn = (dsn: string): ParsedDsn => {
-  const url = tryParseUrl(dsn)
-  const segments = url?.pathname.split('/').filter(Boolean) ?? []
-  const projectId = segments.at(-1)
-  if (!(url?.username && projectId)) {
-    throw transportError(
-      'Sentry',
-      `invalid DSN (expected https://<public-key>@<host>/<project-id>; ${describeDsnProblem(url, projectId)})`
-    )
-  }
-  const pathPrefix = segments.slice(0, -1).join('/')
+  const envelopePath = [...path, 'api', projectId, 'envelope'].join('/')
   return {
-    envelopeUrl: `${url.protocol}//${url.host}${
-      pathPrefix ? `/${pathPrefix}` : ''
-    }/api/${projectId}/envelope/`,
+    envelopeUrl: `${url.protocol}//${url.host}/${envelopePath}/`,
     publicKey: url.username
   }
 }
