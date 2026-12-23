@@ -1,8 +1,4 @@
-import type {
-  Enricher,
-  EnricherFields,
-  EnricherResponseInput
-} from './types/enricher'
+import type { Enricher, EnricherFields } from './types/enricher'
 import { cutTo } from './utils/sanitize'
 
 export type {
@@ -16,14 +12,10 @@ const HEX_RADIX = 16
 const MAX_TRACESTATE_LENGTH = 512
 
 // version-trace_id-parent_id-flags, with an optional tail for versions > 00.
+// The lookaheads refuse what the spec calls invalid: version ff, version 00
+// with a tail (it is 55 characters long), and an id that is all zeros.
 const TRACEPARENT =
-  /^(?<version>[\da-f]{2})-(?<traceId>[\da-f]{32})-(?<parentSpanId>[\da-f]{16})-(?<flags>[\da-f]{2})(?:-.+)?$/u
-const ZERO_TRACE_ID = '0'.repeat(32)
-const ZERO_SPAN_ID = '0'.repeat(16)
-const INVALID_VERSION = 'ff'
-const CURRENT_VERSION = '00'
-const VERSION_00_LENGTH =
-  `${CURRENT_VERSION}-${ZERO_TRACE_ID}-${ZERO_SPAN_ID}-00`.length
+  /^(?!ff|00.{54})[\da-f]{2}-(?!0{32})(?<traceId>[\da-f]{32})-(?!0{16})(?<parentSpanId>[\da-f]{16})-(?<flags>[\da-f]{2})(?:-.+)?$/u
 
 /** Drops the word at the cut, because no pattern masks a part of a secret. */
 const cutToWord = (text: string, length: number): string =>
@@ -63,57 +55,32 @@ export const traceparentEnricher = (
 
   return {
     request(request) {
-      const raw = request.headers.get(header)
-      if (!raw) {
+      const value = request.headers.get(header)?.trim()
+      const ids = value && TRACEPARENT.exec(value)?.groups
+      if (!ids) {
         return
       }
 
-      const value = raw.trim()
-      const match = TRACEPARENT.exec(value)
-      if (!match) {
-        return
-      }
-
-      const [, version, traceId, parentSpanId, flags] = match
-
-      if (
-        version === INVALID_VERSION ||
-        traceId === ZERO_TRACE_ID ||
-        parentSpanId === ZERO_SPAN_ID ||
-        (version === CURRENT_VERSION && value.length !== VERSION_00_LENGTH)
-      ) {
-        return
-      }
-
-      const fields: Record<string, unknown> = {
-        parent_span_id: parentSpanId,
-        trace_flags: flags,
-        trace_id: traceId,
+      const state = options.tracestate && request.headers.get('tracestate')
+      return {
+        parent_span_id: ids.parentSpanId,
+        trace_flags: ids.flags,
+        trace_id: ids.traceId,
         // `sampled` is the low bit of the flags byte, so an odd value is set.
-        trace_sampled: Number.parseInt(flags, HEX_RADIX) % 2 === 1
+        trace_sampled: Number.parseInt(ids.flags, HEX_RADIX) % 2 === 1,
+        ...(state && { tracestate: cutToWord(state, MAX_TRACESTATE_LENGTH) })
       }
-
-      if (options.tracestate) {
-        const state = request.headers.get('tracestate')
-        if (state) {
-          fields.tracestate = cutToWord(state, MAX_TRACESTATE_LENGTH)
-        }
-      }
-
-      return fields
     }
   }
 }
 
-const BOT = /bot|crawl|spider|slurp|facebookexternalhit|preview|headless/iu
-const TABLET = /ipad|tablet|playbook|silk|kindle/iu
-const MOBILE = /mobi|iphone|ipod|windows phone/iu
-const ANDROID_BROWSER = /^mozilla\/.*android/iu
-
 const MAX_USER_AGENT_LENGTH = 512
 
-/** First match wins, so more specific engines are listed before their base. */
-const BROWSERS: readonly [name: string, pattern: RegExp][] = [
+/** The first match wins. */
+type Patterns = readonly [name: string, pattern: RegExp][]
+
+/** More specific engines are listed before their base. */
+const BROWSERS: Patterns = [
   ['Edge', /edg(?:a|ios)?\/(?<version>[\d.]+)/iu],
   ['Opera', /(?:opr|opios|opera)\/(?<version>[\d.]+)/iu],
   ['Samsung Internet', /samsungbrowser\/(?<version>[\d.]+)/iu],
@@ -122,7 +89,7 @@ const BROWSERS: readonly [name: string, pattern: RegExp][] = [
   ['Safari', /version\/(?<version>[\d.]+).*safari/iu]
 ]
 
-const OPERATING_SYSTEMS: readonly [name: string, pattern: RegExp][] = [
+const OPERATING_SYSTEMS: Patterns = [
   ['iOS', /iphone|ipad|ipod/iu],
   ['Android', /android/iu],
   ['ChromeOS', /\bcros\b/iu],
@@ -131,34 +98,25 @@ const OPERATING_SYSTEMS: readonly [name: string, pattern: RegExp][] = [
   ['Linux', /linux/iu]
 ]
 
-const matchName = (
-  candidates: readonly [string, RegExp][],
-  value: string
-): { name: string; version?: string } | undefined => {
-  for (const [name, pattern] of candidates) {
-    const match = pattern.exec(value)
-    if (match) {
-      return { name, version: match[1] }
-    }
-  }
-}
-
-const resolveDevice = (value: string, bot: boolean): string => {
-  if (bot) {
-    return 'bot'
-  }
-  if (TABLET.test(value)) {
-    return 'tablet'
-  }
-  if (MOBILE.test(value)) {
-    return 'mobile'
-  }
+const DEVICES: Patterns = [
+  ['bot', /bot|crawl|spider|slurp|facebookexternalhit|preview|headless/iu],
+  ['tablet', /ipad|tablet|playbook|silk|kindle/iu],
+  ['mobile', /mobi|iphone|ipod|windows phone/iu],
   // Chrome on Android sends "Mobile" only on phones, so the rest are tablets.
   // Native app clients (Dalvik, custom agents) follow no such rule.
-  if (ANDROID_BROWSER.test(value)) {
-    return 'tablet'
+  ['tablet', /^mozilla\/.*android/iu]
+]
+
+const nameOf = (patterns: Patterns, value: string): string | undefined =>
+  patterns.find(([, pattern]) => pattern.test(value))?.[0]
+
+const browserFields = (value: string): EnricherFields => {
+  for (const [browser, pattern] of BROWSERS) {
+    const match = pattern.exec(value)
+    if (match) {
+      return { browser, browserVersion: match[1] }
+    }
   }
-  return 'desktop'
 }
 
 /**
@@ -177,18 +135,15 @@ export const userAgentEnricher = (): Enricher => ({
     }
 
     const value = raw.slice(0, MAX_USER_AGENT_LENGTH)
-
-    const bot = BOT.test(value)
-    const browser = matchName(BROWSERS, value)
-    const os = matchName(OPERATING_SYSTEMS, value)
+    const device = nameOf(DEVICES, value) ?? 'desktop'
+    const os = nameOf(OPERATING_SYSTEMS, value)
 
     return {
       ua: {
-        bot,
-        ...(browser ? { browser: browser.name } : {}),
-        ...(browser?.version ? { browserVersion: browser.version } : {}),
-        device: resolveDevice(value, bot),
-        ...(os ? { os: os.name } : {})
+        bot: device === 'bot',
+        ...browserFields(value),
+        device,
+        ...(os && { os })
       }
     }
   }
@@ -388,26 +343,15 @@ export const geoEnricher = (): Enricher => ({
   }
 })
 
-const readContentLength = (value: unknown): number | undefined => {
-  if (typeof value === 'number' && Number.isFinite(value) && value >= 0) {
-    return value
-  }
-  if (typeof value !== 'string' || value.length === 0) {
-    return
-  }
-  const parsed = Number(value)
-  return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined
-}
-
-const findHeader = (
-  headers: Record<string, unknown>,
-  name: string
-): unknown => {
-  for (const [key, value] of Object.entries(headers)) {
-    if (key.toLowerCase() === name) {
-      return value
-    }
-  }
+const sizeField = (
+  field: 'requestBytes' | 'responseBytes',
+  length: unknown
+): EnricherFields => {
+  const bytes =
+    typeof length === 'string' && length !== '' ? Number(length) : length
+  return typeof bytes === 'number' && Number.isFinite(bytes) && bytes >= 0
+    ? { [field]: bytes }
+    : undefined
 }
 
 /**
@@ -418,13 +362,13 @@ const findHeader = (
  * `content-length`, so `responseBytes` is omitted rather than guessed.
  */
 export const sizeEnricher = (): Enricher => ({
-  request(request): EnricherFields {
-    const bytes = readContentLength(request.headers.get('content-length'))
-    return bytes === undefined ? undefined : { requestBytes: bytes }
-  },
-  response(input: EnricherResponseInput): EnricherFields {
-    const bytes = readContentLength(findHeader(input.headers, 'content-length'))
-    return bytes === undefined ? undefined : { responseBytes: bytes }
+  request: request =>
+    sizeField('requestBytes', request.headers.get('content-length')),
+  response: ({ headers }) => {
+    const header = Object.entries(headers).find(
+      ([name]) => name.toLowerCase() === 'content-length'
+    )
+    return sizeField('responseBytes', header?.[1])
   }
 })
 
@@ -471,15 +415,6 @@ const DEPLOYMENT_VARIABLES: readonly [
   ['version', ['APP_VERSION']]
 ]
 
-const firstEnv = (variables: readonly string[]): string | undefined => {
-  for (const variable of variables) {
-    const value = process.env[variable]
-    if (value) {
-      return value
-    }
-  }
-}
-
 /**
  * Says which deploy served a request: adds a `deployment` object with
  * `environment`, `version`, `commit`, and `region`, leaving out whatever is
@@ -497,7 +432,8 @@ export const deploymentEnricher = (
 ): Enricher => {
   const deployment: Partial<Record<DeploymentField, string>> = {}
   for (const [field, variables] of DEPLOYMENT_VARIABLES) {
-    const value = options[field] || firstEnv(variables)
+    const value =
+      options[field] || variables.map(name => process.env[name]).find(Boolean)
     if (value) {
       deployment[field] = value
     }
@@ -505,8 +441,6 @@ export const deploymentEnricher = (
   const isEmpty = Object.keys(deployment).length === 0
 
   return {
-    request(): EnricherFields {
-      return isEmpty ? undefined : { deployment: { ...deployment } }
-    }
+    request: () => (isEmpty ? undefined : { deployment: { ...deployment } })
   }
 }
