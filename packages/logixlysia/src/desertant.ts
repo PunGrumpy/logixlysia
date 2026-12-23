@@ -4,7 +4,11 @@ import { runHook } from './utils/hook'
 import { createThrottle, printFailure } from './utils/report'
 import { settlesBefore } from './utils/settles-before'
 import { canReadStack } from './utils/stack'
-import { CIRCULAR_TEXT, UNSERIALIZABLE_TEXT } from './utils/unserializable'
+import {
+  CIRCULAR_TEXT,
+  readOrUnserializable,
+  UNSERIALIZABLE_TEXT
+} from './utils/unserializable'
 
 const DEFAULT_MAX_DEPTH = 8
 const DEFAULT_MAX_QUEUE = 1000
@@ -316,65 +320,35 @@ const redactMeta = (
   return copyRecord(Object.entries(meta))(walkInside(new Set([meta]), 1))
 }
 
-const queueFullMessage = (maxQueue: number): string =>
-  `[logixlysia] desertant: ${maxQueue} records already awaiting redaction; record dropped`
-
-type FailureKind = 'delivery' | 'load' | 'queue-full' | 'redaction'
-
-const FAILURE_DESCRIPTIONS = {
-  delivery: 'the wrapped transport failed to deliver a record',
-  load: {
-    drop: 'the model failed to load and is not retried, so every record is dropped for the life of this transport',
-    forward:
-      'the model failed to load and is not retried, so every record is forwarded unredacted for the life of this transport'
-  },
-  redaction: 'the model failed to redact a record'
-} as const
-
 const IDENTIFIER_PATTERN = /^[A-Za-z_$][\w$]{0,63}$/u
 
 /**
  * Reads `error[key]` only when it is a short identifier such as `TypeError` or
- * `ENOENT`. Anything else, including a getter that throws, gives `undefined`:
- * a reassigned name or code can hold the record's text.
+ * `ENOENT`: a reassigned name or code can hold the record's text.
  */
 const readIdentifier = (
   error: unknown,
   key: 'code' | 'name'
 ): string | undefined => {
-  if (
-    error === null ||
-    (typeof error !== 'object' && typeof error !== 'function')
-  ) {
-    return undefined
-  }
-  try {
-    const value: unknown = Reflect.get(error, key)
-    return typeof value === 'string' && IDENTIFIER_PATTERN.test(value)
-      ? value
-      : undefined
-  } catch {
-    return undefined
-  }
+  const value = readOrUnserializable(
+    () => (error as Record<string, unknown>)[key]
+  )
+  return typeof value === 'string' && IDENTIFIER_PATTERN.test(value)
+    ? value
+    : undefined
 }
 
 // An error from the model or the wrapped transport can carry the record it
 // failed on, so only its name and code are printed: its message, cause and
 // other fields could put the unredacted record on stderr.
-const describeFailure = (
-  kind: Exclude<FailureKind, 'queue-full'>,
-  error: unknown,
-  onFailure: 'drop' | 'forward'
-): string => {
-  const description =
-    kind === 'load'
-      ? FAILURE_DESCRIPTIONS.load[onFailure]
-      : FAILURE_DESCRIPTIONS[kind]
-  const name = readIdentifier(error, 'name') ?? 'Error'
-  const code = readIdentifier(error, 'code')
-  const detail = code === undefined ? name : `${name}, code ${code}`
-  return `[logixlysia] redaction transport: ${description} (${detail}); pass onError to receive the full error`
-}
+const describeFailure =
+  (what: string) =>
+  (error: unknown): string => {
+    const name = readIdentifier(error, 'name') ?? 'Error'
+    const code = readIdentifier(error, 'code')
+    const detail = code === undefined ? name : `${name}, code ${code}`
+    return `[logixlysia] redaction transport: ${what} (${detail}); pass onError to receive the full error`
+  }
 
 /**
  * Wraps a transport so every record is passed through a PII model before it is
@@ -412,7 +386,6 @@ export const withRedaction = (
     onError,
     onFailure = 'drop'
   } = options
-
   let closed = false
   /** Set when a close gave up on the records still waiting for the model. */
   let abandoned = false
@@ -423,31 +396,39 @@ export const withRedaction = (
   /** Settles when the last of them is. */
   let tail: Promise<void> = Promise.resolve()
   const deliveries = new Set<Promise<void>>()
-  const printsAreDue: Record<FailureKind, () => boolean> = {
-    delivery: createThrottle(),
-    load: createThrottle(),
-    'queue-full': createThrottle(),
-    redaction: createThrottle()
-  }
 
-  const report = (kind: FailureKind, error: unknown): void => {
-    if (onError) {
-      runHook(() => onError(error))
-    } else if (printsAreDue[kind]()) {
-      printFailure(
-        kind === 'queue-full'
-          ? queueFullMessage(maxQueue)
-          : describeFailure(kind, error, onFailure)
-      )
+  /** Each kind of failure is printed at most once every five seconds. */
+  const createReport = (
+    describe: (error: unknown) => string
+  ): ((error: unknown) => void) => {
+    const isDue = createThrottle()
+    return error => {
+      if (onError) {
+        runHook(() => onError(error))
+      } else if (isDue()) {
+        printFailure(describe(error))
+      }
     }
   }
+  const outcome = onFailure === 'forward' ? 'forwarded unredacted' : 'dropped'
+  const reportLoad = createReport(
+    describeFailure(
+      `the model failed to load and is not retried, so every record is ${outcome} for the life of this transport`
+    )
+  )
+  const reportRedaction = createReport(
+    describeFailure('the model failed to redact a record')
+  )
+  const reportDelivery = createReport(
+    describeFailure('the wrapped transport failed to deliver a record')
+  )
+  const queueFull = `[logixlysia] desertant: ${maxQueue} records already awaiting redaction; record dropped`
+  const reportQueueFull = createReport(() => queueFull)
 
   const notifyDropped = (
     reason: 'closed' | 'queue-full' | 'redaction-failed',
     count = 1
-  ): void => {
-    runHook(() => onDropped?.({ count, reason }))
-  }
+  ): void => runHook(() => onDropped?.({ count, reason }))
 
   const track = async (sent: Promise<void>): Promise<void> => {
     // Not `sent` itself: a lazy thenable sends again when it is awaited again.
@@ -457,7 +438,7 @@ export const withRedaction = (
     try {
       await sent
     } catch (error) {
-      report('delivery', error)
+      reportDelivery(error)
     }
     deliveries.delete(delivery)
     resolve()
@@ -472,7 +453,7 @@ export const withRedaction = (
         track(sent)
       }
     } catch (error) {
-      report('delivery', error)
+      reportDelivery(error)
     }
   }
 
@@ -499,14 +480,14 @@ export const withRedaction = (
     await (typeof source === 'function' ? source() : source)
 
   const redactAndDeliver = async (record: QueuedRecord): Promise<void> => {
-    let failing: FailureKind = 'load'
+    let report = reportLoad
     try {
       loading ??= load()
       const redactor = await loading
       if (abandoned) {
         return
       }
-      failing = 'redaction'
+      report = reportRedaction
       // Read in here: a model whose call group returns nothing fails its own
       // record, not every record queued behind it.
       const { message, meta } = await (redactor.withCallGroup === undefined
@@ -521,7 +502,7 @@ export const withRedaction = (
       if (abandoned) {
         return
       }
-      report(failing, error)
+      report(error)
       if (onFailure === 'forward') {
         deliver(record)
       } else {
@@ -566,7 +547,7 @@ export const withRedaction = (
       }
       const time = entryTime(details?.time)
       if (pending >= maxQueue) {
-        report('queue-full', new Error(queueFullMessage(maxQueue)))
+        reportQueueFull(new Error(queueFull))
         notifyDropped('queue-full')
         return
       }
