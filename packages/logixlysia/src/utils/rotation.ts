@@ -128,19 +128,24 @@ export const shouldRotateBySize = async (
   }
 }
 
-export const getRotatedFiles = async (filePath: string): Promise<string[]> => {
-  const dir = path.dirname(filePath)
-  const base = path.basename(filePath)
-
-  let entries: string[]
+/** What `reading` gives, or `undefined` when nothing is there to read. */
+export const ifThere = async <T>(
+  reading: Promise<T>
+): Promise<T | undefined> => {
   try {
-    entries = await fs.readdir(dir)
+    return await reading
   } catch (error) {
     if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
-      return []
+      return undefined
     }
     throw error
   }
+}
+
+export const getRotatedFiles = async (filePath: string): Promise<string[]> => {
+  const dir = path.dirname(filePath)
+  const base = path.basename(filePath)
+  const entries = (await ifThere(fs.readdir(dir))) ?? []
 
   // The whole suffix must be the timestamp, so `app.error.<timestamp>` is not
   // an archive of `app`.

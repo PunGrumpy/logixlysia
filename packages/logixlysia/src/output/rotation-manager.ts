@@ -8,6 +8,7 @@ import type { LogRotationConfig } from '../interfaces'
 import { describeFailure, printFailure } from '../utils/report'
 import {
   getRotatedFiles,
+  ifThere,
   parseRetention,
   parseSize,
   shouldRotateBySize
@@ -123,12 +124,8 @@ export const getRotatedFileName = (filePath: string, date: Date): string => {
 }
 
 export const rotateFile = async (filePath: string): Promise<string> => {
-  try {
-    const stat = await fs.stat(filePath)
-    if (stat.size === 0) {
-      return ''
-    }
-  } catch {
+  const stat = await ifThere(fs.stat(filePath))
+  if (!stat?.size) {
     return ''
   }
 
@@ -145,10 +142,8 @@ export const compressFile = async (
 ): Promise<void> => {
   const release = await compressionLock.acquire(filePath)
   try {
-    let source: Stats
-    try {
-      source = await fs.stat(filePath)
-    } catch {
+    const source = await ifThere(fs.stat(filePath))
+    if (!source) {
       return
     }
 
