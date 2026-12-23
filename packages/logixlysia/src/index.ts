@@ -1707,6 +1707,11 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       }
     })
     .onError(({ request, error, route, set }) => {
+      // The socket's hook wrote a line for it. The upgrade did not fail, and
+      // can still be open here.
+      if (isLoggedFailure(request, error)) {
+        return
+      }
       // A body that fails to parse ends the request before any derive runs.
       rememberRoute(request, route)
       const record = openRecord(request)
@@ -1718,11 +1723,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       if (record.phase === 'closed') {
         // Thrown after the line was written (a route afterHandle, a response
         // schema): a second, error line.
-        if (!isLoggedFailure(request, error)) {
-          logger.handleHttpError(request, error, {
-            beforeTime: record.startedAt
-          })
-        }
+        logger.handleHttpError(request, error, { beforeTime: record.startedAt })
         exitRequestScope(request)
       } else {
         // An instance whose wrap saw the request finishes it before the close
