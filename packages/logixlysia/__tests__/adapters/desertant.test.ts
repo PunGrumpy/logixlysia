@@ -1473,6 +1473,20 @@ describe('walks what a transport serializes', () => {
     expect(meta.value).toBe(`https://x.example/p?who=${EMAIL_MASK}`)
   })
 
+  test('redacts an Error whose name is a symbol, and its cause', async () => {
+    const cause = new Error('Anna Müller caused it')
+    const meta = await deliveredMeta({
+      value: Object.assign(new Error('Anna Müller failed', { cause }), {
+        name: Symbol('declined')
+      })
+    })
+
+    expect(JSON.parse(stringifyForLog(meta.value))).toEqual({
+      cause: { message: '[GIVEN_NAME_1] caused it', name: 'Error' },
+      message: '[GIVEN_NAME_1] failed'
+    })
+  })
+
   test('delivers a toJSON that throws as [Unserializable]', async () => {
     const meta = await deliveredMeta({
       user: 'Anna Müller',

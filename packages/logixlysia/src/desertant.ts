@@ -4,6 +4,7 @@ import { entryTime } from './utils/entry-time'
 import { runHook } from './utils/hook'
 import { createThrottle, printFailure } from './utils/report'
 import { settlesBefore } from './utils/settles-before'
+import { canReadStack } from './utils/stack'
 import { CIRCULAR_TEXT, UNSERIALIZABLE_TEXT } from './utils/unserializable'
 
 const DEFAULT_MAX_DEPTH = 8
@@ -254,7 +255,10 @@ const readError = (error: Error): ErrorSnapshot => {
   const record = error as unknown as Record<string, unknown>
   return {
     code: error instanceof DOMException ? error.code : undefined,
-    fields: Object.getOwnPropertyNames(error).map(key => ({
+    fields: (canReadStack(error)
+      ? Object.getOwnPropertyNames(error)
+      : ['cause', 'errors', ...Object.keys(error)]
+    ).map(key => ({
       enumerable: Object.prototype.propertyIsEnumerable.call(error, key),
       key,
       value: record[key]

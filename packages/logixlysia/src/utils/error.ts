@@ -2,6 +2,7 @@ import { asStatusResponse } from '../helpers/status'
 import { aggregatedErrors, errorBudget, firstErrors } from './json'
 import { REDACTED_TEXT } from './redact'
 import { toText } from './sanitize'
+import { readStack } from './stack'
 import { STATUS_TEXT } from './status-text'
 import { readOrUnserializable, UNSERIALIZABLE_TEXT } from './unserializable'
 
@@ -399,7 +400,7 @@ const normalizeReadable = (
       typeof status === 'number' && status < FIRST_SERVER_ERROR_STATUS
     const stack = isClientError
       ? undefined
-      : readOrUnserializable(() => error.stack)
+      : readOrUnserializable(() => readStack(error))
     if (stack !== undefined) {
       safe.stack = stack
     }

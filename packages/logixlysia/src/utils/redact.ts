@@ -1,5 +1,6 @@
 import { Buffer } from 'node:buffer'
 import { stringifyForLog } from './json'
+import { canReadStack } from './stack'
 import { jobPath, jobUrl, markJobCopy } from './synthetic-request'
 import {
   CIRCULAR_TEXT,
@@ -1742,12 +1743,12 @@ class Walk {
       readOrUnserializable(
         () => (original as unknown as Record<string, unknown>)[key]
       )
-    const [message, name, stack] = ['message', 'name', 'stack'].map(read)
+    const [message, name] = ['message', 'name'].map(read)
+    const isReadable = canReadStack({ message, name })
+    const stack = isReadable ? read('stack') : undefined
     define('message', toText(message, 'error'))
     define('name', name === undefined ? name : toText(name))
-    if (stack !== undefined) {
-      define('stack', toText(stack, 'error'))
-    }
+    define('stack', stack === undefined ? stack : toText(stack, 'error'))
     const isDefined = new Set(['message', 'name', 'stack'])
     // The copy keeps the class, so JSON would call the class's own method.
     if (typeof readToJson(original) === 'function') {
@@ -1762,7 +1763,11 @@ class Walk {
     const inherited = SINK_ERROR_KEYS.filter(
       key => readOrUnserializable(() => key in original) === true
     )
-    for (const key of new Set([...ownNames(original), ...inherited])) {
+    const own = namesOf(
+      original,
+      isReadable ? Object.getOwnPropertyNames : Object.keys
+    )
+    for (const key of new Set([...own, ...inherited])) {
       if (!isDefined.has(key)) {
         const place = ERROR_TEXT_KEYS.has(key) ? 'error' : undefined
         define(
@@ -1777,9 +1782,12 @@ class Walk {
 }
 
 /** A Proxy's `ownKeys` trap can throw; the fields read so far are kept. */
-const ownNames = (value: object): string[] => {
+const namesOf = (
+  value: object,
+  list: (value: object) => string[]
+): string[] => {
   try {
-    return Object.getOwnPropertyNames(value)
+    return list(value)
   } catch {
     return []
   }

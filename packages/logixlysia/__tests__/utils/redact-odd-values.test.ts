@@ -286,6 +286,15 @@ describe('redact with an error whose own fields cannot be read', () => {
   })
 })
 
+describe('redact with an object made from an error', () => {
+  test('shows no stack when its own was removed', () => {
+    const made = Object.create(new Error(`password=${SECRET}`)) as Error
+    made.stack = undefined
+
+    expect(redact(made).stack).toBeUndefined()
+  })
+})
+
 describe('redact with an error message that walks to a string', () => {
   test('writes a message that is the error itself as [Circular]', () => {
     const error = new Error('placeholder')

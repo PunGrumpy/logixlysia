@@ -41,6 +41,11 @@ describe('stringifyForLog', () => {
     expect(json).not.toContain('stack')
   })
 
+  test('writes an Error whose name is a symbol without that name', () => {
+    const error = Object.assign(new Error('declined'), { name: Symbol('card') })
+    expect(stringifyForLog({ error })).toBe('{"error":{"message":"declined"}}')
+  })
+
   test('writes the errors an AggregateError holds', () => {
     const failure = new AggregateError(
       [new Error('a', { cause: 'x' }), 'timed out'],

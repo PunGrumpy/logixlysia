@@ -1,8 +1,22 @@
 import { inspect } from 'node:util'
 import type { SinkErrorContext } from '../interfaces'
 import { runHook } from './hook'
+import { stringifyForLog } from './json'
+import { canReadStack } from './stack'
+import { readOrUnserializable } from './unserializable'
 
 const REPORT_INTERVAL_MS = 5000
+/** `inspect` goes no deeper, and a cycle of causes has to end. */
+const MAX_LEVELS = 5
+
+/** `inspect` reads the stack of an error, of its causes and of the errors it holds. */
+const canInspect = (error: unknown, level = 0): boolean =>
+  !(error instanceof Error) ||
+  level >= MAX_LEVELS ||
+  (canReadStack(error) &&
+    [error.cause, (error as AggregateError).errors]
+      .flat()
+      .every(under => canInspect(under, level + 1)))
 
 /**
  * The text a failure prints on stderr. Bun prints an error object with the
@@ -12,7 +26,9 @@ const REPORT_INTERVAL_MS = 5000
  */
 export const describeFailure = (error: unknown): string => {
   try {
-    return inspect(error)
+    return readOrUnserializable(() => canInspect(error)) === false
+      ? stringifyForLog(error)
+      : inspect(error)
   } catch {
     // A reporter must not throw, and a hostile getter makes inspect throw.
     return '<a value that cannot be inspected>'

@@ -69,6 +69,32 @@ describe('a failure report without onError', () => {
     CHILD_PROCESS_TIMEOUT_MS
   )
 
+  // Bun 1.3 dies when it has to write a symbol into the stack of an error.
+  test.concurrent(
+    'an error whose name is a symbol is reported wherever inspect would find it',
+    async () => {
+      const script = `
+      import { createErrorReporter } from './src/utils/report'
+      const named = () => Object.assign(new Error('declined'), { name: Symbol('card') })
+      const failures = [
+        named(),
+        new Error('outer', { cause: new Error('middle', { cause: named() }) }),
+        new AggregateError([new Error('first'), named()], 'outer')
+      ]
+      for (const failure of failures) {
+        createErrorReporter('transport', 'transport failed')(failure)
+      }
+    `
+      const proc = await runScript(script, { cwd: packageRoot })
+
+      expect(proc.exitCode).toBe(0)
+      expect(proc.stderr.match(/transport failed: .*declined/gu)).toHaveLength(
+        3
+      )
+    },
+    CHILD_PROCESS_TIMEOUT_MS
+  )
+
   test('a value that cannot be inspected is still reported', () => {
     const console = spyConsole(['error'])
     try {

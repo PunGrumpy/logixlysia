@@ -1,6 +1,22 @@
 import { isRecord } from './is-record'
 import { readOrUnserializable } from './unserializable'
 
+type ErrorFields = Partial<Record<'message' | 'name' | 'stack', unknown>>
+
+/**
+ * Whether the stack of an error can be read. The runtime writes the name and
+ * message into it on the first read, and when the own names of the error are
+ * listed. When one of the two is a symbol, Bun 1.3 dies there or on the next
+ * read.
+ */
+export const canReadStack = (error: ErrorFields): boolean =>
+  [() => error.name, () => error.message].every(
+    read => typeof readOrUnserializable(read) !== 'symbol'
+  )
+
+export const readStack = (error: ErrorFields): unknown =>
+  canReadStack(error) ? error.stack : undefined
+
 /** How the runtime starts the line of a frame. */
 const FRAME_START = '    at '
 
@@ -13,11 +29,11 @@ export const frameLines = (error: unknown): string[] => {
     return []
   }
   const [name = '', message = '', stack = ''] = [
-    'name',
-    'message',
-    'stack'
-  ].map(key => {
-    const value = readOrUnserializable(() => error[key])
+    () => error.name,
+    () => error.message,
+    () => readStack(error)
+  ].map(read => {
+    const value = readOrUnserializable(read)
     return typeof value === 'string' ? value : ''
   })
   const lines = stack.split('\n')
