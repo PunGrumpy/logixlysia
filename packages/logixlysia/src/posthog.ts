@@ -18,8 +18,6 @@ import type {
 } from './adapters/shared'
 
 const DEFAULT_HOST = 'https://us.i.posthog.com'
-const DEFAULT_EVENT_NAME = 'logixlysia_log'
-const DEFAULT_DISTINCT_ID = 'logixlysia-server'
 
 /** What both factories take from their options. */
 const resolveShared = (
@@ -104,12 +102,12 @@ export const createPostHogTransport = (
     options,
     'createPostHogTransport'
   )
-  const eventName = options.eventName ?? DEFAULT_EVENT_NAME
+  const eventName = options.eventName ?? 'logixlysia_log'
 
   const toEvent = (entry: LogEntry) => {
     const { sessionId, userId } = linkedIds(entry)
     return {
-      distinct_id: userId ?? options.distinctId ?? DEFAULT_DISTINCT_ID,
+      distinct_id: userId ?? options.distinctId ?? 'logixlysia-server',
       event: eventName,
       properties: {
         // PostHog would look up the sender's address, which is the server's,
