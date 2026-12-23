@@ -2312,7 +2312,7 @@ const walker = {
         rules,
         'error'
       )
-      defineOwn('toJSON', () => plain)
+      defineOwn('toJSON', () => (plain === originalError ? newError : plain))
     }
 
     const errorRecord = originalError as unknown as Record<string, unknown>
@@ -2559,6 +2559,11 @@ const walker = {
     }
     const toJsonReturnedItself = plain === value
     if (toJsonReturnedItself) {
+      if (value instanceof Error) {
+        // `walker.error` puts its own copy here, which holds the text a walk
+        // over the enumerable fields would miss.
+        return value
+      }
       return walker.record(
         value as unknown as Record<string, unknown>,
         inProgress,
