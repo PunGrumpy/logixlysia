@@ -1,5 +1,5 @@
 import type { Stats } from 'node:fs'
-import { realpathSync } from 'node:fs'
+import { readlinkSync } from 'node:fs'
 import type { FileHandle } from 'node:fs/promises'
 import { open } from 'node:fs/promises'
 import path from 'node:path'
@@ -95,10 +95,33 @@ const settleCutShort = (
   }
 }
 
-const sinks = new Map<string, FileSink>()
+/**
+ * `name` with its links followed, also to what is not there yet. Links can form
+ * a loop, so it stops after 40 of them, as Linux does.
+ */
+const realPath = (name: string, hops = 40): string => {
+  const parent = path.dirname(name)
+  if (parent === name || hops === 0) {
+    return name
+  }
+  const dir = realPath(parent, hops)
+  const file = path.join(dir, path.basename(name))
+  try {
+    const target = readlinkSync(file)
+    // Joined as text, because a `..` after a link leads out of its target.
+    const next = path.isAbsolute(target) ? target : `${dir}/${target}`
+    return realPath(next, hops - 1)
+  } catch {
+    return file
+  }
+}
+
+const sinks = new Map<string, FileSinkImpl>()
 
 class FileSinkImpl implements FileSink {
-  private readonly filePath: string
+  filePath: string
+  /** Another configured path leads to the same file. */
+  shared = false
   private handle: FileHandle | null = null
   private bytesWritten = 0
   private openedAt = 0
@@ -237,7 +260,7 @@ class FileSinkImpl implements FileSink {
       return
     }
 
-    await ensureDir(path.dirname(this.filePath), options.logDirMode)
+    await ensureDir(path.dirname(this.livePath()), options.logDirMode)
     const handle = await open(this.filePath, 'a', options.logFileMode ?? 0o600)
     let stat: Stats
     try {
@@ -251,6 +274,12 @@ class FileSinkImpl implements FileSink {
     this.rotationFailed = false
     this.openedAt = resolveOpenedAt(stat.birthtimeMs, Date.now())
     this.midLine = await endsInsideLine(this.filePath, stat.size)
+  }
+
+  // Renaming the configured path moves the link when it is one. A second path
+  // to the file would then stay on the old lines, so the file is renamed.
+  private livePath(): string {
+    return this.shared ? realPath(this.filePath) : this.filePath
   }
 
   private shouldRotateNow(
@@ -310,10 +339,13 @@ class FileSinkImpl implements FileSink {
       this.bytesWritten = 0
       this.openedAt = Date.now()
       await handle?.close()
-      const rotated = await rotateFile(this.filePath)
+      const live = this.livePath()
+      const rotated = await rotateFile(live)
       if (rotated) {
+        // The name under which flush() and close() wait for the archive.
+        this.filePath = live
         queueArchive(
-          this.filePath,
+          live,
           rotated,
           rotation,
           options.onRotationError,
@@ -365,16 +397,6 @@ class FileSinkImpl implements FileSink {
   }
 }
 
-/** `dir` with its symlinks followed, as far down as it exists. */
-const realDir = (dir: string): string => {
-  try {
-    return realpathSync(dir)
-  } catch {
-    const parent = path.dirname(dir)
-    return parent === dir ? dir : path.join(realDir(parent), path.basename(dir))
-  }
-}
-
 export const getFileSink = (filePath: string): FileSink => {
   const resolved = path.resolve(filePath)
   const known = sinks.get(resolved)
@@ -382,13 +404,14 @@ export const getFileSink = (filePath: string): FileSink => {
     return known
   }
   // Two sinks on one file lose lines: the one that does not rotate keeps
-  // writing to a file the other compresses and deletes.
-  const real = path.join(
-    realDir(path.dirname(resolved)),
-    path.basename(resolved)
+  // writing to a file the other compresses and deletes. The links are read
+  // again each time, because a rotation may have moved one.
+  const file = realPath(resolved)
+  const other = [...sinks.values()].find(
+    ({ filePath: name }) => realPath(name) === file
   )
-  const sink = sinks.get(real) ?? new FileSinkImpl(resolved)
-  sinks.set(real, sink)
+  const sink = other ?? new FileSinkImpl(resolved)
+  sink.shared = other !== undefined
   sinks.set(resolved, sink)
   return sink
 }
