@@ -13,8 +13,6 @@ import type {
 } from './adapters/shared'
 
 const DEFAULT_URL = 'http://localhost:8123'
-const DEFAULT_DATABASE = 'default'
-const DEFAULT_TABLE = 'logs'
 const IDENTIFIER = /^[A-Za-z0-9_]+$/u
 
 export interface ClickHouseTransportOptions extends BatchTransportOptions {
@@ -119,11 +117,11 @@ export const createClickHouseTransport = (
     options.url ?? envString('CLICKHOUSE_URL') ?? DEFAULT_URL
   )
   const database = validIdentifier(
-    options.database ?? envString('CLICKHOUSE_DATABASE') ?? DEFAULT_DATABASE,
+    options.database ?? envString('CLICKHOUSE_DATABASE') ?? 'default',
     'database'
   )
   const table = validIdentifier(
-    options.table ?? envString('CLICKHOUSE_TABLE') ?? DEFAULT_TABLE,
+    options.table ?? envString('CLICKHOUSE_TABLE') ?? 'logs',
     'table'
   )
   const username = options.username ?? envString('CLICKHOUSE_USERNAME')
@@ -145,19 +143,13 @@ export const createClickHouseTransport = (
     query.set('wait_for_async_insert', waitForAsyncInsert === false ? '0' : '1')
   }
 
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json'
-  }
-  if (username) {
-    headers['X-ClickHouse-User'] = username
-  }
-  if (password) {
-    headers['X-ClickHouse-Key'] = password
-  }
-
   return createAdapterTransport({
     encode: entry => ({ text: toRow(entry) }),
-    headers,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(username && { 'X-ClickHouse-User': username }),
+      ...(password && { 'X-ClickHouse-Key': password })
+    },
     name: 'ClickHouse',
     options,
     url: `${baseUrl}/?${query.toString()}`,
