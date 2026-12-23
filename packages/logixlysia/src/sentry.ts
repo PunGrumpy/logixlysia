@@ -98,7 +98,7 @@ const parseStack = (error: unknown) => {
       frames.push({
         colno: Number(column),
         filename: file,
-        ...(name && { function: name }),
+        function: name,
         in_app: !LIBRARY_FILE.test(file),
         lineno: Number(lineno)
       })
@@ -285,7 +285,7 @@ export const createSentryTransport = (
         level: SENTRY_LEVEL[entry.level],
         timestamp: entry.timestamp.getTime() / 1000,
         trace_id: traceId ?? randomId(),
-        ...(traceId && spanId && { span_id: spanId })
+        ...(traceId && { span_id: spanId })
       })
     }
   }
