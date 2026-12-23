@@ -106,3 +106,23 @@ test('a file that ends inside a line, left by an earlier process, is continued o
     await removeTempDir(dir)
   }
 })
+
+test('the newline that ends a cut line counts toward maxSize', async () => {
+  const dir = await createTempDir()
+  const filePath = path.join(dir, 'app.log')
+  const sink = getFileSink(filePath)
+  const options = { logRotation: { maxSize: 10 } }
+  try {
+    await appendFile(filePath, 'half')
+    await Promise.all([
+      sink.write('first\n', options),
+      sink.write('next\n', options)
+    ])
+    // The first line carries the file to 11 bytes, so the next one goes to a
+    // new file, as it does when the two are written one by one.
+    expect(await readFile(filePath, 'utf-8')).toBe('next\n')
+  } finally {
+    await sink.close()
+    await removeTempDir(dir)
+  }
+})

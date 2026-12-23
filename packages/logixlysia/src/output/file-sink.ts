@@ -182,7 +182,7 @@ class FileSinkImpl implements FileSink {
       maxSize === undefined
         ? Number.POSITIVE_INFINITY
         : parseSize(maxSize) - this.bytesWritten
-    let bytes = 0
+    let bytes = this.midLine ? 1 : 0
     for (const [index, line] of lines.entries()) {
       bytes += Buffer.byteLength(line)
       if (bytes > MAX_WRITE_BYTES && index > 0) {
