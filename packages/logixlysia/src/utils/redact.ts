@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer'
 import { stringifyForLog } from './json'
 import { jobPath, jobUrl, markJobCopy } from './synthetic-request'
 import {
@@ -144,13 +145,14 @@ const withoutNumbers = (name: string): string =>
     .filter(part => part !== '')
     .join('-')
 
-const KEY_SEGMENT_SEPARATOR_REGEX = /[.:[\]]/u
+const KEY_SEGMENT_SEPARATOR_REGEX = /[.:[\]$@]/u
 const INDEX_SEGMENT_REGEX = /^\d*$/u
 
 /**
  * Flattened attributes join with `.` and form or query names with `[ ]`, so
  * only the last segment names the value: `k8s.secret.name` is a name, while
- * `user.password` and `token[0]` hold a secret.
+ * `user.password` and `token[0]` hold a secret. An SQL parameter starts with
+ * `$`, `@` or `:`.
  */
 const leafOfKey = (key: string): string =>
   key
@@ -1372,6 +1374,19 @@ const readToJson = (value: object): unknown => {
   }
 }
 
+/** Whether `value` is a typed array that JSON writes as numbers. A field of its own would come after its items. */
+const holdsOnlyBytes = (value: object): boolean => {
+  if (!ArrayBuffer.isView(value)) {
+    return false
+  }
+  const toJSON = readToJson(value)
+  if (toJSON !== undefined) {
+    return toJSON === Buffer.prototype.toJSON
+  }
+  const last = Object.keys(value).at(-1)
+  return last === undefined || String(Number(last)) === last
+}
+
 /** Longer than any log string; a Proxy can claim any length at all. */
 const MAX_INDEXED_TEXT = 65_536
 
@@ -1428,6 +1443,18 @@ const ERROR_TEXT_KEYS: ReadonlySet<string> = new Set([
   'stack',
   'value'
 ])
+
+/** What a sink reads of an error besides its name, message, stack and own fields. */
+const SINK_ERROR_KEYS = [
+  'cause',
+  'code',
+  'errors',
+  'fix',
+  'internal',
+  'link',
+  'status',
+  'why'
+]
 
 /** Whether a line has an error, thrown or in the context of a log call. */
 const carriesError = ({ context, error }: Record<string, unknown>): boolean => {
@@ -1504,7 +1531,13 @@ class Walk {
         ? this.#errorText(value)
         : redactText(value, this.#rules)
     }
-    if (value === null || typeof value !== 'object') {
+    if (
+      value === null ||
+      (typeof value !== 'object' &&
+        // JSON calls the `toJSON` of a function too.
+        (typeof value !== 'function' ||
+          typeof readToJson(value) !== 'function'))
+    ) {
       return value
     }
     // A revoked Proxy, or one whose traps throw, fails the first type check.
@@ -1562,9 +1595,8 @@ class Walk {
     }
   }
 
-  #contents(value: object, place?: Place): unknown {
-    // The contents of these show only through iteration or toJSON(), so a key
-    // walk would return them unchanged.
+  /** `value` when it is of a class whose contents show only through iteration or `toJSON()`, so a key walk would return it unchanged. */
+  #collection(value: object): unknown {
     if (value instanceof Headers) {
       return redactHeaders(value, this.#rules)
     }
@@ -1586,24 +1618,35 @@ class Walk {
     if (value instanceof Error) {
       return this.#error(value)
     }
-    if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer) {
-      return value
+    return holdsOnlyBytes(value) ? value : undefined
+  }
+
+  #contents(value: object, place?: Place): unknown {
+    const prototype: unknown = Object.getPrototypeOf(value)
+    const isPlain =
+      prototype === Object.prototype || prototype === Array.prototype
+    const collection = isPlain ? undefined : this.#collection(value)
+    if (collection !== undefined) {
+      return collection
     }
     const toJSON = readToJson(value)
     if (toJSON === UNREADABLE) {
       return UNSERIALIZABLE_TEXT
     }
+    let keys: string[] | undefined
     if (typeof toJSON === 'function') {
       const plain = readOrUnserializable(() =>
         (value as { toJSON: () => unknown }).toJSON()
       )
-      return plain === value
-        ? this.#record(value as Record<string, unknown>, place)
-        : this.value(plain, place)
+      if (plain !== value) {
+        return this.value(plain, place)
+      }
+      // A copy that kept it would write the original.
+      keys = Object.keys(value).filter(key => key !== 'toJSON')
     }
     return Array.isArray(value)
       ? this.#array(value, place)
-      : this.#record(value as Record<string, unknown>, place)
+      : this.#record(value as Record<string, unknown>, place, keys)
   }
 
   #array(list: unknown[], place?: Place): unknown[] {
@@ -1635,13 +1678,17 @@ class Walk {
     return this.value(value, place)
   }
 
-  #record(record: Record<string, unknown>, place?: Place): unknown {
+  #record(
+    record: Record<string, unknown>,
+    place?: Place,
+    keys = Object.keys(record)
+  ): unknown {
     const boxed = unboxString(record)
     if (boxed !== undefined) {
       return this.value(boxed, place)
     }
     let isChanged = false
-    const entries = Object.keys(record).map((key): [string, unknown] => {
+    const entries = keys.map((key): [string, unknown] => {
       let value: unknown
       try {
         value = record[key]
@@ -1701,11 +1748,6 @@ class Walk {
     if (stack !== undefined) {
       define('stack', toText(stack, 'error'))
     }
-    if (original instanceof DOMException) {
-      // The console tree reads `.code` on errors, and the prototype's getter
-      // would throw on the copy.
-      define('code', read('code'))
-    }
     const isDefined = new Set(['message', 'name', 'stack'])
     // The copy keeps the class, so JSON would call the class's own method.
     if (typeof readToJson(original) === 'function') {
@@ -1716,7 +1758,11 @@ class Walk {
       const redacted = plain === original ? copy : this.value(plain, 'error')
       define('toJSON', () => redacted)
     }
-    for (const key of ownNames(original)) {
+    // A getter of the class is not an own field, and would run on the copy.
+    const inherited = SINK_ERROR_KEYS.filter(
+      key => readOrUnserializable(() => key in original) === true
+    )
+    for (const key of new Set([...ownNames(original), ...inherited])) {
       if (!isDefined.has(key)) {
         const place = ERROR_TEXT_KEYS.has(key) ? 'error' : undefined
         define(
