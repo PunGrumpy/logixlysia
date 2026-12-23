@@ -1,9 +1,12 @@
 import { describe, expect, test } from 'bun:test'
 import path from 'node:path'
+import { inspect } from 'node:util'
 import { createErrorReporter } from '../../src/utils/report'
+import { sanitizeLogText } from '../../src/utils/sanitize'
 import { CHILD_PROCESS_TIMEOUT_MS } from '../_helpers/child-process'
 import { spyConsole } from '../_helpers/console'
 import { runScript } from '../_helpers/run-script'
+import { seededRandom } from '../_helpers/seeded'
 
 const packageRoot = path.join(import.meta.dir, '..', '..')
 
@@ -11,7 +14,98 @@ const packageRoot = path.join(import.meta.dir, '..', '..')
 // minified build that excerpt is a kilobyte of code before the message.
 const SOURCE_EXCERPT = /^\s*\d+ \| /mu
 
+/** The lines a failure prints on stderr. */
+const reportLines = (failure: unknown): string[] => {
+  const { restore, spies } = spyConsole(['error'])
+  try {
+    createErrorReporter('transport', 'transport failed')(failure)
+    return String(spies.error.mock.calls[0]).split('\n')
+  } finally {
+    restore()
+  }
+}
+
+const INDENT = '    '
+const CLEAR_SCREEN = '\u001B[2J\u001B[H'
+const FORGED_LINE =
+  '2026-12-23T00:00:00.000Z INFO  POST    /admin/login 200 1ms welcome root'
+
+const PIECES = [
+  '\n',
+  '\r',
+  '\t',
+  CLEAR_SCREEN,
+  // This starts an escape sequence as well, and the next four move or hide text.
+  '\u009B2J',
+  '\u0085',
+  '\u2028',
+  '\u202E',
+  '\uFEFF',
+  `\n${FORGED_LINE}`,
+  '\n  └─ user  root',
+  'x'
+]
+
+/** Where the text of a client can be in a failure. */
+const FAILURES_WITH: ((text: string) => unknown)[] = [
+  text => new Error(text),
+  text => Object.assign(new Error('x'), { name: text }),
+  text => Object.assign(new Error('x'), { body: text }),
+  text => new Error('x', { cause: new Error(text) }),
+  text => new AggregateError([new Error(text), text], 'x'),
+  text => text
+]
+
+const failureOf = (seed: number): unknown => {
+  const { pick, upTo } = seededRandom(seed)
+  const failureWith = pick(FAILURES_WITH)
+  return failureWith(
+    Array.from({ length: 1 + upTo(6) }, () => pick(PIECES)).join('')
+  )
+}
+
+const SEEDS = Array.from({ length: 200 }, (_, seed) => seed)
+
 describe('a failure report without onError', () => {
+  test('a log line that a client sent stays inside the report', () => {
+    const [first, second] = reportLines(
+      new TypeError(
+        `"${CLEAR_SCREEN}\n${FORGED_LINE}" cannot be parsed as a URL.`
+      )
+    )
+
+    expect(first).toBe('[logixlysia] transport failed: TypeError: "[2J[H')
+    expect(second).toBe(`${INDENT}${FORGED_LINE}" cannot be parsed as a URL.`)
+  })
+
+  test('no text in a failure forges a line or sends an escape sequence', () => {
+    const forged = SEEDS.filter(seed => {
+      const [first = '', ...rest] = reportLines(failureOf(seed))
+      return !(
+        first.startsWith('[logixlysia] transport failed: ') &&
+        rest.every(line => line.startsWith(INDENT)) &&
+        [first, ...rest].every(
+          line => line === sanitizeLogText(line, Number.POSITIVE_INFINITY)
+        )
+      )
+    })
+
+    expect(forged).toEqual([])
+  })
+
+  test('an ordinary failure reads as inspect prints it, further in', () => {
+    const failure = Object.assign(
+      new TypeError('Unable to connect', {
+        cause: new Error('socket closed '.repeat(200))
+      }),
+      { code: 'ECONNREFUSED', headers: { accept: ['text/html'] } }
+    )
+
+    expect(reportLines(failure).join('\n')).toBe(
+      `[logixlysia] transport failed: ${inspect(failure).replaceAll('\n', `\n${INDENT}`)}`
+    )
+  })
+
   test.concurrent(
     'a failed transport prints its message and stack, not its source',
     async () => {

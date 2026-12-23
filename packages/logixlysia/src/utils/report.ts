@@ -2,10 +2,13 @@ import { inspect } from 'node:util'
 import type { SinkErrorContext } from '../interfaces'
 import { runHook } from './hook'
 import { stringifyForLog } from './json'
+import { sanitizeLogText } from './sanitize'
 import { canReadStack } from './stack'
 import { readOrUnserializable } from './unserializable'
 
 const REPORT_INTERVAL_MS = 5000
+/** Further in than the tree under a log line. */
+const NEXT_LINE = '\n    '
 /** `inspect` goes no deeper, and a cycle of causes has to end. */
 const MAX_LEVELS = 5
 
@@ -23,12 +26,19 @@ const canInspect = (error: unknown, level = 0): boolean =>
  * source lines it was thrown on, and in the minified build those come before
  * the message. `inspect` keeps the message, the stack, the cause and the own
  * properties without them.
+ *
+ * An error often quotes what a client sent, so no line may look like a log line.
  */
 export const describeFailure = (error: unknown): string => {
   try {
-    return readOrUnserializable(() => canInspect(error)) === false
-      ? stringifyForLog(error)
-      : inspect(error)
+    const text =
+      readOrUnserializable(() => canInspect(error)) === false
+        ? stringifyForLog(error)
+        : inspect(error)
+    return text
+      .split('\n')
+      .map(line => sanitizeLogText(line, Number.POSITIVE_INFINITY))
+      .join(NEXT_LINE)
   } catch {
     // A reporter must not throw, and a hostile getter makes inspect throw.
     return '<a value that cannot be inspected>'
