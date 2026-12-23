@@ -204,18 +204,17 @@ const writeRecord = (input: EmitInput): void => {
     )
   }
   if (sinks.hasInternalLogger) {
-    const line =
-      formatContext.consoleFormat === 'json'
-        ? formatJsonLine(level, data, request, precomputed, options)
-        : formatTextLine({
-            data,
-            formatContext,
-            level,
-            options,
-            precomputed,
-            request,
-            store
-          })
+    const line = formatContext.isJson
+      ? formatJsonLine(level, data, request, precomputed, options)
+      : formatTextLine({
+          data,
+          formatContext,
+          level,
+          options,
+          precomputed,
+          request,
+          store
+        })
     consoleForLevel(level)(line)
   }
 }
