@@ -167,7 +167,11 @@ export const logToTransports = (input: LogToTransportsInput): void => {
         time: new Date(loggedAt)
       })
       // A JavaScript transport may return anything, such as what `push()` does.
-      if (typeof result === 'object' && result !== null) {
+      // Only an object or a function can be a promise.
+      if (
+        (typeof result === 'object' && result !== null) ||
+        typeof result === 'function'
+      ) {
         watch(transport, result, onError)
       }
     } catch (error) {

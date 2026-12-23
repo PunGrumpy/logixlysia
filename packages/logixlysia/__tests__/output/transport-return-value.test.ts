@@ -16,11 +16,20 @@ test.concurrent(
           logixlysia({
             config: {
               disableInternalLogger: true,
+              onError: ({ error }) => console.log(error.message),
               showStartupMessage: false,
               transports: [
                 { log: level => lines.push(level) },
                 { log: () => true },
-                { log: () => 'sent' }
+                { log: () => 'sent' },
+                {
+                  log: () => {
+                    const work = Promise.reject(new Error('refused'))
+                    return Object.assign(() => {}, {
+                      then: work.then.bind(work)
+                    })
+                  }
+                }
               ]
             }
           })
@@ -34,7 +43,7 @@ test.concurrent(
     expect({ exitCode, stderr, stdout }).toEqual({
       exitCode: 0,
       stderr: '',
-      stdout: '200 INFO\n'
+      stdout: 'refused\n200 INFO\n'
     })
   },
   CHILD_PROCESS_TIMEOUT_MS
