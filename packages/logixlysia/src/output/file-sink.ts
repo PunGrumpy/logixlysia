@@ -203,6 +203,10 @@ class FileSinkImpl implements FileSink {
     try {
       await this.ensureOpen(options)
       await this.maybeRotate(options, 'interval')
+      if (this.midLine) {
+        // Something cut this file short, so past maxSize it may take no more.
+        await this.maybeRotate(options, 'size')
+      }
       await this.ensureOpen(options)
       const handle = this.handle as FileHandle
       lead = this.midLine ? '\n' : ''
@@ -216,11 +220,13 @@ class FileSinkImpl implements FileSink {
     } catch (error) {
       const written = this.bytesWritten - (writtenBefore ?? this.bytesWritten)
       settleCutShort(batch, written - lead.length, error)
-      return
     }
 
+    // After a failed write too. A file that was cut short past maxSize takes no
+    // more lines, so waiting for a write that works would never rotate it.
     await this.maybeRotate(options, 'size')
 
+    // Does nothing to the lines that a failed write has settled.
     for (const resolver of batch.resolvers) {
       resolver.resolve()
     }
