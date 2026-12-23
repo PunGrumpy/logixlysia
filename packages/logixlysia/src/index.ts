@@ -295,6 +295,8 @@ interface RequestRecord {
   requestId?: ChosenRequestId
   /** What the handler returned, which the wrap cannot read off the response. */
   returned?: unknown
+  /** It is a `Response` with a stored body, sent as a stream of events. */
+  returnedStored?: boolean
   scopeOpen: boolean
   seenByWrap: boolean
   /** Elysia 1.4 also names it for a request it did not receive. */
@@ -336,6 +338,26 @@ const responseStatus = (response: unknown, missing: number): number =>
 const UI_MESSAGE_STREAM_HEADER = 'x-vercel-ai-ui-message-stream'
 
 /**
+ * Whether a response with these headers is sent as a live stream of events.
+ * Elysia adds what only `setHeaders` has.
+ */
+const isLive = (
+  headers: Headers,
+  setHeaders: ResponseSet['headers'] | Headers = {}
+): boolean => {
+  const sent = (name: string): unknown =>
+    headers.get(name) ??
+    (setHeaders instanceof Headers ? setHeaders.get(name) : setHeaders[name]) ??
+    undefined
+  const type = String(sent('content-type')).toLowerCase()
+  return (
+    type.startsWith('text/event-stream') ||
+    type.startsWith('application/x-ndjson') ||
+    sent(UI_MESSAGE_STREAM_HEADER) !== undefined
+  )
+}
+
+/**
  * The body of a response sent as a live stream of events, whose end is the
  * end of the request. A JSON or HTML response never matches, nor does a file
  * or text sent under one of these types. Their `body` is never read, so the
@@ -346,15 +368,11 @@ const liveStreamBody = (
   response: Response
 ): ReadableStream<Uint8Array> | undefined => {
   const { headers } = response
-  if (headers.has('content-encoding')) {
-    return
-  }
-  const type = headers.get('content-type')?.toLowerCase() ?? ''
-  const live =
-    type.startsWith('text/event-stream') ||
-    type.startsWith('application/x-ndjson') ||
-    headers.has(UI_MESSAGE_STREAM_HEADER)
-  if (!live || holdsStoredBody(response)) {
+  if (
+    headers.has('content-encoding') ||
+    !isLive(headers) ||
+    holdsStoredBody(response)
+  ) {
     return
   }
   const { body } = response
@@ -1619,7 +1637,11 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
         }
         // Elysia 2 hands an `sse()` body over before its first pull, and a
         // later hook can have put another body in the place of that one.
-        if (sendsBody && response instanceof Response) {
+        if (
+          sendsBody &&
+          response instanceof Response &&
+          !record.returnedStored
+        ) {
           const live = liveStreamBody(response)
           if (live) {
             return finishWhenBodyEnds(request, record, response, live)
@@ -1733,6 +1755,10 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
         return
       }
       record.returned = handled
+      record.returnedStored =
+        handled instanceof Response &&
+        isLive(handled.headers, set.headers) &&
+        holdsStoredBody(handled)
       const sent = asStatusResponse(handled)?.response ?? handled
       if (isOneTimeBody(sent) && !Object.isFrozen(sent)) {
         followBody(request, record, sent)

@@ -1,8 +1,8 @@
-import { afterAll, beforeAll, expect, test } from 'bun:test'
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { Elysia, file } from 'elysia'
-import type { Context } from 'elysia'
+import type { AnyElysia, Context } from 'elysia'
 import { logixlysia } from '../../src'
 import { createMemoryTransport } from '../../src/testing'
 import { createTempDir, removeTempDir } from '../_helpers/tmp'
@@ -68,22 +68,12 @@ for (const [index, [, handler]] of HANDLERS.entries()) {
   routes.get(`/${index}`, handler)
 }
 
-const memory = createMemoryTransport()
-const bare = new Elysia().use(routes).listen(0)
-const logged = new Elysia()
-  .use(
-    logixlysia({ config: { transports: [memory], useTransportsOnly: true } })
-  )
-  .use(routes)
-  .listen(0)
-
 beforeAll(async () => {
   dir = await createTempDir()
   await writeFile(storedFile(), TEXT)
 })
 
 afterAll(async () => {
-  await Promise.all([bare.stop(true), logged.stop(true)])
   await removeTempDir(dir)
 })
 
@@ -106,14 +96,40 @@ const answersOf = (app: Pick<Elysia, 'server'>, route: string) =>
     })
   )
 
-test.each(
-  HANDLERS.map(([name], index): [string, string] => [name, `${index}`])
-)(
-  'the client gets the answer it gets without the plugin: %s',
-  async (_name, route) => {
-    memory.clear()
+// Elysia builds a new `Response` when `set.headers` holds a header.
+describe.each<[string, (app: AnyElysia) => AnyElysia]>([
+  ['no other header', app => app],
+  [
+    'a header from a hook',
+    app =>
+      app.onAfterHandle(({ set }) => {
+        set.headers['x-frame-options'] = 'DENY'
+      })
+  ]
+])('with %s', (_headers, withHeaders) => {
+  const memory = createMemoryTransport()
+  const bare = withHeaders(new Elysia()).use(routes).listen(0)
+  const logged = withHeaders(
+    new Elysia().use(
+      logixlysia({ config: { transports: [memory], useTransportsOnly: true } })
+    )
+  )
+    .use(routes)
+    .listen(0)
 
-    expect(await answersOf(logged, route)).toEqual(await answersOf(bare, route))
-    expect(memory.records).toHaveLength(REQUESTS.length)
-  }
-)
+  afterAll(() => Promise.all([bare.stop(true), logged.stop(true)]))
+
+  test.each(
+    HANDLERS.map(([name], index): [string, string] => [name, `${index}`])
+  )(
+    'the client gets the answer it gets without the plugin: %s',
+    async (_name, route) => {
+      memory.clear()
+
+      expect(await answersOf(logged, route)).toEqual(
+        await answersOf(bare, route)
+      )
+      expect(memory.records).toHaveLength(REQUESTS.length)
+    }
+  )
+})
