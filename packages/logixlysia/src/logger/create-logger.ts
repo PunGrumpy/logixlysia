@@ -9,6 +9,7 @@ import { aggregatedErrors, errorBudget, firstErrors } from '../utils/json'
 import type { ErrorBudget } from '../utils/json'
 import type { LoggedRequest } from '../utils/redact'
 import { sanitizeLogText } from '../utils/sanitize'
+import { frameLines } from '../utils/stack'
 import { STATUS_TEXT } from '../utils/status-text'
 import { CIRCULAR_TEXT, UNSERIALIZABLE_TEXT } from '../utils/unserializable'
 
@@ -609,8 +610,8 @@ const frameLocation = (line: string): string | undefined => {
 }
 
 /** The first `path:line:col` outside node_modules and the runtime, or undefined. */
-const thrownAt = (stack: string): string | undefined => {
-  for (const line of stack.split('\n')) {
+const thrownAt = (error: unknown): string | undefined => {
+  for (const line of frameLines(error)) {
     const location = frameLocation(line)
     if (location !== undefined && !isInternalFrame(location)) {
       return relativeToCwd(location)
@@ -635,14 +636,6 @@ const isErrorLike = (value: unknown): value is ErrorLike =>
   typeof value.message === 'string' &&
   (value instanceof Error ||
     ('name' in value && typeof value.name === 'string'))
-
-const stackLocation = (error: unknown): string | undefined => {
-  const stack =
-    typeof error === 'object' && error !== null && 'stack' in error
-      ? error.stack
-      : undefined
-  return typeof stack === 'string' ? thrownAt(stack) : undefined
-}
 
 const readCause = (error: unknown): unknown =>
   typeof error === 'object' && error !== null && 'cause' in error
@@ -695,7 +688,7 @@ const collectCauseEntries = (
       sanitizeLogText(`${name}: ${cause.message}`),
       CAUSE_SEPARATOR
     ])
-    const at = stackLocation(cause)
+    const at = thrownAt(cause)
     if (at !== undefined) {
       entries.push([
         `${CAUSE_INDENT.repeat(level + 1)}at`,
@@ -718,7 +711,7 @@ const collectStructuredErrorEntries = (
   if (safeMessage && safeMessage !== mainLineMessage) {
     entries.push(['error', safeMessage])
   }
-  const at = stackLocation(error)
+  const at = thrownAt(error)
   if (at !== undefined) {
     entries.push(['error.at', sanitizeLogText(at, MAX_LOCATION_LENGTH)])
   }

@@ -22,6 +22,7 @@ import type {
 import { traceIds } from './adapters/trace-ids'
 import type { LogLevel } from './interfaces'
 import { onlyReads } from './utils/shared-text'
+import { frameLines } from './utils/stack'
 
 const MILLIS_PER_SECOND = 1000
 const TRACE_ID_BYTES = 16
@@ -114,9 +115,9 @@ interface SentryFrame {
 }
 
 /** The innermost 50 frames, oldest first, as Sentry wants them. Lines that are not frames, or are too long to be, are skipped. */
-const parseStack = (stack: string): SentryFrame[] => {
+const parseStack = (error: unknown): SentryFrame[] => {
   const frames: SentryFrame[] = []
-  for (const line of stack.split('\n')) {
+  for (const line of frameLines(error)) {
     if (line.length > MAX_STACK_LINE_LENGTH) {
       continue
     }
@@ -279,8 +280,7 @@ export const createSentryTransport = (
 
   const eventEnvelope = (entry: LogEntry): string => {
     const eventId = crypto.randomUUID().replaceAll('-', '')
-    const stack = stringAt(entry.meta, 'error.stack')
-    const frames = stack ? parseStack(stack) : []
+    const frames = parseStack(entry.meta.error)
     const method = stringAt(entry.meta, 'request.method')
     const url = stringAt(entry.meta, 'request.url')
     const transaction = transactionOf(
