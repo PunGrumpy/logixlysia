@@ -92,7 +92,7 @@ const rememberFailure = (ws: WebSocketLike, error: unknown): void => {
 /**
  * Whether a hook of this socket logged the failure on a line of its own. Elysia
  * also hands it to the plugin's `onError` with the upgrade request: before that
- * is answered for an `open` hook, and long after for any other.
+ * is answered when an `open` hook throws at once, and after it otherwise.
  */
 export const isLoggedFailure = (upgrade: Request, error: unknown): boolean => {
   const logged = loggedFailures.get(upgrade)
