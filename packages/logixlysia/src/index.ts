@@ -384,6 +384,16 @@ const readerOf = (
 }
 
 /**
+ * Whether Bun can send `chunk`. It ends the response at any other one, and
+ * before 1.4 it neither reads nor cancels the stream after that.
+ */
+const isTextOrBytes = (chunk: unknown): boolean =>
+  typeof chunk === 'string' ||
+  types.isStringObject(chunk) ||
+  types.isAnyArrayBuffer(chunk) ||
+  ArrayBuffer.isView(chunk)
+
+/**
  * Passes what `reader` gives through unchanged and calls `onEnd` once, when
  * it ends, fails or is cancelled.
  */
@@ -419,6 +429,13 @@ const observeBody = (
         end()
         controller.close()
         return
+      }
+      if (!isTextOrBytes(next.value)) {
+        end(
+          new TypeError(
+            `The response stream sent a chunk of type ${typeof next.value}, which is neither text nor bytes`
+          )
+        )
       }
       controller.enqueue(next.value)
     }
