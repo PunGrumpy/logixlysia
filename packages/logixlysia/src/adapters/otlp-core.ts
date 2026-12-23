@@ -105,6 +105,7 @@ const traceFields = (meta: Record<string, unknown>) => {
 
 const INT64_DIGITS = /^\d+$/u
 
+/** `createAdapterTransport` checks the values, so any other reply counts as nothing rejected. */
 interface ExportLogsReply {
   partialSuccess?: {
     errorMessage?: string
