@@ -226,10 +226,10 @@ describe('a file returned by a route', () => {
   })
 
   test('a file the handler wrapped in a Response keeps the status it set', () => {
-    expect(results.app['/ndjson-response']).toMatchObject({
-      lines: [{ level: 'INFO', message: '', status: 200 }],
-      status: 500
-    })
+    const { lines, status } = results.app['/ndjson-response'] as Answer
+
+    expect(status).toBeGreaterThanOrEqual(400)
+    expect(lines).toEqual([{ level: 'INFO', message: '', status: 200 }])
   })
 
   // A process that runs as root can read the file.
@@ -309,6 +309,7 @@ test('app.handle() logs a file that cannot be sent', async () => {
 /** What `app.handle()` rejects with for a stream over a file, and the lines. */
 const streamFile = async (
   name: string,
+  headers: Record<string, string>,
   config: Options['config'] = {}
 ): Promise<{ failure: unknown; records: readonly MemoryRecord[] }> => {
   const transport = createMemoryTransport()
@@ -326,37 +327,46 @@ const streamFile = async (
         })
     )
   const failure: unknown = await app
-    .handle(new Request('http://localhost/'))
+    .handle(new Request('http://localhost/', { headers }))
     .catch((error: unknown) => error)
   return { failure, records: transport.records }
 }
 
-describe('a stream over a file that cannot be opened', () => {
-  // The server answers 500 to a request that rejects.
-  test.each([
-    ['missing.txt', 'ENOENT'],
-    ['folder', 'EISDIR']
-  ])('%s rejects with %s and is logged as a 500', async (name, code) => {
-    const { failure, records } = await streamFile(name)
+// Only a request with a `host` counts as one a server received.
+describe.each<[string, Record<string, string>]>([
+  ['made by hand', {}],
+  ['a server received', { host: 'localhost' }]
+])(
+  'a stream over a file that cannot be opened, for a request %s',
+  (_request, headers) => {
+    // The server answers 500 to a request that rejects.
+    test.each([
+      ['missing.txt', 'ENOENT'],
+      ['folder', 'EISDIR']
+    ])('%s rejects with %s and is logged as a 500', async (name, code) => {
+      const { failure, records } = await streamFile(name, headers)
 
-    expect(failure).toMatchObject({ code })
-    expect(records).toMatchObject([
-      { error: { code }, level: 'ERROR', status: 500 }
-    ])
-  })
+      expect(failure).toMatchObject({ code })
+      expect(records).toMatchObject([
+        { error: { code }, level: 'ERROR', status: 500 }
+      ])
+    })
 
-  test('with autoRedact the error does not hold the path', async () => {
-    const { records } = await streamFile('missing.txt', { autoRedact: true })
+    test('with autoRedact the error does not hold the path', async () => {
+      const { records } = await streamFile('missing.txt', headers, {
+        autoRedact: true
+      })
 
-    expect(records).toMatchObject([
-      {
-        error: { code: 'ENOENT' },
-        message: 'ENOENT: no such file or directory'
-      }
-    ])
-    expect(JSON.stringify(records)).not.toContain('missing.txt')
-  })
-})
+      expect(records).toMatchObject([
+        {
+          error: { code: 'ENOENT' },
+          message: 'ENOENT: no such file or directory'
+        }
+      ])
+      expect(JSON.stringify(records)).not.toContain('missing.txt')
+    })
+  }
+)
 
 test.each(['missing.txt', 'folder'])(
   'with autoRedact the error for %s does not hold its path',

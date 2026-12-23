@@ -47,8 +47,17 @@ const logTo = (transport: MemoryTransport) =>
     }
   })
 
-const answer = ({ params }: { params: { id: string; kind: string } }) =>
-  BODIES[params.kind]?.(params.id)
+/**
+ * Elysia awaits a handler only when its source returns a call. This one returns
+ * a variable, read twice so that Bun does not put the call in its place.
+ */
+const answer = ({ params }: { params: { id: string; kind: string } }) => {
+  const body = BODIES[params.kind]?.(params.id)
+  if (body === undefined) {
+    throw new Error(`There is no body named ${params.kind}`)
+  }
+  return body
+}
 
 /** Where the hooks of the plugin run without its wrap on Elysia 1.4. */
 const PLACES = {
@@ -163,17 +172,29 @@ test('the cleanup of a cancelled body logs to its own request', async () => {
 })
 
 test('an iterator that answers many requests is changed once', async () => {
-  const shared = {
-    [Symbol.asyncIterator]: () => shared,
-    next: () => Promise.resolve({ done: true, value: undefined })
+  // Elysia sends an iterator that is a plain object as JSON.
+  class SharedIterator {
+    readonly name = 'the shared iterator'
+    next = () => {
+      say(this.name)
+      return Promise.resolve({ done: true, value: undefined })
+    };
+    [Symbol.asyncIterator] = () => this
   }
+  const shared = new SharedIterator()
+  const memory = createMemoryTransport()
   const app = new Elysia({ aot: false })
-    .use(logTo(createMemoryTransport()))
-    .get('/', () => shared)
+    .use(logTo(memory))
+    .get('/:id', () => shared)
 
-  await app.handle(get('/'))
+  await app.handle(get('/1'))
   const { next } = shared
-  await app.handle(get('/'))
+  await app.handle(get('/2'))
 
   expect(shared.next).toBe(next)
+  expect(
+    memory
+      .filter(({ message }) => message.startsWith('body of'))
+      .map(({ path }) => path)
+  ).toEqual(['/1', '/2'])
 })
