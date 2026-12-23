@@ -6,8 +6,6 @@ import {
 } from './unserializable'
 
 const MAX_DEPTH = 64
-const UNSERIALIZABLE = `"${UNSERIALIZABLE_TEXT}"`
-
 const MAX_LISTED_ERRORS = 10
 
 /**
@@ -128,21 +126,13 @@ const readChildren = (shape: object): object => {
   )
 }
 
-interface OpenLevel {
-  origin: unknown
-  plain: unknown
-}
-
 /**
  * True when plain `JSON.stringify` writes `value` as the replacer below
  * would: no BigInt, Error, Map, Set, custom `toJSON`, cycle or deep nesting.
  */
 const isPlainJson = (value: unknown, ancestors: object[]): boolean => {
-  if (typeof value === 'bigint') {
-    return false
-  }
   if (typeof value !== 'object' || value === null || value instanceof Date) {
-    return true
+    return typeof value !== 'bigint'
   }
   if (
     ancestors.length >= MAX_DEPTH - 1 ||
@@ -188,11 +178,8 @@ export const unboxPrimitive = (value: object): unknown => {
   try {
     // Reading the tag runs a Symbol.toStringTag getter or a Proxy trap, and
     // valueOf throws for an object that only claims the tag: neither is a box.
-    const valueOf = BOX_VALUE_OF[Object.prototype.toString.call(value)]
-    if (valueOf === undefined) {
-      return undefined
-    }
-    primitive = valueOf.call(value)
+    const tag = Object.prototype.toString.call(value)
+    primitive = BOX_VALUE_OF[tag]?.call(value)
   } catch {
     return undefined
   }
@@ -212,8 +199,8 @@ export const unboxPrimitive = (value: object): unknown => {
  * it threw.
  */
 const stringifyWithReplacer = (value: unknown, isolate: boolean): string => {
-  const levels: OpenLevel[] = []
-  const seen = new Set<unknown>()
+  /** The objects around the one at hand, each with what is written for it. */
+  const levels: { origin: object; plain: object }[] = []
   const budget = errorBudget()
   return (
     JSON.stringify(
@@ -230,10 +217,8 @@ const stringifyWithReplacer = (value: unknown, isolate: boolean): string => {
         if (typeof current !== 'object' || current === null) {
           return current
         }
-        while (levels.length > 0 && levels.at(-1)?.plain !== this) {
-          seen.delete(levels.pop()?.origin)
-        }
-        if (seen.has(current)) {
+        levels.length = levels.findLastIndex(({ plain }) => plain === this) + 1
+        if (levels.some(({ origin }) => origin === current)) {
           return CIRCULAR_TEXT
         }
         if (levels.length >= MAX_DEPTH) {
@@ -245,14 +230,12 @@ const stringifyWithReplacer = (value: unknown, isolate: boolean): string => {
           if (primitive !== undefined) {
             return primitive
           }
-          plain = isolate
-            ? readChildren(toJsonShape(current, budget))
-            : toJsonShape(current, budget)
+          const shape = toJsonShape(current, budget)
+          plain = isolate ? readChildren(shape) : shape
         } catch {
           return UNSERIALIZABLE_TEXT
         }
         levels.push({ origin: current, plain })
-        seen.add(current)
         return plain
       }
     ) ?? ''
@@ -290,6 +273,6 @@ export const stringifyForLog = (value: unknown): string => {
   try {
     return stringifyWithReplacer(value, true)
   } catch {
-    return UNSERIALIZABLE
+    return JSON.stringify(UNSERIALIZABLE_TEXT)
   }
 }
