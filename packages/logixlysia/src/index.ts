@@ -332,11 +332,6 @@ const streamFailure = (thrown: unknown): unknown =>
 const responseStatus = (response: unknown, missing: number): number =>
   response instanceof Response ? response.status : missing
 
-const isEventStream = (response: unknown): boolean =>
-  response instanceof Response &&
-  (response.headers.get('content-type')?.startsWith('text/event-stream') ??
-    false)
-
 /** Set by the AI SDK's `toUIMessageStreamResponse()`. */
 const UI_MESSAGE_STREAM_HEADER = 'x-vercel-ai-ui-message-stream'
 
@@ -498,6 +493,14 @@ const isGeneratorObject = (
   value !== null &&
   typeof (value as { next?: unknown }).next === 'function' &&
   (Symbol.asyncIterator in value || Symbol.iterator in value)
+
+/**
+ * Whether no other request can answer with this iterator. Elysia 2 hands the
+ * hooks a branch of the generator, which is an object without a prototype.
+ */
+const isOneTimeBody = (value: unknown): value is AsyncIterator<unknown> =>
+  types.isGeneratorObject(value) ||
+  (isGeneratorObject(value) && Object.getPrototypeOf(value) === null)
 
 /**
  * Elysia uses a `ReadableStream` yielded first as the whole body and never
@@ -757,11 +760,6 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
   const records = new WeakMap<Request, RequestRecord>()
   const previousBySet = new WeakMap<object, RequestRecord>()
   const instance = Symbol('logixlysia')
-  const scope = parentScope()
-  // Elysia 2 builds an `sse()` response before the body's first pull. 1.x
-  // reads the first value first, so there an unread event stream is a body
-  // a mapResponse put in place of the wrapped one.
-  const buildsSseBeforePull = scope !== 'scoped'
   const openRecord = (request: Request): RequestRecord => {
     const existing = records.get(request)
     if (existing) {
@@ -1255,16 +1253,42 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       Symbol.asyncIterator in response
         ? wrapAsyncStream(record, response, runInScope, onSettled)
         : wrapSyncStream(record, response, runInScope, onSettled)
-    // Elysia reads markers off the generator object itself: `sse(generator)`
-    // sets the one that selects event-stream framing. Elysia 2 hands over a
-    // tee branch whose iterator methods are own properties, and copying
-    // those would route every pull around the wrapper.
+    // Elysia reads markers off the iterator itself: `sse(iterator)` sets the
+    // one that selects event-stream framing.
     for (const key of Object.keys(response)) {
       if (!ITERATOR_METHODS.has(key)) {
         Reflect.set(wrapper, key, Reflect.get(response, key))
       }
     }
     return wrapper
+  }
+
+  /**
+   * Follows a body through methods of its own. A wrapper would have to be
+   * returned from the hook, and Elysia 2 then skips the app's later hooks.
+   */
+  const followBody = (
+    request: Request,
+    record: RequestRecord,
+    source: AsyncIterator<unknown>
+  ): void => {
+    const own = {
+      next: source.next.bind(source),
+      return: source.return?.bind(source),
+      throw: source.throw?.bind(source)
+    }
+    const wrapper = wrapStream(request, record, {
+      ...own,
+      [Symbol.asyncIterator in source ? Symbol.asyncIterator : Symbol.iterator]:
+        () => own
+    }) as AsyncGenerator
+    for (const method of ['next', 'return', 'throw'] as const) {
+      Reflect.defineProperty(source, method, {
+        configurable: true,
+        value: wrapper[method].bind(wrapper),
+        writable: true
+      })
+    }
   }
 
   /**
@@ -1583,18 +1607,18 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
         if (
           sendsBody &&
           record.phase === 'streaming' &&
-          (record.streamPulled ||
-            (buildsSseBeforePull && isEventStream(response))) &&
+          record.streamPulled &&
           record.error === undefined &&
           !request.signal.aborted
         ) {
           // The body is still being produced; the stream wrapper finishes it.
           // A recorded error means Elysia failed to build the stream after
           // its first pull and answered with an error response instead.
-          // Elysia 2 hands an `sse()` body over before its first pull.
           record.streamStatus = responseStatus(response, missingStatus)
           return response
         }
+        // Elysia 2 hands an `sse()` body over before its first pull, and a
+        // later hook can have put another body in the place of that one.
         if (sendsBody && response instanceof Response) {
           const live = liveStreamBody(response)
           if (live) {
@@ -1709,18 +1733,13 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
         return
       }
       record.returned = handled
-      const sent = asStatusResponse(handled)?.response
-      // Only a real generator: Elysia sends some iterators written by hand as
-      // JSON. The wrapper goes into the result the app returned, because a
-      // value returned from here makes Elysia 2 skip the app's later hooks.
-      if (types.isGeneratorObject(sent) && !Object.isFrozen(handled)) {
-        Reflect.set(
-          handled as object,
-          'response',
-          wrapStream(request, record, sent)
-        )
+      const sent = asStatusResponse(handled)?.response ?? handled
+      if (isOneTimeBody(sent) && !Object.isFrozen(sent)) {
+        followBody(request, record, sent)
         return
       }
+      // An iterator written by hand can answer several requests, so each gets
+      // a wrapper. Not inside `status()`: Elysia sends some of them as JSON.
       const wrapped = wrapStream(request, record, handled)
       if (wrapped !== undefined) {
         return wrapped
@@ -1791,7 +1810,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
         setStatus === DEFAULT_STATUS && early ? early.status : setStatus
       finishUnwrapped(request, record, set, status, early?.headers)
     })
-    .as(scope) as Logixlysia<TFields>
+    .as(parentScope()) as Logixlysia<TFields>
 
   // Elysia 2 keeps state off the instance, and `plugin.store.pino` is how an
   // app reaches pino outside a handler.

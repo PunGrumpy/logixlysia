@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { Elysia, sse, status } from 'elysia'
+import type { AnyElysia } from 'elysia'
 import { logixlysia, useLogger as currentLogger } from '../../src'
 import { createMemoryTransport } from '../../src/testing'
 import type { MemoryTransport } from '../../src/testing'
@@ -194,6 +195,51 @@ describe('a generator inside status()', () => {
     expect(memory.records).toMatchObject([{ level: 'INFO', status: 201 }])
   })
 })
+
+const EVENTS = 'data: closed for maintenance\n\n'
+const asEvents = (body: BodyInit): Response =>
+  new Response(body, { headers: { 'content-type': 'text/event-stream' } })
+
+const replaced: Record<string, () => unknown> = {
+  'a generator': () => generate(() => {}),
+  'a generator inside status()': () => status(201, generate(() => {}) as never),
+  'an sse() generator': () => sse(generate(() => {}))
+}
+
+const replacements: Record<string, () => Response> = {
+  'an event stream': () => asEvents(new Blob([EVENTS]).stream()),
+  'text sent as an event stream': () => asEvents(EVENTS)
+}
+
+const hooks: Record<string, (answer: () => Response) => AnyElysia> = {
+  afterHandle: answer => new Elysia().onAfterHandle(answer).as('global'),
+  mapResponse: answer => new Elysia().mapResponse(answer).as('global')
+}
+
+test.each(
+  Object.keys(replaced).flatMap(body =>
+    Object.keys(hooks).flatMap(hook =>
+      Object.keys(replacements).map(
+        replacement => [hook, replacement, body] as const
+      )
+    )
+  )
+)(
+  'a later %s hook that sends %s in place of %s gets one line',
+  async (hook, replacement, body) => {
+    const memory = createMemoryTransport()
+    const app = new Elysia()
+      .use(logTo(memory))
+      .use(hooks[hook]?.(replacements[replacement] as () => Response) as never)
+      .get('/', replaced[body] as () => never)
+
+    const answer = await answerOf(app)
+    await memory.waitFor(() => true)
+
+    expect(answer.body).toBe(EVENTS)
+    expect(memory.records).toHaveLength(1)
+  }
+)
 
 test('an iterator written by hand inside status() gets the answer it got', async () => {
   const bare = await answerOf(new Elysia().get('/', handWritten))
