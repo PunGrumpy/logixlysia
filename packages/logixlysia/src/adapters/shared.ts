@@ -1027,11 +1027,7 @@ export const createBatchQueue = (input: {
   }
 
   const setCallers = (count: number): void => {
-    const held = callers > 0
     callers = count
-    if (held === callers > 0) {
-      return
-    }
     for (const sleeper of sleeping) {
       if (callers > 0) {
         sleeper.ref?.()
