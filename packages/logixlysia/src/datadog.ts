@@ -71,7 +71,11 @@ const trimCandidate = (
   size: jsonBytes(key) + 2 + jsonBytes(value)
 })
 
-/** The fields of an event, and of the objects in it, that can go; largest first. */
+/**
+ * The fields of an event, and of the objects in it, that can go; largest first.
+ * The objects are those of `entry.meta`. Each read of it is a new copy, so a
+ * field that goes from one is missing nowhere else.
+ */
 const trimCandidates = (event: Record<string, unknown>) =>
   Object.entries(event)
     .filter(
