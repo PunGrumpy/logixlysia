@@ -25,7 +25,6 @@ import { stringifyForLog } from './utils/json'
 import { cutTo } from './utils/sanitize'
 
 const DEFAULT_SITE = 'datadoghq.com'
-const DEFAULT_SOURCE = 'logixlysia'
 
 /** Datadog's documented limit on logs per request. */
 const MAX_ENTRIES_PER_REQUEST = 1000
@@ -346,7 +345,7 @@ export const createDatadogTransport = (
   const site = checkSite(options.site ?? envString('DD_SITE') ?? DEFAULT_SITE)
   const configuredService = options.service ?? envString('DD_SERVICE')
   const hostname = options.hostname ?? envString('DD_HOSTNAME')
-  const source = options.source ?? DEFAULT_SOURCE
+  const source = options.source ?? 'logixlysia'
   const { ddtags, hasCommit } = renderTags(options.tags)
   const { maxEntriesPerRequest } = options
 
@@ -369,51 +368,38 @@ export const createDatadogTransport = (
   }
 
   const toEvent = (entry: LogEntry): Record<string, unknown> => {
+    const { meta } = entry
+    const { error, status } = meta
+    const { spanId, traceId } = traceIds(meta)
+    const tags = recordTags(meta)
+    const userId = idValue(getPath(meta, USER_ID_PATH))
     const event: Record<string, unknown> = {
-      ...entry.meta,
+      ...meta,
       ddsource: source,
       message: defaultBody(entry),
-      service: configuredService ?? recordService(entry) ?? DEFAULT_SOURCE,
+      service: configuredService ?? recordService(entry) ?? 'logixlysia',
       status: entry.level.toLowerCase(),
-      timestamp: entry.timestamp.toISOString()
+      timestamp: entry.timestamp.toISOString(),
+      ...(traceId && { trace_id: traceId }),
+      ...(traceId && spanId && { span_id: spanId }),
+      // Error Tracking skips an error log with neither error.kind nor
+      // error.stack, so a client error gets no kind.
+      ...(entry.level === 'ERROR' &&
+        !isClientError(errorStatus(meta)) &&
+        isPlainObject(error) &&
+        error.kind === undefined && {
+          error: {
+            ...error,
+            kind: (typeof error.name === 'string' && error.name) || 'Error'
+          }
+        }),
+      ...(tags && { ddtags: tags }),
+      ...(hostname && { hostname }),
+      ...(typeof status === 'number' && { http: { status_code: status } }),
+      ...(userId && meta.usr === undefined && { usr: { id: userId } })
     }
-    const { spanId, traceId } = traceIds(entry.meta)
-    if (traceId) {
-      event.trace_id = traceId
-      if (spanId) {
-        event.span_id = spanId
-      } else {
-        delete event.span_id
-      }
-    }
-    const { error } = entry.meta
-    // Error Tracking skips an error log with neither error.kind nor error.stack,
-    // so a client error gets no kind.
-    if (
-      entry.level === 'ERROR' &&
-      !isClientError(errorStatus(entry.meta)) &&
-      isPlainObject(error) &&
-      error.kind === undefined
-    ) {
-      const kind =
-        typeof error.name === 'string' && error.name !== ''
-          ? error.name
-          : 'Error'
-      event.error = { ...error, kind }
-    }
-    const eventTags = recordTags(entry.meta)
-    if (eventTags) {
-      event.ddtags = eventTags
-    }
-    if (hostname) {
-      event.hostname = hostname
-    }
-    if (typeof entry.meta.status === 'number') {
-      event.http = { status_code: entry.meta.status }
-    }
-    const userId = idValue(getPath(entry.meta, USER_ID_PATH))
-    if (userId !== undefined && event.usr === undefined) {
-      event.usr = { id: userId }
+    if (traceId && !spanId) {
+      delete event.span_id
     }
     return event
   }
@@ -442,12 +428,9 @@ export const createDatadogTransport = (
     options: {
       ...options,
       // Anything but a large integer is left for the shared check to reject.
-      maxEntriesPerRequest:
-        maxEntriesPerRequest !== undefined &&
-        Number.isInteger(maxEntriesPerRequest) &&
-        maxEntriesPerRequest > MAX_ENTRIES_PER_REQUEST
-          ? MAX_ENTRIES_PER_REQUEST
-          : maxEntriesPerRequest
+      maxEntriesPerRequest: Number.isInteger(maxEntriesPerRequest)
+        ? Math.min(Number(maxEntriesPerRequest), MAX_ENTRIES_PER_REQUEST)
+        : maxEntriesPerRequest
     },
     url: `https://http-intake.logs.${site}/api/v2/logs`,
     write: records => `[${jsonItems(records)}]`
