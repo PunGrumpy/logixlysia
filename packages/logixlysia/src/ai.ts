@@ -196,30 +196,43 @@ type AILog = Pick<RequestScopedLogger, 'info' | 'mergeContext' | 'warn'>
 /** A logger, or a function that returns the one for the current call. */
 type AILogSource = AILog | (() => AILog)
 
-const recordNothing = (): void => {
-  // The resolver gave no logger, so the call is not recorded.
-}
-
-const NO_LOG: AILog = {
-  info: recordNothing,
-  mergeContext: recordNothing,
-  warn: recordNothing
-}
-Object.defineProperty(NO_LOG, WRITES_NOTHING, {
-  enumerable: false,
-  value: true
-})
-
-const resolveLog = (source: AILogSource): AILog => {
-  if (typeof source !== 'function') {
-    return source
-  }
+const resolveLog = (source: AILogSource): AILog | undefined => {
   try {
-    const log = source()
-    return typeof log === 'object' && log !== null ? log : NO_LOG
+    return typeof source === 'function' ? source() : source
   } catch {
     // A logging failure must not fail the model call it observes.
-    return NO_LOG
+  }
+}
+
+interface RequestLog extends AILog {
+  [LINE_SETTLED]?: () => boolean
+}
+
+/**
+ * Adds what `measure` returns to the request's line, or writes a line for it
+ * when that one is already out. A tool run writes none: the model call after
+ * it carries it. Without a logger nothing is recorded.
+ */
+const record = (
+  log: RequestLog | undefined,
+  measure: () => AIMetrics
+): void => {
+  try {
+    const metrics = measure()
+    if (!log) {
+      return
+    }
+    mergeAIMetrics(log, metrics)
+    if (metrics.tools || !log[LINE_SETTLED]?.()) {
+      return
+    }
+    if (metrics.errors) {
+      log.warn('ai call failed')
+    } else {
+      log.info('ai call finished')
+    }
+  } catch {
+    // A logging failure must not fail what it observes, or hide its error.
   }
 }
 
@@ -239,115 +252,47 @@ const ratedTokens = ({
     : positive(total - hidden)
 }
 
-const isFinishChunk = (
-  chunk: AIStreamChunk
-): chunk is AIStreamChunk & AIFinish => chunk.type === 'finish'
+const finishMetrics = (
+  { finishReason, usage }: AIFinish,
+  prices: Record<string, AIModelPrice> | undefined,
+  model: AIModelRef,
+  msToFinish: number,
+  msToFirstChunk: number | undefined
+): AIMetrics => {
+  const inputTokens = usage.inputTokens.total
+  const outputTokens = usage.outputTokens.total
+  const rated = ratedTokens(usage.outputTokens)
+  const msStreaming =
+    msToFirstChunk === undefined ? 0 : msToFinish - msToFirstChunk
+  const failed =
+    finishReason.unified === 'error' || finishReason.unified === 'interrupted'
+  return {
+    cacheReadTokens: positive(usage.inputTokens.cacheRead),
+    cacheWriteTokens: positive(usage.inputTokens.cacheWrite),
+    costUsd: callCost(prices, model.modelId, usage),
+    errors: failed ? 1 : undefined,
+    finishReason: finishReason.unified,
+    inputTokens,
+    msToFirstChunk,
+    outputTokens,
+    reasoningTokens: usage.outputTokens.reasoning,
+    tokensPerSecond:
+      rated !== undefined && msStreaming > 0
+        ? rated / (msStreaming / MS_PER_SECOND)
+        : undefined,
+    totalTokens:
+      inputTokens !== undefined && outputTokens !== undefined
+        ? inputTokens + outputTokens
+        : undefined
+  }
+}
 
 // A stream announces a tool with `tool-input-start` before its `tool-call`;
 // only the `tool-call` counts, so each call is named once.
-const toolCallName = (part: AIStreamChunk): string | undefined =>
+const isToolCall = (
+  part: AIStreamChunk
+): part is AIStreamChunk & { toolName: string } =>
   part.type === 'tool-call' && typeof part.toolName === 'string'
-    ? part.toolName
-    : undefined
-
-const toolCallNames = (parts: readonly AIStreamChunk[] | undefined): string[] =>
-  Array.isArray(parts) ? parts.flatMap(part => toolCallName(part) ?? []) : []
-
-const isLineSettled = (log: object): boolean =>
-  LINE_SETTLED in log &&
-  typeof log[LINE_SETTLED] === 'function' &&
-  log[LINE_SETTLED]() === true
-
-const recordCall = (
-  log: AILog,
-  prices: Record<string, AIModelPrice> | undefined,
-  model: AIModelRef,
-  { finishReason, usage }: AIFinish,
-  toolCalls: string[],
-  startedAt: number,
-  msToFirstChunk?: number
-): void => {
-  try {
-    const inputTokens = usage.inputTokens.total
-    const outputTokens = usage.outputTokens.total
-    const rated = ratedTokens(usage.outputTokens)
-    const msToFinish = performance.now() - startedAt
-    const msStreaming =
-      msToFirstChunk === undefined ? 0 : msToFinish - msToFirstChunk
-    const failed =
-      finishReason.unified === 'error' || finishReason.unified === 'interrupted'
-    mergeAIMetrics(log, {
-      cacheReadTokens: positive(usage.inputTokens.cacheRead),
-      cacheWriteTokens: positive(usage.inputTokens.cacheWrite),
-      costUsd: callCost(prices, model.modelId, usage),
-      errors: failed ? 1 : undefined,
-      finishReason: finishReason.unified,
-      inputTokens,
-      model: model.modelId,
-      msToFinish,
-      msToFirstChunk,
-      outputTokens,
-      provider: model.provider,
-      reasoningTokens: usage.outputTokens.reasoning,
-      tokensPerSecond:
-        rated !== undefined && msStreaming > 0
-          ? rated / (msStreaming / MS_PER_SECOND)
-          : undefined,
-      toolCalls,
-      totalTokens:
-        inputTokens !== undefined && outputTokens !== undefined
-          ? inputTokens + outputTokens
-          : undefined
-    })
-    if (isLineSettled(log)) {
-      if (failed) {
-        log.warn('ai call failed')
-      } else {
-        log.info('ai call finished')
-      }
-    }
-  } catch {
-    // A logging failure must not fail the model call it observes.
-  }
-}
-
-const recordFailure = (
-  log: AILog,
-  model: AIModelRef,
-  startedAt: number,
-  toolCalls: string[] = []
-): void => {
-  try {
-    mergeAIMetrics(log, {
-      calls: 1,
-      errors: 1,
-      finishReason: 'error',
-      model: model.modelId,
-      msToFinish: performance.now() - startedAt,
-      provider: model.provider,
-      toolCalls
-    })
-    if (isLineSettled(log)) {
-      log.warn('ai call failed')
-    }
-  } catch {
-    // A logging failure must not hide the model error it observes.
-  }
-}
-
-const awaitRecordingFailure = async <T>(
-  log: AILog,
-  model: AIModelRef,
-  call: () => PromiseLike<T>
-): Promise<{ result: T; startedAt: number }> => {
-  const startedAt = performance.now()
-  try {
-    return { result: await call(), startedAt }
-  } catch (error) {
-    recordFailure(log, model, startedAt)
-    throw error
-  }
-}
 
 /** Rates in US dollars per one million tokens. */
 export interface AIModelPrice {
@@ -474,103 +419,6 @@ const callCost = (
   return Number.isFinite(cost) ? cost : undefined
 }
 
-const middlewareFor = (
-  source: AILogSource,
-  prices: Record<string, AIModelPrice> | undefined
-): AIMiddleware => ({
-  wrapGenerate: async ({ doGenerate, model }) => {
-    const log = resolveLog(source)
-    const { result, startedAt } = await awaitRecordingFailure(
-      log,
-      model,
-      doGenerate
-    )
-    recordCall(
-      log,
-      prices,
-      model,
-      result,
-      toolCallNames(result.content),
-      startedAt
-    )
-    return result
-  },
-  wrapStream: async ({ doStream, model }) => {
-    const log = resolveLog(source)
-    const { result, startedAt } = await awaitRecordingFailure(
-      log,
-      model,
-      doStream
-    )
-    const reader = result.stream.getReader()
-    let finish: AIFinish | undefined
-    let msToFirstChunk: number | undefined
-    const toolCalls: string[] = []
-    let settled = false
-    const settle = (): void => {
-      if (settled) {
-        return
-      }
-      settled = true
-      if (finish) {
-        recordCall(
-          log,
-          prices,
-          model,
-          finish,
-          toolCalls,
-          startedAt,
-          msToFirstChunk
-        )
-      } else {
-        recordFailure(log, model, startedAt, toolCalls)
-      }
-    }
-    // Bun 1.3 never calls a TransformStream's cancel, so a transformer cannot
-    // see the source fail; reading the source directly can.
-    const stream = new ReadableStream<AIStreamChunk>({
-      cancel: reason => {
-        // The cancel ends a pending read as done: the client left, the call
-        // did not fail. Once the finish chunk was read, the call completed
-        // and its usage is known, so it is still recorded.
-        if (finish) {
-          settle()
-        }
-        settled = true
-        return reader.cancel(reason)
-      },
-      pull: async controller => {
-        let next: Awaited<ReturnType<typeof reader.read>>
-        try {
-          next = await reader.read()
-        } catch (error) {
-          settle()
-          controller.error(error)
-          return
-        }
-        if (next.done) {
-          settle()
-          controller.close()
-          return
-        }
-        const chunk = next.value
-        if (msToFirstChunk === undefined && chunk.type === 'text-delta') {
-          msToFirstChunk = performance.now() - startedAt
-        }
-        if (isFinishChunk(chunk)) {
-          finish = chunk
-        }
-        const toolName = toolCallName(chunk)
-        if (toolName !== undefined) {
-          toolCalls.push(toolName)
-        }
-        controller.enqueue(chunk)
-      }
-    })
-    return { ...result, stream }
-  }
-})
-
 /**
  * Records every call of a wrapped AI SDK model on the request's log, streams
  * included: `wrapLanguageModel({ model, middleware: aiMiddleware(log) })`.
@@ -586,7 +434,105 @@ const middlewareFor = (
 export const aiMiddleware = (
   log: AILogSource,
   options?: AIMiddlewareOptions
-): AIMiddleware => middlewareFor(log, checkPrices(options?.prices))
+): AIMiddleware => {
+  const prices = checkPrices(options?.prices)
+
+  /** Runs a model call and returns how to record its end. One with no `finish` failed. */
+  const observe = async <T>(model: AIModelRef, run: () => PromiseLike<T>) => {
+    const target = resolveLog(log)
+    const startedAt = performance.now()
+    const recordEnd = (
+      toolCalls: string[],
+      finish?: AIFinish,
+      msToFirstChunk?: number
+    ): void =>
+      record(target, () => {
+        const msToFinish = performance.now() - startedAt
+        return {
+          ...(finish
+            ? finishMetrics(finish, prices, model, msToFinish, msToFirstChunk)
+            : { errors: 1, finishReason: 'error' }),
+          model: model.modelId,
+          msToFinish,
+          provider: model.provider,
+          toolCalls
+        }
+      })
+    try {
+      return { recordEnd, result: await run(), startedAt }
+    } catch (error) {
+      recordEnd([])
+      throw error
+    }
+  }
+
+  return {
+    wrapGenerate: async ({ doGenerate, model }) => {
+      const { recordEnd, result } = await observe(model, doGenerate)
+      const { content } = result
+      const toolCalls = Array.isArray(content)
+        ? content.filter(isToolCall).map(({ toolName }) => toolName)
+        : []
+      recordEnd(toolCalls, result)
+      return result
+    },
+    wrapStream: async ({ doStream, model }) => {
+      const { recordEnd, result, startedAt } = await observe(model, doStream)
+      const reader = result.stream.getReader()
+      const toolCalls: string[] = []
+      let finish: AIFinish | undefined
+      let msToFirstChunk: number | undefined
+      let settled = false
+      const settle = (): void => {
+        if (!settled) {
+          settled = true
+          recordEnd(toolCalls, finish, msToFirstChunk)
+        }
+      }
+      // Bun 1.3 never calls a TransformStream's cancel, so a transformer cannot
+      // see the source fail; reading the source directly can.
+      const stream = new ReadableStream<AIStreamChunk>({
+        cancel: reason => {
+          // The cancel ends a pending read as done: the client left, the call
+          // did not fail. Once the finish chunk was read, the call completed
+          // and its usage is known, so it is still recorded.
+          if (finish) {
+            settle()
+          }
+          settled = true
+          return reader.cancel(reason)
+        },
+        pull: async controller => {
+          let next: Awaited<ReturnType<typeof reader.read>>
+          try {
+            next = await reader.read()
+          } catch (error) {
+            settle()
+            controller.error(error)
+            return
+          }
+          if (next.done) {
+            settle()
+            controller.close()
+            return
+          }
+          const chunk = next.value
+          if (msToFirstChunk === undefined && chunk.type === 'text-delta') {
+            msToFirstChunk = performance.now() - startedAt
+          }
+          if (chunk.type === 'finish') {
+            finish = chunk as AIFinish
+          }
+          if (isToolCall(chunk)) {
+            toolCalls.push(chunk.toolName)
+          }
+          controller.enqueue(chunk)
+        }
+      })
+      return { ...result, stream }
+    }
+  }
+}
 
 interface AIToolExecutionEnd {
   toolCall: { toolName: string }
@@ -631,39 +577,22 @@ const toolError = (error: unknown): AIToolRun['error'] => {
  */
 export const aiTelemetry = (log: AILogSource): AITelemetry => ({
   onEmbedEnd: ({ usage }) => {
-    const tokens = tokenCount(usage?.tokens)
-    if (tokens === undefined) {
-      return
-    }
-    const target = resolveLog(log)
-    try {
-      mergeAIMetrics(target, { calls: 0, embeddingTokens: tokens })
-      if (isLineSettled(target)) {
-        target.info('ai call finished')
-      }
-    } catch {
-      // A logging failure must not fail the embedding call it observes.
+    const embeddingTokens = tokenCount(usage?.tokens)
+    if (embeddingTokens !== undefined) {
+      record(resolveLog(log), () => ({ calls: 0, embeddingTokens }))
     }
   },
   onToolExecutionEnd: ({ toolCall, toolExecutionMs, toolOutput }) => {
-    const target = resolveLog(log)
-    try {
+    record(resolveLog(log), () => {
       const ok = toolOutput.type !== 'tool-error'
       const error = ok ? undefined : toolError(toolOutput.error)
-      // A late tool writes no line: the model call after it carries it.
-      mergeAIMetrics(target, {
-        calls: 0,
-        tools: [
-          {
-            durationMs: toolExecutionMs,
-            name: toolCall.toolName,
-            ok,
-            ...(error ? { error } : {})
-          }
-        ]
-      })
-    } catch {
-      // A logging failure must not fail the tool it observes.
-    }
+      const run: AIToolRun = {
+        durationMs: toolExecutionMs,
+        name: toolCall.toolName,
+        ok,
+        ...(error && { error })
+      }
+      return { calls: 0, tools: [run] }
+    })
   }
 })
