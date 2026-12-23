@@ -181,6 +181,7 @@ const trailingScheme = (token: string, next: string): string => {
 const redactHttpCredentials = (text: string): string => {
   let result = ''
   let copiedTo = 0
+  HTTP_CREDENTIAL_REGEX.lastIndex = 0
   let match = HTTP_CREDENTIAL_REGEX.exec(text)
   while (match !== null) {
     const [whole, scheme = '', matchedToken = ''] = match
@@ -923,6 +924,7 @@ const ibanEnd = (text: string, start: number, candidate: string): number => {
 
 const redactIbans = (text: string): string => {
   const ibans: Span[] = []
+  IBAN_CANDIDATE_REGEX.lastIndex = 0
   let match = IBAN_CANDIDATE_REGEX.exec(text)
   while (match !== null) {
     const end = ibanEnd(text, match.index, match[0])
@@ -1537,6 +1539,7 @@ const spanFinder = (
 
 const jsonValueSpans = (text: string, keys?: readonly string[]): Span[] => {
   const spans: Span[] = []
+  ERROR_JSON_REGEX.lastIndex = 0
   let match = ERROR_JSON_REGEX.exec(text)
   while (match !== null) {
     const { name = '', slashes = '' } = match.groups ?? {}
