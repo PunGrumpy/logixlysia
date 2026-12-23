@@ -529,9 +529,12 @@ const emailSpans = (text: string): Span[] => {
 }
 
 const DIGIT_DOT_DIGIT_REGEX = /\d\.\d/u
+const IPV4 = String.raw`(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)`
 /** After a `/` it is a version, as in `Chrome/120.0.0.0`, unless that `/` starts the host of a URL. */
-const IPV4_REGEX =
-  /(?<before>^|:\/\/|[^\w/.])(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?![\w.])/gu
+const IPV4_REGEX = new RegExp(
+  String.raw`(?<before>^|:\/\/|[^\w/.])${IPV4}(?![\w.])`,
+  'gu'
+)
 /**
  * Every IPv6 address holds one of these. The address pattern tries every hex
  * letter in the text, which made it the slowest rule on a stack trace.
@@ -1270,15 +1273,21 @@ const redactUrl = (href: string, rules?: RedactRules): string => {
 const PLAIN_URL_REGEX =
   /^https?:\/\/(?![^/]*xn--)(?:[a-z\d_-]+\.)*[a-z][a-z\d_-]*(?::(?!(?:80|443)\/)[1-9]\d{0,3}|:[1-5]\d{4})?\/(?!(?:[^?]*\/)?\.\.?(?:[/?]|$))[\w.~!$&'()*+,=:/-]*(?:\?[\w.~=&-]+)?$/u
 
+const IPV4_HOST_REGEX = new RegExp(
+  String.raw`^(?<scheme>https?:\/\/)${IPV4}(?=[:/])`,
+  'u'
+)
+
 /**
- * Most request URLs are plain, so each part is checked as text and the URL is
- * parsed only when one of them would change. A server can hand over a request
- * line it did not normalize, so only a URL that parsing leaves as written
- * takes this path.
+ * Most request URLs are plain once the address of the server is masked, so each
+ * part is checked as text and the URL is parsed only when one of them would
+ * change. A server can hand over a request line it did not normalize, so only a
+ * URL that parsing leaves as written takes this path.
  */
-const redactRequestUrl = (href: string, rules?: RedactRules): string => {
+const redactRequestUrl = (given: string, rules?: RedactRules): string => {
+  const href = given.replace(IPV4_HOST_REGEX, `$<scheme>${URL_SAFE_REDACT}`)
   if (!PLAIN_URL_REGEX.test(href)) {
-    return redactUrl(href, rules)
+    return redactUrl(given, rules)
   }
   const isKept = (part: string): boolean => redactText(part, rules) === part
   const [address = '', query = ''] = href.split('?')
@@ -1289,7 +1298,7 @@ const redactRequestUrl = (href: string, rules?: RedactRules): string => {
       const [name = '', ...value] = pair.split('=')
       return !isSensitiveKey(name, rules?.keys) && isKept(value.join('='))
     })
-  return isUnchanged ? href : redactUrl(href, rules)
+  return isUnchanged ? href : redactUrl(given, rules)
 }
 
 const QUERY_REGEX = /\?[^#]*/u
