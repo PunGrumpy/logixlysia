@@ -1,9 +1,11 @@
 import { describe, expect, test } from 'bun:test'
+import { SQL } from 'bun'
 import { Elysia } from 'elysia'
 import { logixlysia } from '../../src/index'
 import type { LogixlysiaConfig, SinkErrorContext } from '../../src/interfaces'
 import type { MemoryRecord } from '../../src/testing'
 import { createMemoryTransport } from '../../src/testing'
+import { seededRandom } from '../_helpers/seeded'
 
 const UNREADABLE = '[Unserializable]'
 
@@ -16,6 +18,15 @@ const revokedProxy = (): object => {
   revoke()
   return proxy
 }
+
+class Codes extends Array<unknown> {
+  toJSON(): string {
+    return `[${this.length} hidden]`
+  }
+}
+
+const hide = (value: object): object =>
+  Object.defineProperty(value, 'toJSON', { value: () => '[hidden]' })
 
 const logOnce = async (
   config: LogixlysiaConfig,
@@ -136,4 +147,80 @@ describe.each(configs)('a line $label', ({ config }) => {
 
     expect(record?.context).toEqual({ left: UNREADABLE, right: UNREADABLE })
   })
+
+  test('writes an array or an object the way its toJSON does', async () => {
+    const { record } = await logOnce(config, {
+      codes: Codes.from(['1111', '2222']),
+      list: Object.assign(['1111'], { toJSON: () => '[own]' }),
+      user: hide({ pin: '1234' })
+    })
+
+    expect(record?.context).toEqual({
+      codes: '[2 hidden]',
+      list: '[own]',
+      user: '[hidden]'
+    })
+  })
+
+  test('keeps query rows and a toJSON field as they were logged', async () => {
+    const sql = new SQL('sqlite://:memory:')
+    // A subclass of Array that has no `toJSON`.
+    const rows = await sql`SELECT 'ann' AS name`
+    await sql.close()
+    const total = {
+      count: 1,
+      toJSON(): string {
+        return `${this.count} row`
+      }
+    }
+    const { record } = await logOnce(config, { rows, total }, () => {
+      rows[0].name = 'late'
+      rows.push({ name: 'later' })
+      total.count = 2
+    })
+
+    expect(record?.context).toEqual({
+      rows: [{ name: 'ann' }],
+      total: '1 row'
+    })
+  })
+})
+
+const LEAVES = ['text', 7n, null, new Date(0), new Error('boom')]
+
+const WRAPPERS: ((item: unknown) => unknown)[] = [
+  item => [item],
+  item => ({ item }),
+  item => new Map([['item', item]]),
+  item => new Set([item]),
+  item => Codes.from([item]),
+  item => hide([item]),
+  item => hide({ item }),
+  item => ({ item, toJSON: () => [item] })
+]
+
+const nestedValue = (seed: number): unknown => {
+  const { pick, upTo } = seededRandom(seed)
+  let value: unknown = pick(LEAVES)
+  for (let depth = upTo(5); depth > 0; depth -= 1) {
+    value = pick(WRAPPERS)(value)
+  }
+  return value
+}
+
+const SEEDS = Array.from({ length: 200 }, (_, seed) => seed)
+
+test('a replayed line reads as the line written at once', async () => {
+  const [atOnce, replayed] = await Promise.all(
+    configs.map(async ({ config }) => {
+      const { record } = await logOnce(
+        config,
+        Object.fromEntries(SEEDS.map(seed => [seed, nestedValue(seed)]))
+      )
+      return SEEDS.map(seed => JSON.stringify(record?.context[seed]))
+    })
+  )
+
+  expect(atOnce).not.toContain(undefined)
+  expect(SEEDS.filter(seed => atOnce?.[seed] !== replayed?.[seed])).toEqual([])
 })

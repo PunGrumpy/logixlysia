@@ -7,6 +7,11 @@ const isBare = (value: object, prototype: object): boolean =>
   Object.getPrototypeOf(value) === prototype &&
   Reflect.ownKeys(value).length === 0
 
+/** A copy takes only the items of an array and the enumerable fields of an object. */
+const losesToJson = (value: object): boolean =>
+  typeof (value as { toJSON?: unknown }).toJSON === 'function' &&
+  (Array.isArray(value) || !Object.keys(value).includes('toJSON'))
+
 // Each branch lists its members before it caches the copy: a value that cannot
 // be listed must fail again where it is referenced next, not turn up empty.
 const copyValue = (
@@ -25,7 +30,7 @@ const copyValue = (
     readOrUnserializable(() => copyValue(read(), copies, depth + 1))
   const copyField = (field: number | string): unknown =>
     copyItem(() => (value as Record<string, unknown>)[field])
-  if (Array.isArray(value)) {
+  if (Array.isArray(value) && !losesToJson(value)) {
     const items: unknown[] = []
     const { length } = value
     copies.set(value, items)
@@ -63,7 +68,10 @@ const copyValue = (
     return set
   }
   const prototype: unknown = Object.getPrototypeOf(value)
-  if (prototype !== Object.prototype && prototype !== null) {
+  if (
+    (prototype !== Object.prototype && prototype !== null) ||
+    losesToJson(value)
+  ) {
     return value
   }
   const fields: Record<string, unknown> =
@@ -86,8 +94,9 @@ const copyValue = (
 /**
  * Copies plain objects, arrays, dates, maps and sets, keeping shared and circular
  * references shared. Anything else (an Error, a class instance, a function)
- * is kept as it is, so the formatters still see its type. A value that cannot
- * be read becomes a placeholder in its own place.
+ * is kept as it is, so the formatters still see its type, and so is a value
+ * whose `toJSON` a copy would lose. A value that cannot be read becomes a
+ * placeholder in its own place.
  */
 export const copyPlain = (value: unknown): unknown =>
   readOrUnserializable(() => copyValue(value, new Map(), 0))
