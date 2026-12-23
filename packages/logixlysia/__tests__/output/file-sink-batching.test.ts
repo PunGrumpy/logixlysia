@@ -1,3 +1,4 @@
+import { heapStats } from 'bun:jsc'
 import { expect, test } from 'bun:test'
 import type { FileHandle } from 'node:fs/promises'
 import { mkdir, open, readdir, readFile, rm, writeFile } from 'node:fs/promises'
@@ -235,4 +236,49 @@ test('a large backlog is written in parts of at most 1 MiB', async () => {
     const expected = Array.from({ length: 4 }, (_, index) => largeLine(index))
     expect(await readFile(filePath, 'utf-8')).toBe(expected.join(''))
   })
+})
+
+test('a line larger than a part is written wherever it is in the backlog', async () => {
+  const dir = await createTempDir()
+  const filePath = path.join(dir, 'app.log')
+  const sink = getFileSink(filePath)
+  try {
+    const huge = `${'x'.repeat(1024 * 1024)}\n`
+    const lines = ['one\n', huge, huge, 'two\n']
+    await Promise.all(lines.map(line => sink.write(line, {})))
+
+    const text = await readFile(filePath, 'utf-8')
+    expect(text.split(/(?<=\n)/u).map(line => line.length)).toEqual(
+      lines.map(line => line.length)
+    )
+  } finally {
+    await sink.close()
+    await removeTempDir(dir)
+  }
+})
+
+const heapInUse = (): number => {
+  Bun.gc(true)
+  return heapStats().heapSize
+}
+
+test('a backlog that is written in many parts is not copied for each part', async () => {
+  const dir = await createTempDir()
+  const sink = getFileSink(path.join(dir, 'app.log'))
+  try {
+    // Parts of 501 lines. A copy of the rest for each part takes about 26 MB.
+    const options = { logRotation: { maxSize: 1000 } }
+    const written = Array.from({ length: 40_000 }, () =>
+      sink.write('x\n', options)
+    )
+    await written[0]
+    const before = heapInUse()
+    // This line is in the part before the last one.
+    await written.at(-501)
+    expect(heapInUse() - before).toBeLessThan(5_000_000)
+    await Promise.all(written)
+  } finally {
+    await sink.close()
+    await removeTempDir(dir)
+  }
 })

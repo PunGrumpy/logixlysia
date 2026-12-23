@@ -178,37 +178,32 @@ class FileSinkImpl implements FileSink {
   // A batch holds everything logged while the previous write was in flight,
   // which on a slow disk can be a long backlog. Writing it in parts keeps the
   // size check after each write rotating where one write per line would.
-  private async flushInParts(batch: PendingBatch): Promise<void> {
+  private async flushInParts(batch: PendingBatch, start = 0): Promise<void> {
     // The size of a file this process continues is known only once it is
     // open. If opening fails, flushBatch opens again and rejects the lines.
     await settle(this.ensureOpen(this.latestOptions))
-    const count = this.linesInNextWrite(batch.lines)
-    if (count >= batch.lines.length) {
-      await this.flushBatch(batch)
-      return
-    }
+    const end = this.endOfNextWrite(batch.lines, start)
     await this.flushBatch({
-      lines: batch.lines.slice(0, count),
-      resolvers: batch.resolvers.slice(0, count)
+      lines: batch.lines.slice(start, end),
+      resolvers: batch.resolvers.slice(start, end)
     })
-    await this.flushInParts({
-      lines: batch.lines.slice(count),
-      resolvers: batch.resolvers.slice(count)
-    })
+    if (end < batch.lines.length) {
+      await this.flushInParts(batch, end)
+    }
   }
 
   // Ends a write at the line that carries the file past maxSize, and before
   // the line that would take it past MAX_WRITE_BYTES. Always at least one.
-  private linesInNextWrite(lines: string[]): number {
+  private endOfNextWrite(lines: string[], start: number): number {
     const { maxSize } = this.latestOptions.logRotation ?? {}
     const room =
       maxSize === undefined
         ? Number.POSITIVE_INFINITY
         : parseSize(maxSize) - this.bytesWritten
     let bytes = this.midLine ? 1 : 0
-    for (const [index, line] of lines.entries()) {
-      bytes += Buffer.byteLength(line)
-      if (bytes > MAX_WRITE_BYTES && index > 0) {
+    for (let index = start; index < lines.length; index += 1) {
+      bytes += Buffer.byteLength(lines[index] ?? '')
+      if (bytes > MAX_WRITE_BYTES && index > start) {
         return index
       }
       if (bytes > room) {
