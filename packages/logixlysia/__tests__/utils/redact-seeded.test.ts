@@ -1,0 +1,96 @@
+import { describe, expect, test } from 'bun:test'
+import { redact, redactString } from '../../src/utils/redact'
+import { seededRandom } from '../_helpers/seeded'
+
+const KEYS = [
+  `ghp_${'a1B2'.repeat(9)}`,
+  `npm_${'Zx9k'.repeat(9)}`,
+  `sk-ant-${'q7W_'.repeat(6)}`,
+  'AKIAIOSFODNN7EXAMPLE',
+  `xoxb-${'12345abcde'.repeat(2)}`
+]
+const PIECES = [
+  ' ',
+  '\n',
+  '"',
+  "'",
+  '=',
+  '&',
+  '?',
+  ';',
+  ', ',
+  ': ',
+  'token',
+  'password',
+  'user[password]',
+  '$1',
+  'null',
+  'Bearer',
+  'basic',
+  'dXNlcjpwYXNz',
+  'hunter2',
+  'https://u:p@h.example/cb',
+  'alice@example.com',
+  '10.0.0.1',
+  '4111 1111 1111 1111',
+  'port 5432',
+  '\\"',
+  '{"secret":"x y"}',
+  'ภาษาไทย'
+]
+const FRAMES = '\n    at handler (/app/src/orders.ts:12:7)'
+
+/** A random text for `seed`, from pieces the masking rules look at. */
+const textOf = (seed: number): string => {
+  const { pick, upTo } = seededRandom(seed)
+  return Array.from({ length: 2 + upTo(9) }, () => pick(PIECES)).join('')
+}
+
+const errorOf = (message: string): Error =>
+  Object.assign(new Error(message), { stack: `Error: ${message}${FRAMES}` })
+
+/** Each left a value in the stack that the message masked. */
+const PINNED = [6439, 8326]
+
+describe('the message inside a masked stack', () => {
+  test('reads as the masked message does', () => {
+    const different = [
+      ...PINNED,
+      ...Array.from({ length: 2000 }, (_, seed) => seed)
+    ].filter(seed => {
+      const error = redact(errorOf(textOf(seed)))
+      return error.stack !== `Error: ${error.message}${FRAMES}`
+    })
+    expect(different).toEqual([])
+  })
+
+  test('masks a form pair at the start of the message', () => {
+    const { message, stack } = redact(errorOf('user[password]=$1&page=2'))
+    expect(message).toBe('user[password]=[REDACTED]&page=2')
+    expect(stack).toBe(`Error: ${message}${FRAMES}`)
+  })
+})
+
+describe('a key that runs into the text beside it', () => {
+  test.each(KEYS)('masks %s after a line of dashes', key => {
+    const text = `-----BEGIN PUBLIC KEY-----\nMFkw\n-----END PUBLIC KEY-----${key}`
+    expect(redactString(text)).not.toContain(key)
+  })
+
+  test.each(KEYS.filter(key => !key.startsWith('AKIA')))(
+    'masks the password of a URL whose scheme touches %s',
+    key => {
+      const text = `${key}postgres://app:hunter2@db.internal/orders`
+      expect(redactString(text)).not.toContain('hunter2')
+    }
+  )
+})
+
+describe('patterns of the caller', () => {
+  test('do not mask a marker again', () => {
+    const patterns = [/\d{4}/gu, /[A-Z]{8}/gu]
+    expect(redactString('order 1234 by ALICIAAB', patterns)).toBe(
+      'order [REDACTED] by [REDACTED]'
+    )
+  })
+})
