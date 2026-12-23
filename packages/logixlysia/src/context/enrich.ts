@@ -25,14 +25,10 @@ export interface ResolvedEnrichers {
 export const resolveEnrichers = (
   enrichers?: EnricherLike[]
 ): ResolvedEnrichers | undefined => {
-  if (!enrichers?.length) {
-    return
-  }
-
   const request: RequestPhase[] = []
   const response: ResponsePhase[] = []
 
-  for (const enricher of enrichers) {
+  for (const enricher of enrichers ?? []) {
     if (typeof enricher === 'function') {
       request.push(enricher)
       continue
@@ -65,8 +61,7 @@ const runPhase = <TInput>(
       }
       if (isThenable(fields)) {
         catchRejection(fields)
-        reportEnricherError(new TypeError(ASYNC_ENRICHER_MESSAGE), onError)
-        continue
+        throw new TypeError(ASYNC_ENRICHER_MESSAGE)
       }
       // Copied first, so a field that throws when read is reported here; the
       // store would merge a placeholder for it.
@@ -82,9 +77,7 @@ export const applyRequestEnrichers = (
   contextStore: RequestContextStore,
   request: Request,
   onError?: (context: SinkErrorContext) => void
-): void => {
-  runPhase(enrichers.request, request, contextStore, request, onError)
-}
+): void => runPhase(enrichers.request, request, contextStore, request, onError)
 
 export const applyResponseEnrichers = (
   enrichers: ResolvedEnrichers,
@@ -92,6 +85,4 @@ export const applyResponseEnrichers = (
   input: EnricherResponseInput,
   onError: ((context: SinkErrorContext) => void) | undefined,
   dispatch: object
-): void => {
-  runPhase(enrichers.response, input, contextStore, dispatch, onError)
-}
+): void => runPhase(enrichers.response, input, contextStore, dispatch, onError)

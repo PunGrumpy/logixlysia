@@ -1,4 +1,5 @@
 import { copyPlain } from '../utils/copy-plain'
+import { isRecord } from '../utils/is-record'
 import { UNSERIALIZABLE_TEXT } from '../utils/unserializable'
 
 export type ContextKey = Request | object
@@ -29,7 +30,7 @@ export interface PinnableContextStore extends RequestContextStore {
 
 const MAX_MERGE_DEPTH = 8
 
-const isPlainObject = (value: unknown): value is Record<string, unknown> => {
+const isPlainObject = (value: unknown): boolean => {
   if (typeof value !== 'object' || value === null) {
     return false
   }
@@ -50,7 +51,7 @@ const readField = (source: Record<string, unknown>, field: string): unknown => {
 /** `undefined` also when `value` cannot be read, such as a revoked Proxy. */
 const plainFieldsOf = (value: unknown): string[] | undefined => {
   try {
-    return isPlainObject(value) ? Object.keys(value) : undefined
+    return isPlainObject(value) ? Object.keys(value as object) : undefined
   } catch {
     return undefined
   }
@@ -85,9 +86,8 @@ const mergeValue = (
   }
   const previousFields = plainFieldsOf(previous)
   // Most fields are new, so `next` is listed only when there is a merge.
-  const nextFields =
-    previousFields === undefined ? undefined : plainFieldsOf(next)
-  if (previousFields === undefined || nextFields === undefined) {
+  const nextFields = previousFields && plainFieldsOf(next)
+  if (!(previousFields && nextFields)) {
     return next
   }
   const merged: Record<string, unknown> = {}
@@ -115,11 +115,7 @@ const mergeValue = (
 // Typed as a record, but callers pass runtime data such as a parsed body.
 const fieldsOf = (partial: unknown): string[] => {
   try {
-    return typeof partial === 'object' &&
-      partial !== null &&
-      !Array.isArray(partial)
-      ? Object.keys(partial)
-      : []
+    return isRecord(partial) ? Object.keys(partial) : []
   } catch {
     return []
   }
@@ -137,40 +133,40 @@ export const keyOf = (key: ContextKey): ContextKey => {
   return typeof raw === 'object' && raw !== null ? raw : key
 }
 
+interface Entry {
+  bag: Record<string, unknown>
+  pins?: Set<string>
+}
+
 export const createRequestContextStore = (
   dispatchKey: (key: ContextKey) => object = keyOf
 ): PinnableContextStore => {
-  const bags = new WeakMap<ContextKey, Record<string, unknown>>()
-  const pinned = new WeakMap<ContextKey, Set<string>>()
+  const entries = new WeakMap<ContextKey, Entry>()
 
-  const getOrCreate = (key: ContextKey): Record<string, unknown> => {
-    const bagKey = dispatchKey(key)
-    let bag = bags.get(bagKey)
-    if (!bag) {
-      bag = {}
-      bags.set(bagKey, bag)
+  const entryOf = (key: ContextKey): Entry => {
+    const entryKey = dispatchKey(key)
+    let entry = entries.get(entryKey)
+    if (!entry) {
+      entry = { bag: {} }
+      entries.set(entryKey, entry)
     }
-    return bag
+    return entry
   }
 
   return {
     clearContext(key) {
-      const bagKey = dispatchKey(key)
-      bags.delete(bagKey)
-      pinned.delete(bagKey)
+      entries.delete(dispatchKey(key))
     },
     dispatchKey,
     getContext(key) {
-      const bag = bags.get(dispatchKey(key))
-      return bag ? { ...bag } : {}
+      return { ...entries.get(dispatchKey(key))?.bag }
     },
     mergeContext(key, partial) {
       const fields = fieldsOf(partial)
       if (fields.length === 0) {
         return
       }
-      const bag = getOrCreate(key)
-      const pins = pinned.get(dispatchKey(key))
+      const { bag, pins } = entryOf(key)
       for (const field of fields) {
         if (pins?.has(field)) {
           continue
@@ -187,19 +183,14 @@ export const createRequestContextStore = (
       }
     },
     peekContext(key) {
-      return bags.get(dispatchKey(key)) ?? EMPTY_CONTEXT
+      return entries.get(dispatchKey(key))?.bag ?? EMPTY_CONTEXT
     },
     pinContext(key, fields) {
-      const bag = getOrCreate(key)
-      const bagKey = dispatchKey(key)
-      let pins = pinned.get(bagKey)
-      if (!pins) {
-        pins = new Set()
-        pinned.set(bagKey, pins)
-      }
+      const entry = entryOf(key)
+      entry.pins ??= new Set()
       for (const field of Object.keys(fields)) {
-        defineField(bag, field, fields[field])
-        pins.add(field)
+        defineField(entry.bag, field, fields[field])
+        entry.pins.add(field)
       }
     }
   }
@@ -209,28 +200,15 @@ export const mergeLogDataContext = (
   data: Record<string, unknown>,
   accumulated: Readonly<Record<string, unknown>>
 ): Record<string, unknown> => {
-  const explicit = data.context
-  const hasAccumulated = Object.keys(accumulated).length > 0
-  const hasExplicit =
-    explicit !== undefined &&
-    explicit !== null &&
-    typeof explicit === 'object' &&
-    !Array.isArray(explicit) &&
-    Object.keys(explicit as object).length > 0
-
-  if (!(hasAccumulated || hasExplicit)) {
-    return data
+  const { context } = data
+  if (isRecord(context) && Object.keys(context).length > 0) {
+    const fields = isPlainObject(context) ? context : { ...context }
+    const merged = mergeValue(accumulated, fields, 0)
+    return { ...data, context: merged }
   }
-
-  const mergedContext = hasExplicit
-    ? mergeValue(
-        accumulated,
-        isPlainObject(explicit) ? explicit : { ...explicit },
-        0
-      )
-    : { ...accumulated }
-
-  return { ...data, context: mergedContext }
+  return Object.keys(accumulated).length > 0
+    ? { ...data, context: { ...accumulated } }
+    : data
 }
 
 /**
