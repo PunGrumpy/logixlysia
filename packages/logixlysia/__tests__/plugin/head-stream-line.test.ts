@@ -3,13 +3,19 @@ import { Elysia, sse } from 'elysia'
 import { logixlysia } from '../../src'
 import { createMemoryTransport } from '../../src/testing'
 
-const eventStream = (): Response =>
-  new Response('data: 1\n\n', {
-    headers: { 'content-type': 'text/event-stream' }
+const eventStream = (body: BodyInit): Response =>
+  new Response(body, { headers: { 'content-type': 'text/event-stream' } })
+
+const liveBody = (): ReadableStream =>
+  new ReadableStream({
+    start: controller => {
+      controller.enqueue('data: 1\n\n')
+      controller.close()
+    }
   })
 
 describe('a HEAD request answered with a stream', () => {
-  test.each(['response', 'generator'])(
+  test.each(['response', 'stream', 'generator'])(
     'writes one access line (%s)',
     async kind => {
       const memory = createMemoryTransport()
@@ -19,7 +25,8 @@ describe('a HEAD request answered with a stream', () => {
             config: { transports: [memory], useTransportsOnly: true }
           })
         )
-        .head('/response', eventStream)
+        .head('/response', () => eventStream('data: 1\n\n'))
+        .head('/stream', () => eventStream(liveBody()))
         .head('/generator', function* generator() {
           yield sse('1')
           yield sse('2')

@@ -19,6 +19,24 @@ const STATUS_BY_CODE: Record<string, number> = {
 
 const BODILESS_STATUSES = new Set([204, 205, 304])
 
+/** Bun prints a file, or bytes it has, under the headers: `  FileRef ("a")`. */
+const STORED_BODY = /^ {2}\w+ \(/mu
+
+/**
+ * Whether Bun already has the whole body, or opens a file for it. It then
+ * answers a range and gives the length itself. Reading `body` turns the
+ * answer into a stream, which has neither and forgets where a slice ends, so
+ * printing the response is the only way to see this and change nothing.
+ */
+export const holdsStoredBody = (response: Response): boolean => {
+  try {
+    return STORED_BODY.test(Bun.inspect(response))
+  } catch {
+    // Not Bun, or a response with an inspector of its own.
+    return false
+  }
+}
+
 /** The name of a returned `Bun.file()`, `file()` or `status(code, file)`. */
 const nameOf = (returned: unknown): string | undefined => {
   // Elysia leaves some promises unawaited. `peek` reads one without waiting.

@@ -18,7 +18,7 @@ import {
 } from './context/storage'
 import { startServer } from './extensions'
 import { platformWaitUntil } from './helpers/platform-wait-until'
-import { fileFailure } from './helpers/served-file'
+import { fileFailure, holdsStoredBody } from './helpers/served-file'
 import {
   getStatusCode,
   asStatusResponse,
@@ -288,10 +288,10 @@ const UI_MESSAGE_STREAM_HEADER = 'x-vercel-ai-ui-message-stream'
 
 /**
  * The body of a response sent as a live stream of events, whose end is the
- * end of the request. Only the headers are read first: a file, JSON or HTML
- * response never matches, and its body is never touched, so the runtime
- * still sends it as it does today. An encoded body is left alone because
- * re-wrapping it can hand the client decoded bytes.
+ * end of the request. A JSON or HTML response never matches, nor does a file
+ * or text sent under one of these types. Their `body` is never read, so the
+ * runtime still sends them as it does today. An encoded body is left alone
+ * because re-wrapping it can hand the client decoded bytes.
  */
 const liveStreamBody = (
   response: Response
@@ -305,7 +305,7 @@ const liveStreamBody = (
     type.startsWith('text/event-stream') ||
     type.startsWith('application/x-ndjson') ||
     headers.has(UI_MESSAGE_STREAM_HEADER)
-  if (!live) {
+  if (!live || holdsStoredBody(response)) {
     return
   }
   const { body } = response

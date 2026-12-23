@@ -67,6 +67,13 @@ const serverScript = `
     '/status-404': [({ status }) => status(404, missing())],
     '/async': [async () => await load()],
     '/unawaited': [({ query }) => query.none ? 'none' : load()],
+    '/ndjson': [({ set }) => {
+      set.headers['content-type'] = 'application/x-ndjson'
+      return missing()
+    }],
+    '/ndjson-response': [() => new Response(missing(), {
+      headers: { 'content-type': 'application/x-ndjson' }
+    })],
     '/shared': [() => shared],
     '/shared-deleted': [() => {
       rmSync(at('shared.txt'))
@@ -180,6 +187,7 @@ describe('a file returned by a route', () => {
     ['/status-404', 'ENOENT', 'missing.txt'],
     ['/async', 'ENOENT', 'missing.txt'],
     ['/unawaited', 'ENOENT', 'missing.txt'],
+    ['/ndjson', 'ENOENT', 'missing.txt'],
     ['/shared-deleted', 'ENOENT', 'shared.txt'],
     ['/hook-keeps', 'ENOENT', 'missing.txt']
   ])(
@@ -213,6 +221,13 @@ describe('a file returned by a route', () => {
       body,
       lines: [{ level: 'INFO', message: '', status: 200 }],
       status: 200
+    })
+  })
+
+  test('a file the handler wrapped in a Response keeps the status it set', () => {
+    expect(results.app['/ndjson-response']).toMatchObject({
+      lines: [{ level: 'INFO', message: '', status: 200 }],
+      status: 500
     })
   })
 

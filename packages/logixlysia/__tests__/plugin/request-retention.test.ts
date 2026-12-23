@@ -32,8 +32,21 @@ const app = new Elysia()
         headers: { 'content-type': 'text/event-stream' }
       })
   )
+  .get(
+    '/live-stream',
+    () =>
+      new Response(
+        new ReadableStream({
+          start: controller => {
+            controller.enqueue('data: 1\n\n')
+            controller.close()
+          }
+        }),
+        { headers: { 'content-type': 'text/event-stream' } }
+      )
+  )
 
-test.each(['/response', '/thrown', '/stream'])(
+test.each(['/response', '/thrown', '/stream', '/live-stream'])(
   'a finished request is garbage collected (%s)',
   async path => {
     const visit = async (): Promise<void> => {
