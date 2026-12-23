@@ -79,6 +79,15 @@ describe('the line of a returned file has the status the client got', () => {
     expect(await statusesOf([handler])).toEqual([[code, code]])
   })
 
+  test('more than the whole of a file named like an offset', async () => {
+    await writeFile(at('log offset: 5.txt'), 'x'.repeat(SIZE))
+    const named = Bun.file(at('log offset: 5.txt'))
+
+    expect(await statusesOf([() => named.slice(0, SIZE * 2)])).toEqual([
+      [200, 200]
+    ])
+  })
+
   test('a file that grew since its size was read', async () => {
     await writeFile(at('growing.txt'), 'x'.repeat(SIZE))
     const kept = Bun.file(at('growing.txt'))

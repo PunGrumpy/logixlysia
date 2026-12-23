@@ -79,7 +79,7 @@ const sendsPart = (file: Blob, size: number, headers: Headers): boolean =>
   headers.has('content-range') &&
   size > 0 &&
   (file.size < size ||
-    (file.size > size && Bun.inspect(file).includes('offset: ')))
+    (file.size > size && Bun.inspect(file).includes('\n  offset: ')))
 
 /** The same error with the path left out of its text and its fields. */
 export const withoutPath = ({ code, message }: NodeJS.ErrnoException): Error =>
