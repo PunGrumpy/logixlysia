@@ -7,6 +7,7 @@ import { Elysia } from 'elysia'
 import { logixlysia } from '../../src'
 import type { Options } from '../../src'
 import { createMemoryTransport } from '../../src/testing'
+import type { MemoryRecord } from '../../src/testing'
 import { CHILD_PROCESS_TIMEOUT_MS } from '../_helpers/child-process'
 import { isElysia2 } from '../_helpers/elysia'
 import { runScript } from '../_helpers/run-script'
@@ -303,6 +304,58 @@ test('app.handle() logs a file that cannot be sent', async () => {
 
   const folder = await handled(() => Bun.file(at('folder')))
   expect(folder?.error).toMatchObject({ code: 'EISDIR' })
+})
+
+/** What `app.handle()` rejects with for a stream over a file, and the lines. */
+const streamFile = async (
+  name: string,
+  config: Options['config'] = {}
+): Promise<{ failure: unknown; records: readonly MemoryRecord[] }> => {
+  const transport = createMemoryTransport()
+  const app = new Elysia()
+    .use(
+      logixlysia({
+        config: { transports: [transport], useTransportsOnly: true, ...config }
+      })
+    )
+    .get(
+      '/',
+      () =>
+        new Response(Bun.file(at(name)).stream(), {
+          headers: { 'content-type': 'application/x-ndjson' }
+        })
+    )
+  const failure: unknown = await app
+    .handle(new Request('http://localhost/'))
+    .catch((error: unknown) => error)
+  return { failure, records: transport.records }
+}
+
+describe('a stream over a file that cannot be opened', () => {
+  // The server answers 500 to a request that rejects.
+  test.each([
+    ['missing.txt', 'ENOENT'],
+    ['folder', 'EISDIR']
+  ])('%s rejects with %s and is logged as a 500', async (name, code) => {
+    const { failure, records } = await streamFile(name)
+
+    expect(failure).toMatchObject({ code })
+    expect(records).toMatchObject([
+      { error: { code }, level: 'ERROR', status: 500 }
+    ])
+  })
+
+  test('with autoRedact the error does not hold the path', async () => {
+    const { records } = await streamFile('missing.txt', { autoRedact: true })
+
+    expect(records).toMatchObject([
+      {
+        error: { code: 'ENOENT' },
+        message: 'ENOENT: no such file or directory'
+      }
+    ])
+    expect(JSON.stringify(records)).not.toContain('missing.txt')
+  })
 })
 
 test.each(['missing.txt', 'folder'])(

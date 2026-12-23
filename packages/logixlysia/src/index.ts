@@ -18,7 +18,11 @@ import {
 } from './context/storage'
 import { startServer } from './extensions'
 import { platformWaitUntil } from './helpers/platform-wait-until'
-import { fileFailure, holdsStoredBody } from './helpers/served-file'
+import {
+  fileFailure,
+  holdsStoredBody,
+  withoutPath
+} from './helpers/served-file'
 import {
   getStatusCode,
   asStatusResponse,
@@ -313,14 +317,13 @@ const liveStreamBody = (
 }
 
 /**
- * Passes `body` through unchanged and calls `onEnd` once, when it ends,
- * fails or is cancelled.
+ * Passes what `reader` gives through unchanged and calls `onEnd` once, when
+ * it ends, fails or is cancelled.
  */
 const observeBody = (
-  body: ReadableStream<Uint8Array>,
+  reader: ReadableStreamDefaultReader<Uint8Array>,
   onEnd: (thrown?: unknown) => void
 ): ReadableStream<Uint8Array> => {
-  const reader = body.getReader()
   let ended = false
   const end = (thrown?: unknown): void => {
     if (!ended) {
@@ -1361,6 +1364,19 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     source: ReadableStream<Uint8Array>
   ): Response => {
     const { headers, status, statusText } = response
+    let reader: ReadableStreamDefaultReader<Uint8Array>
+    try {
+      reader = source.getReader()
+    } catch (error) {
+      // A file is opened here. When that fails nothing can read the stream any
+      // more, so the request fails with it and the server answers 500.
+      record.error ??=
+        options.config?.autoRedact === true
+          ? withoutPath(error as Error)
+          : error
+      finishRequest(request, record, SERVER_ERROR_STATUS)
+      throw error
+    }
     // A client that leaves while the source waits would otherwise get no
     // line until that wait settles, which may be never.
     const onAbort = (): void => {
@@ -1374,7 +1390,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       }
       finishRequest(request, record, status, headers)
     }
-    const body = observeBody(source, finishOnEnd)
+    const body = observeBody(reader, finishOnEnd)
     return new Response(body, { headers, status, statusText })
   }
 

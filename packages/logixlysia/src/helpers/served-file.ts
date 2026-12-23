@@ -64,7 +64,7 @@ const openError = (path: string): NodeJS.ErrnoException | undefined => {
 }
 
 /** The same error with the path left out of its text and its fields. */
-const withoutPath = ({ code, message }: NodeJS.ErrnoException): Error =>
+export const withoutPath = ({ code, message }: NodeJS.ErrnoException): Error =>
   Object.assign(new Error(message.split(',', 1)[0]), { code })
 
 /**
