@@ -54,17 +54,11 @@ export interface AIMetrics {
   totalTokens?: number
 }
 
-type IsEntry = (entry: unknown) => boolean
-
-const isName: IsEntry = entry => typeof entry === 'string'
-
-const isToolRun: IsEntry = entry =>
-  typeof entry === 'object' &&
-  entry !== null &&
-  typeof (entry as { name?: unknown }).name === 'string'
-
 // A list field is appended, keeping only the entries its check accepts.
-const COMBINE: Record<keyof AIMetrics, 'last' | 'sum' | IsEntry> = {
+const COMBINE: Record<
+  keyof AIMetrics,
+  'last' | 'sum' | ((entry: unknown) => boolean)
+> = {
   cacheReadTokens: 'sum',
   cacheWriteTokens: 'sum',
   calls: 'sum',
@@ -80,79 +74,58 @@ const COMBINE: Record<keyof AIMetrics, 'last' | 'sum' | IsEntry> = {
   provider: 'last',
   reasoningTokens: 'sum',
   tokensPerSecond: 'last',
-  toolCalls: isName,
-  tools: isToolRun,
+  toolCalls: entry => typeof entry === 'string',
+  tools: entry =>
+    typeof entry === 'object' &&
+    entry !== null &&
+    typeof (entry as { name?: unknown }).name === 'string',
   totalTokens: 'sum'
 }
 
-type Totals = Map<string, number | string | unknown[]>
+const totals = new WeakMap<object, Map<string, unknown>>()
 
-const totals = new WeakMap<object, Totals>()
-
-const foldMetrics = (total: Totals, metrics: AIMetrics): void => {
-  const incoming = new Map<string, unknown>(Object.entries(metrics))
-  if (typeof incoming.get('calls') !== 'number') {
-    incoming.set('calls', 1)
-  }
-  for (const [key, rule] of Object.entries(COMBINE)) {
-    const value = incoming.get(key)
-    if (typeof rule === 'function') {
-      const entries = Array.isArray(value) ? value.filter(rule) : []
-      if (entries.length > 0) {
-        const previous = total.get(key)
-        total.set(key, [
-          ...(Array.isArray(previous) ? previous : []),
-          ...entries
-        ])
-      }
-      continue
-    }
-    if (typeof value !== 'number' && typeof value !== 'string') {
-      continue
-    }
-    const previous = total.get(key)
-    total.set(
-      key,
-      rule === 'sum' &&
-        typeof previous === 'number' &&
-        typeof value === 'number'
-        ? previous + value
-        : value
-    )
-  }
+interface PluginLogger extends Pick<Logger, 'mergeContext'> {
+  [REQUEST_LOGGER]?: (request: Request) => object
 }
 
 type MergeAIMetricsArgs =
   | [log: Pick<RequestScopedLogger, 'mergeContext'>, metrics: AIMetrics]
   | [logger: Pick<Logger, 'mergeContext'>, request: Request, metrics: AIMetrics]
 
+/** The totals of `scope` with `metrics` added, or nothing when it has no field. */
 const foldInto = (
   scope: object,
   metrics: AIMetrics
-): Record<string, number | string | unknown[]> | undefined => {
+): Record<string, unknown> | undefined => {
   if (Object.keys(metrics).length === 0) {
     return
   }
-  const total: Totals = totals.get(scope) ?? new Map()
-  foldMetrics(total, metrics)
+  const total = totals.get(scope) ?? new Map<string, unknown>()
+  const incoming = new Map<string, unknown>(Object.entries(metrics))
+  if (typeof incoming.get('calls') !== 'number') {
+    incoming.set('calls', 1)
+  }
+  for (const [key, rule] of Object.entries(COMBINE)) {
+    const value = incoming.get(key)
+    const previous = total.get(key)
+    if (typeof rule === 'function') {
+      const entries = Array.isArray(value) ? value.filter(rule) : []
+      if (entries.length > 0) {
+        const listed = Array.isArray(previous) ? previous : []
+        total.set(key, [...listed, ...entries])
+      }
+    } else if (typeof value === 'number') {
+      const isSum = rule === 'sum' && typeof previous === 'number'
+      total.set(key, isSum ? previous + value : value)
+    } else if (typeof value === 'string') {
+      total.set(key, value)
+    }
+  }
   // Such a logger lives as long as the process, and so would its totals.
   if (!(WRITES_NOTHING in scope)) {
     totals.set(scope, total)
   }
   return Object.fromEntries(total)
-}
-
-const requestKey = (logger: object, request: Request): object => {
-  if (
-    REQUEST_LOGGER in logger &&
-    typeof logger[REQUEST_LOGGER] === 'function'
-  ) {
-    const log = logger[REQUEST_LOGGER](request)
-    if (typeof log === 'object' && log !== null) {
-      return log
-    }
-  }
-  return request
 }
 
 /**
@@ -172,7 +145,8 @@ export const mergeAIMetrics = (...args: MergeAIMetricsArgs): void => {
     return
   }
   const [logger, request, metrics] = args
-  const ai = foldInto(requestKey(logger, request), metrics)
+  const { [REQUEST_LOGGER]: logOf }: PluginLogger = logger
+  const ai = foldInto(logOf?.(request) ?? request, metrics)
   if (ai) {
     logger.mergeContext(request, { ai })
   }
