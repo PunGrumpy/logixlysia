@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test'
 import { Elysia } from 'elysia'
 import { logixlysia } from '../../src'
 import { createMemoryTransport } from '../../src/testing'
+import { websocketCapability } from '../_helpers/elysia'
 
 test.each([true, false])(
   'a throwing message hook writes one error line (aot: %p)',
@@ -11,6 +12,7 @@ test.each([true, false])(
       config: { transports: [memory], useTransportsOnly: true }
     })
     const app = new Elysia({ aot })
+      .use(websocketCapability())
       .use(plugin)
       .ws(
         '/chat',
@@ -51,6 +53,7 @@ test('an error a hook threw is still logged when a request fails with it', async
   // Inside group() Elysia 1.x writes the line first and hands the plugin what
   // an afterHandle throws later, as it does with a failed message hook.
   const app = new Elysia()
+    .use(websocketCapability())
     .group('/api', group =>
       group
         .use(plugin)
