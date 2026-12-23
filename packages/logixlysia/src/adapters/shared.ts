@@ -1569,7 +1569,10 @@ export const idValue = (value: unknown): string | undefined => {
   if (
     typeof value === 'string' &&
     value.length > 0 &&
-    !value.includes(REDACTED_TEXT)
+    // In a URL object the mask is percent-encoded.
+    ![REDACTED_TEXT, encodeURIComponent(REDACTED_TEXT)].some(mask =>
+      value.includes(mask)
+    )
   ) {
     return value
   }
