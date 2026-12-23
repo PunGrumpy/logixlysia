@@ -18,6 +18,7 @@ const STATUS_BY_CODE: Record<string, number> = {
 }
 
 const BODILESS_STATUSES = new Set([204, 205, 304])
+const PARTIAL_CONTENT_STATUS = 206
 
 /** Bun prints a file, or bytes it has, under the headers: `  FileRef ("a")`. */
 const STORED_BODY = /^ {2}\w+ \(/mu
@@ -37,8 +38,10 @@ export const holdsStoredBody = (response: Response): boolean => {
   }
 }
 
-/** The name of a returned `Bun.file()`, `file()` or `status(code, file)`. */
-const nameOf = (returned: unknown): string | undefined => {
+/** A returned `Bun.file()`, `file()` or `status(code, file)`. */
+const fileOf = (
+  returned: unknown
+): (Blob & { readonly name?: string }) | undefined => {
   // Elysia leaves some promises unawaited. `peek` reads one without waiting.
   const value = returned instanceof Promise ? Bun.peek(returned) : returned
   const answer = asStatusResponse(value)?.response ?? value
@@ -46,41 +49,58 @@ const nameOf = (returned: unknown): string | undefined => {
     (answer as object | null)?.constructor?.name === 'ElysiaFile'
       ? (answer as { value?: unknown }).value
       : answer
-  return file instanceof Blob ? (file as { name?: string }).name : undefined
+  return file instanceof Blob ? file : undefined
 }
 
-const openError = (path: string): NodeJS.ErrnoException | undefined => {
+/** The size of the file, or the error Bun meets when it opens it. */
+const sizeOrError = (path: string): number | NodeJS.ErrnoException => {
   try {
-    if (statSync(path).isDirectory()) {
+    const stats = statSync(path)
+    if (stats.isDirectory()) {
       return Object.assign(
         new Error(`EISDIR: illegal operation on a directory, open '${path}'`),
         { code: 'EISDIR' }
       )
     }
     accessSync(path, constants.R_OK)
+    return stats.size
   } catch (error) {
     return error as Error
   }
 }
+
+/**
+ * Whether Bun answers with a 206. It does so for a response with a range that
+ * sends less than the `size` bytes of its file. A part that ends past the end
+ * of the file does only if it starts after the first byte, and only the print
+ * of the file tells where it starts.
+ */
+const sendsPart = (file: Blob, size: number, headers: Headers): boolean =>
+  headers.has('content-range') &&
+  size > 0 &&
+  (file.size < size ||
+    (file.size > size && Bun.inspect(file).includes('offset: ')))
 
 /** The same error with the path left out of its text and its fields. */
 export const withoutPath = ({ code, message }: NodeJS.ErrnoException): Error =>
   Object.assign(new Error(message.split(',', 1)[0]), { code })
 
 /**
- * Bun opens a returned file after the response left Elysia, and answers in
- * its place when it cannot. Gives that status and the reason, or `undefined`
- * when Bun sends the response or nothing proves that it does not. The calls
- * are synchronous, so the response never waits for them. `hidesPath` is set
- * with `autoRedact`: a path made from the request can repeat a value that is
- * masked in its URL, and nothing in the path tells which part that is.
+ * Bun opens a returned file after the response left Elysia. When it cannot, it
+ * answers in the place of the response, and when it sends only a part of the
+ * file it makes the status a 206. Gives that status and the reason for an
+ * error, or `undefined` when Bun sends the status of the response or nothing
+ * proves that it does not. The calls are synchronous, so the response never
+ * waits for them. `hidesPath` is set with `autoRedact`: a path made from the
+ * request can repeat a value that is masked in its URL, and nothing in the
+ * path tells which part that is.
  */
-export const fileFailure = (
+export const fileAnswer = (
   request: Request,
   returned: unknown,
   response: unknown,
   hidesPath: boolean
-): { error: Error; status: number } | undefined => {
+): { error?: Error; status: number } | undefined => {
   // For an answer without a body, whether Bun opens the file depends on its
   // version.
   if (
@@ -92,16 +112,29 @@ export const fileFailure = (
     return
   }
   try {
-    const name = nameOf(returned)
-    const error = name === undefined ? undefined : openError(name)
+    const file = fileOf(returned)
+    if (file?.name === undefined) {
+      return
+    }
+    const found = sizeOrError(file.name)
+    if (
+      typeof found === 'number' &&
+      !sendsPart(file, found, response.headers)
+    ) {
+      return
+    }
     // An app can rename a file, and a hook can replace it. Printing the
     // response is the only way to see the path it sends without reading it.
-    if (error && Bun.inspect(response).includes(`FileRef ("${name}")`)) {
-      const known = STATUS_TELLS_REASON && STATUS_BY_CODE[error.code ?? '']
-      return {
-        error: hidesPath ? withoutPath(error) : error,
-        status: known || 500
-      }
+    if (!Bun.inspect(response).includes(`FileRef ("${file.name}")`)) {
+      return
+    }
+    if (typeof found === 'number') {
+      return { status: PARTIAL_CONTENT_STATUS }
+    }
+    const known = STATUS_TELLS_REASON && STATUS_BY_CODE[found.code ?? '']
+    return {
+      error: hidesPath ? withoutPath(found) : found,
+      status: known || 500
     }
   } catch {
     // A value that cannot be read is not a file.

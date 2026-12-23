@@ -20,7 +20,7 @@ import {
 import { startServer } from './extensions'
 import { platformWaitUntil } from './helpers/platform-wait-until'
 import {
-  fileFailure,
+  fileAnswer,
   holdsStoredBody,
   withoutPath
 } from './helpers/served-file'
@@ -1602,20 +1602,20 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
             return finishWhenBodyEnds(request, record, response, live)
           }
         }
-        const unsent =
+        const sent =
           record.error === undefined
-            ? fileFailure(
+            ? fileAnswer(
                 request,
                 returned,
                 response,
                 options.config?.autoRedact === true
               )
             : undefined
-        record.error ??= unsent?.error
+        record.error ??= sent?.error
         finishRequest(
           request,
           record,
-          unsent?.status ?? responseStatus(response, missingStatus),
+          sent?.status ?? responseStatus(response, missingStatus),
           response instanceof Response ? response.headers : undefined
         )
         return response
