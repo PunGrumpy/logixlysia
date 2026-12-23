@@ -478,10 +478,31 @@ const urlPasswordSpans = (text: string): Span[] =>
     return at > start ? [[offset + start, offset + at]] : []
   })
 
+/**
+ * Letters by their ranges, all below U+10000: JavaScriptCore takes quadratic
+ * time to give back the characters of a class such as `\p{L}`, which holds
+ * some above it.
+ */
+const LATIN_LETTERS = String.raw`a-zA-Z\u00C0-\u024F\u1E00-\u1EFF`
+const OTHER_LETTERS = String.raw`\u0370-\u1DFF\u1F00-\u1FFF\u3040-\uD7FF`
+const ACCENTS = String.raw`\u0300-\u036F`
 // Local part ≤64, domain ≤253, TLD 2–63 (RFC 5321 / 1035-ish limits; bounded to avoid ReDoS)
 const EMAIL_LOCAL_MAX = 64
-const EMAIL_LOCAL_REGEX = /[a-zA-Z0-9._%+-]/u
-const EMAIL_DOMAIN_REGEX = /@[a-zA-Z0-9.-]{1,253}\.[a-zA-Z]{2,63}/gu
+/** Latin letters first, here and in the domain: Thai or Chinese prose can touch an address with no space between. */
+const EMAIL_LOCAL_REGEXES = [
+  new RegExp(String.raw`[${LATIN_LETTERS}\d._%+-]`, 'u'),
+  new RegExp(
+    String.raw`[${LATIN_LETTERS}${OTHER_LETTERS}${ACCENTS}\d._%+-]`,
+    'u'
+  )
+]
+const EMAIL_DOMAIN_REGEX = new RegExp(
+  `@(?:${[
+    String.raw`[${LATIN_LETTERS}${ACCENTS}\d.-]{1,253}\.[${LATIN_LETTERS}]{2,63}`,
+    String.raw`[${LATIN_LETTERS}${OTHER_LETTERS}${ACCENTS}\d.-]{1,253}\.(?:[${LATIN_LETTERS}]{2,63}|[${OTHER_LETTERS}]{2,63})`
+  ].join('|')})`,
+  'gu'
+)
 
 /**
  * Each email, read outwards from its `@`. A pattern for the whole address
@@ -492,8 +513,10 @@ const emailSpans = (text: string): Span[] => {
   const spans: Span[] = []
   let readTo = 0
   for (const { 0: domain, index } of matchesOf(text, EMAIL_DOMAIN_REGEX)) {
-    const local = runStart(text, index, EMAIL_LOCAL_REGEX)
-    const start = Math.max(local, readTo, index - EMAIL_LOCAL_MAX)
+    const local = EMAIL_LOCAL_REGEXES.map(letters =>
+      runStart(text, index, letters)
+    ).find(start => start < index)
+    const start = Math.max(local ?? index, readTo, index - EMAIL_LOCAL_MAX)
     if (start < index) {
       readTo = index + domain.length
       spans.push([start, readTo])
@@ -682,12 +705,14 @@ const redactCards = (text: string): string =>
  */
 const MARKER_SOURCE = String.raw`\[REDACTED\]`
 /**
- * The signature may start with a marker: a provider key there is masked before
- * this runs, and the rest is still a secret. A marker further in is another
- * value that ran into the token, and the token ends before it.
+ * A part may start with a marker: a provider key there is masked before this
+ * runs, and the rest is still a secret. A marker further in is another value
+ * that ran into the token, and the token ends before it.
  */
+const JWT_PART_SOURCE = String.raw`\.(?:${MARKER_SOURCE})?[\w-]*`
+/** A signed token, whose signature is empty when it is unsecured, or the five parts of an encrypted one. */
 const JWT_REGEX = new RegExp(
-  String.raw`(?<before>^|[^\w-])eyJ[\w-]+\.eyJ[\w-]+\.(?:${MARKER_SOURCE}[\w-]*|[\w-]+)`,
+  String.raw`(?<before>^|[^\w-])eyJ[\w-]+(?:\.eyJ[\w-]+${JWT_PART_SOURCE}|(?:${JWT_PART_SOURCE}){4})`,
   'gu'
 )
 
@@ -783,13 +808,17 @@ const redactByShape = (text: string, patterns?: readonly RegExp[]): string => {
     : result
 }
 
-const decodeOrRaw = (segment: string): string => {
-  try {
-    return decodeURIComponent(segment)
-  } catch {
-    return segment
-  }
-}
+const ESCAPES_REGEX = /(?:%[\da-f]{2})+/giu
+
+/** `text` with its percent escapes decoded. One that is not valid stays as it is and hides no other. */
+const decodeEscapes = (text: string): string =>
+  text.replaceAll(ESCAPES_REGEX, escapes => {
+    try {
+      return decodeURIComponent(escapes)
+    } catch {
+      return escapes
+    }
+  })
 
 const isSensitiveQueryName = (
   name: string,
@@ -797,7 +826,7 @@ const isSensitiveQueryName = (
 ): boolean => {
   const spaced = name.replaceAll('+', ' ')
   return isSensitiveKey(
-    spaced.includes('%') ? decodeOrRaw(spaced) : spaced,
+    spaced.includes('%') ? decodeEscapes(spaced) : spaced,
     keys
   )
 }
@@ -1182,7 +1211,7 @@ const maskPathParameters = (url: string, keys?: readonly string[]): string =>
   )
 
 const redactPathSegment = (raw: string, rules?: RedactRules): string => {
-  const decoded = decodeOrRaw(raw)
+  const decoded = decodeEscapes(raw)
   const redacted = redactText(decoded, rules)
   if (redacted === decoded) {
     return raw
