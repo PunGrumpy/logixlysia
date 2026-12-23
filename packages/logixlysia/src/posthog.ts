@@ -20,17 +20,12 @@ import type {
 const DEFAULT_HOST = 'https://us.i.posthog.com'
 const DEFAULT_EVENT_NAME = 'logixlysia_log'
 const DEFAULT_DISTINCT_ID = 'logixlysia-server'
-const DEFAULT_SESSION_ID_FIELD = 'context.sessionId'
 
-interface PostHogConnection {
-  apiKey: string
-  host: string
-}
-
-const resolveConnection = (
-  options: { apiKey?: string; host?: string },
+/** What both factories take from their options. */
+const resolveShared = (
+  options: PostHogLogsTransportOptions,
   factory: string
-): PostHogConnection => {
+) => {
   const apiKey = options.apiKey ?? envString('POSTHOG_API_KEY')
   if (!apiKey) {
     throw transportError(
@@ -41,7 +36,13 @@ const resolveConnection = (
   const host = stripTrailingSlashes(
     options.host ?? envString('POSTHOG_HOST') ?? DEFAULT_HOST
   )
-  return { apiKey, host }
+  const distinctIdField = options.distinctIdField ?? USER_ID_PATH
+  const sessionIdField = options.sessionIdField ?? 'context.sessionId'
+  const linkedIds = ({ meta }: LogEntry) => ({
+    sessionId: idValue(getPath(meta, sessionIdField)),
+    userId: idValue(getPath(meta, distinctIdField))
+  })
+  return { apiKey, host, linkedIds }
 }
 
 export interface PostHogTransportOptions extends BatchTransportOptions {
@@ -99,14 +100,14 @@ export interface PostHogTransportOptions extends BatchTransportOptions {
 export const createPostHogTransport = (
   options: PostHogTransportOptions = {}
 ): AdapterTransport => {
-  const { apiKey, host } = resolveConnection(options, 'createPostHogTransport')
+  const { apiKey, host, linkedIds } = resolveShared(
+    options,
+    'createPostHogTransport'
+  )
   const eventName = options.eventName ?? DEFAULT_EVENT_NAME
-  const distinctIdField = options.distinctIdField ?? USER_ID_PATH
-  const sessionIdField = options.sessionIdField ?? DEFAULT_SESSION_ID_FIELD
 
   const toEvent = (entry: LogEntry) => {
-    const userId = idValue(getPath(entry.meta, distinctIdField))
-    const sessionId = idValue(getPath(entry.meta, sessionIdField))
+    const { sessionId, userId } = linkedIds(entry)
     return {
       distinct_id: userId ?? options.distinctId ?? DEFAULT_DISTINCT_ID,
       event: eventName,
@@ -115,7 +116,7 @@ export const createPostHogTransport = (
         // and move the person there.
         ...(idValue(entry.meta.$ip) === undefined && { $geoip_disable: true }),
         ...flattenMeta(entry.meta),
-        ...(sessionId !== undefined && { $session_id: sessionId }),
+        ...(sessionId && { $session_id: sessionId }),
         // PostHog bills identified events at up to 4x anonymous ones, and
         // the default id is one meaningless person shared by every record.
         ...(userId === undefined &&
@@ -200,19 +201,16 @@ export interface PostHogLogsTransportOptions extends BatchTransportOptions {
 export const createPostHogLogsTransport = (
   options: PostHogLogsTransportOptions = {}
 ): AdapterTransport => {
-  const { apiKey, host } = resolveConnection(
+  const { apiKey, host, linkedIds } = resolveShared(
     options,
     'createPostHogLogsTransport'
   )
-  const distinctIdField = options.distinctIdField ?? USER_ID_PATH
-  const sessionIdField = options.sessionIdField ?? DEFAULT_SESSION_ID_FIELD
 
   return createOtlpCore({
     attributes: entry => {
-      const posthogDistinctId = idValue(getPath(entry.meta, distinctIdField))
-      const sessionId = idValue(getPath(entry.meta, sessionIdField))
+      const { sessionId, userId } = linkedIds(entry)
       return {
-        ...(posthogDistinctId && { posthogDistinctId }),
+        ...(userId && { posthogDistinctId: userId }),
         ...(sessionId && { sessionId })
       }
     },
