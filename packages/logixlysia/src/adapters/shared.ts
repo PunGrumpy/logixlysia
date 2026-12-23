@@ -147,6 +147,20 @@ export interface LogEntry {
   timestamp: Date
 }
 
+/** Half of a surrogate pair as JSON escapes it, or any other escape. */
+const JSON_ESCAPE = /\\(?:(?<half>ud[89a-f][\da-f]{2})|.)/gu
+
+/**
+ * Half of a surrogate pair, which any client can put in a JSON string, becomes
+ * U+FFFD: some parsers refuse it, and with it the whole batch.
+ */
+const withoutHalves = (json: string): string =>
+  json.includes(String.raw`\ud`)
+    ? json.replaceAll(JSON_ESCAPE, (escape, half?: string) =>
+        half ? String.raw`\ufffd` : escape
+      )
+    : json
+
 const fieldsText = (meta: Record<string, unknown>): string => {
   const fields: string[] = []
   // Each field is written on its own, so one that fails costs no other.
@@ -156,7 +170,7 @@ const fieldsText = (meta: Record<string, unknown>): string => {
       fields.push(`${JSON.stringify(key)}:${text}`)
     }
   }
-  return `{${fields.join(',')}}`
+  return withoutHalves(`{${fields.join(',')}}`)
 }
 
 export const snapshotMeta = (
