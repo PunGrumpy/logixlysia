@@ -2,13 +2,13 @@ import type { AdapterTransport } from './adapters/shared'
 import type { LogDetails, LogLevel, Transport } from './interfaces'
 import { entryTime } from './utils/entry-time'
 import { runHook } from './utils/hook'
+import { createThrottle, printFailure } from './utils/report'
 import { settlesBefore } from './utils/settles-before'
 import { CIRCULAR_TEXT, UNSERIALIZABLE_TEXT } from './utils/unserializable'
 
 const DEFAULT_MAX_DEPTH = 8
 const DEFAULT_MAX_QUEUE = 1000
 const MAX_CONCURRENT_CALLS = 8
-const STDERR_REPORT_INTERVAL_MS = 5000
 
 /** Detection options passed through to the model, mirroring Redact's `Options`. */
 export interface NeuralCallOptions {
@@ -595,32 +595,23 @@ export const withRedaction = (
   let closed = false
   /** Set when a close gave up on the records still waiting for the model. */
   let abandoned = false
-  const lastReportedAt = new Map<FailureKind, number>()
+  const printsAreDue: Record<FailureKind, () => boolean> = {
+    delivery: createThrottle(),
+    load: createThrottle(),
+    'queue-full': createThrottle(),
+    redaction: createThrottle()
+  }
 
-  const writeToStderr = (kind: FailureKind, error: unknown): void => {
-    try {
-      const now = Date.now()
-      const last = lastReportedAt.get(kind) ?? Number.NEGATIVE_INFINITY
-      if (now - last < STDERR_REPORT_INTERVAL_MS) {
-        return
-      }
-      lastReportedAt.set(kind, now)
-      console.error(
+  const report = (kind: FailureKind, error: unknown): void => {
+    if (onError) {
+      runHook(() => onError(error))
+    } else if (printsAreDue[kind]()) {
+      printFailure(
         kind === 'queue-full'
           ? queueFullMessage(maxQueue)
           : describeFailure(kind, error, onFailure)
       )
-    } catch {
-      // Reporting a failure must not take the log pipeline with it.
     }
-  }
-
-  const report = (kind: FailureKind, error: unknown): void => {
-    if (onError === undefined) {
-      writeToStderr(kind, error)
-      return
-    }
-    runHook(() => onError(error))
   }
 
   const notifyDropped = (

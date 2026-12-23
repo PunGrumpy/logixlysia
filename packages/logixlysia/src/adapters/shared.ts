@@ -4,7 +4,7 @@ import { entryTime } from '../utils/entry-time'
 import { runHook } from '../utils/hook'
 import { stringifyForLog } from '../utils/json'
 import { REDACTED_TEXT } from '../utils/redact'
-import { describeFailure, printFailure } from '../utils/report'
+import { createPrinter, createThrottle } from '../utils/report'
 import { sanitizeLogText } from '../utils/sanitize'
 import { settle } from '../utils/settle'
 import { settlesBefore } from '../utils/settles-before'
@@ -25,7 +25,6 @@ const DEFAULT_MAX_ENTRIES_PER_REQUEST = 500
 const DEFAULT_MAX_PENDING_BATCHES = 32
 const MAX_CONCURRENT_REQUESTS = 16
 const DEFAULT_RETRIES = 2
-const REPORT_INTERVAL_MS = 5000
 const DEFAULT_TIMEOUT_MS = 5000
 const RETRY_BASE_DELAY_MS = 250
 const RETRY_JITTER_MIN = 0.5
@@ -702,22 +701,12 @@ export const createQueueReporter = (
   name: string,
   onError?: (error: unknown) => void
 ): ((error: unknown) => boolean) => {
-  let lastReportedAt = 0
-
+  const print = createPrinter(`${name} transport failed`)
   return error => {
-    if (onError) {
-      runHook(() => onError(error))
-      return true
+    if (!onError) {
+      return print(error)
     }
-
-    const now = Date.now()
-    if (now - lastReportedAt < REPORT_INTERVAL_MS) {
-      return false
-    }
-    lastReportedAt = now
-    printFailure(
-      `[logixlysia] ${name} transport failed: ${describeFailure(error)}`
-    )
+    runHook(() => onError(error))
     return true
   }
 }
@@ -906,8 +895,8 @@ export const createBatchQueue = (input: {
   /** Each batch on the wire or sleeping before a retry, and its send, settled. */
   const inFlight = new Map<Batch, Promise<void>>()
   let dropped = 0
-  /** When `push` last reported drops itself, with no send in flight to do it. */
-  let dropsReportedAt = 0
+  /** For drops `push` reports itself, with no send in flight to do it. */
+  const dropReportIsDue = createThrottle()
   /** Entries that left the buffer: taken into a batch, or given up by a close. */
   let taken = 0
   let callers = 0
@@ -1422,11 +1411,7 @@ export const createBatchQueue = (input: {
     notifyDropped(input.onDropped, 1, 'queue-full')
     // With nothing in flight no send ends to report this, during a
     // `Retry-After` wait or once the exit budget is spent.
-    if (
-      inFlight.size === 0 &&
-      Date.now() - dropsReportedAt >= REPORT_INTERVAL_MS
-    ) {
-      dropsReportedAt = Date.now()
+    if (inFlight.size === 0 && dropReportIsDue()) {
       reportDropped()
     }
   }

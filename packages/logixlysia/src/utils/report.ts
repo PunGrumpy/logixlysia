@@ -23,6 +23,32 @@ export const describeFailure = (error: unknown): string => {
 export const printFailure = (text: string): void =>
   runHook(() => console.error(text))
 
+/** Says yes at most once every five seconds. */
+export const createThrottle = (): (() => boolean) => {
+  let last = Number.NEGATIVE_INFINITY
+  return () => {
+    const now = Date.now()
+    // A clock set back would otherwise say no until it caught up.
+    if (now >= last && now - last < REPORT_INTERVAL_MS) {
+      return false
+    }
+    last = now
+    return true
+  }
+}
+
+/** Prints failures on stderr, at most one every five seconds, and tells whether it did. */
+export const createPrinter = (label: string): ((error: unknown) => boolean) => {
+  const isDue = createThrottle()
+  return error => {
+    if (!isDue()) {
+      return false
+    }
+    printFailure(`[logixlysia] ${label}: ${describeFailure(error)}`)
+    return true
+  }
+}
+
 export type ErrorReporter = (
   error: unknown,
   onError?: (context: SinkErrorContext) => void
@@ -32,19 +58,12 @@ export const createErrorReporter = (
   sink: SinkErrorContext['sink'],
   label: string
 ): ErrorReporter => {
-  let lastReportedAt = 0
-
+  const print = createPrinter(label)
   return (error, onError) => {
     if (onError) {
       runHook(() => onError({ error, sink }))
-      return
+    } else {
+      print(error)
     }
-
-    const now = Date.now()
-    if (now - lastReportedAt < REPORT_INTERVAL_MS) {
-      return
-    }
-    lastReportedAt = now
-    printFailure(`[logixlysia] ${label}: ${describeFailure(error)}`)
   }
 }
