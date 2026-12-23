@@ -469,6 +469,9 @@ const runInLoggerScope =
   pull =>
     loggerStorage.run(logger, pull)
 
+/** Whose logger the body of a generator gets that was returned to the hooks. */
+const bodyLoggers = new WeakMap<object, RequestScopedLogger>()
+
 const returnRecordingError = async (
   record: RequestRecord,
   iterator: AsyncIterator<unknown>
@@ -1206,6 +1209,36 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
   }
 
   /**
+   * Keeps the body of a generator in its request's logger scope, which the
+   * hooks leave when they write the line. They cannot return a wrapper for
+   * it: with `aot: false` Elysia then skips the app's later hooks. An iterator
+   * can answer several requests, so its methods are replaced only once.
+   */
+  const scopeBody = (request: Request, handled: unknown): void => {
+    const source = asStatusResponse(handled)?.response ?? handled
+    if (!useAsyncLocalStorage || !isGeneratorObject(source)) {
+      return
+    }
+    const log = getRequestScopedLogger(request)
+    if (!bodyLoggers.has(source)) {
+      for (const method of ITERATOR_METHODS) {
+        const original: unknown = Reflect.get(source, method)
+        if (typeof original === 'function') {
+          Reflect.defineProperty(source, method, {
+            configurable: true,
+            value: (...args: unknown[]): unknown =>
+              loggerStorage.run(bodyLoggers.get(source) ?? log, () =>
+                Reflect.apply(original, source, args)
+              ),
+            writable: true
+          })
+        }
+      }
+    }
+    bodyLoggers.set(source, log)
+  }
+
+  /**
    * Takes the dispatch's line for an instance the wrap did not see, unless
    * another instance took it first. An instance whose wrap saw the request
    * then only finalizes its record. The `set.headers` a hook gets stands for
@@ -1257,6 +1290,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     let failure: unknown
     try {
       const handled = await pending
+      scopeBody(request, handled)
       status = resolveHandledStatus(set.status, handled)
       headers = handled instanceof Response ? handled.headers : undefined
     } catch (error) {
@@ -1597,6 +1631,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       const record = openRecord(request)
       keepRequestIdHeader(record, set)
       if (!record.seenByWrap) {
+        scopeBody(request, handled)
         if (handled instanceof Promise) {
           finishWhenSettled(request, record, set, handled)
           return
