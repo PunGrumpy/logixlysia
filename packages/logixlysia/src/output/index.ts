@@ -9,7 +9,7 @@ import type {
 import type { PrecomputedLogParts } from '../logger/create-logger'
 import type { LoggedRequest } from '../utils/redact'
 import { createErrorReporter } from '../utils/report'
-import { shareCopy, stopSharing } from '../utils/shared-snapshot'
+import { shareText, stopSharing } from '../utils/shared-text'
 import { jobPath, jobUrl } from '../utils/synthetic-request'
 
 const reportTransportError = createErrorReporter(
@@ -159,7 +159,7 @@ export const logToTransports = (input: LogToTransportsInput): void => {
         continue
       }
       if (shares) {
-        shareCopy(transport, meta)
+        shareText(transport, meta)
       }
       // Each transport gets its own Date: one that mutates it must not move
       // the time the other sinks write.

@@ -5,6 +5,7 @@ import {
   getPath,
   idValue,
   isPlainObject,
+  jsonItems,
   OTEL_SEVERITY,
   stripTrailingSlashes,
   toUnixNanos,
@@ -234,40 +235,30 @@ export const createOtlpCore = (input: OtlpCoreInput): AdapterTransport => {
     return [...toOtlpAttributes(flat), ...semconvAttributes(flat)]
   }
 
-  const body = (entries: LogEntry[]): string =>
-    JSON.stringify({
-      resourceLogs: [
-        {
-          resource: { attributes: resourceAttributes },
-          scopeLogs: [
-            {
-              logRecords: entries.map(entry => ({
-                attributes: recordOtlpAttributes(entry),
-                body: { stringValue: defaultBody(entry) },
-                ...traceFields(entry.meta),
-                severityNumber: OTEL_SEVERITY[entry.level],
-                severityText: entry.level,
-                timeUnixNano: toUnixNanos(entry.timestamp)
-              })),
-              scope: { name: 'logixlysia' }
-            }
-          ]
-        }
-      ]
-    })
+  const resource = JSON.stringify({ attributes: resourceAttributes })
 
-  return createAdapterTransport(
-    {
-      body,
-      headers: mergeHeaders(
-        { 'Content-Type': 'application/json' },
-        input.headers
-      ),
-      name: input.name,
-      options: input.options,
-      rejected: rejectedLogRecords,
-      url: input.url
-    },
-    { compression: input.compression, retryableStatus: isRetryableStatus }
-  )
+  return createAdapterTransport({
+    compression: input.compression,
+    encode: entry => ({
+      text: JSON.stringify({
+        attributes: recordOtlpAttributes(entry),
+        body: { stringValue: defaultBody(entry) },
+        ...traceFields(entry.meta),
+        severityNumber: OTEL_SEVERITY[entry.level],
+        severityText: entry.level,
+        timeUnixNano: toUnixNanos(entry.timestamp)
+      })
+    }),
+    headers: mergeHeaders(
+      { 'Content-Type': 'application/json' },
+      input.headers
+    ),
+    name: input.name,
+    options: input.options,
+    rejected: rejectedLogRecords,
+    retryableStatus: isRetryableStatus,
+    url: input.url,
+    write: records =>
+      `{"resourceLogs":[{"resource":${resource},"scopeLogs":[{"logRecords":[${jsonItems(records)}],"scope":{"name":"logixlysia"}}]}]}`
+  })
 }

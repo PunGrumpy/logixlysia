@@ -7,6 +7,7 @@ import {
   getPath,
   idValue,
   isPlainObject,
+  jsonItems,
   recordService,
   transportError,
   tryParseUrl,
@@ -15,6 +16,7 @@ import {
 import type {
   AdapterTransport,
   BatchTransportOptions,
+  EncodedRecord,
   LogEntry
 } from './adapters/shared'
 import { traceIds } from './adapters/trace-ids'
@@ -501,13 +503,7 @@ export const createDatadogTransport = (
   }
 
   const report = createQueueReporter('Datadog', options.onError)
-  // A 413 split encodes an entry again; the cache keeps it to one report.
-  const encoded = new WeakMap<LogEntry, string>()
-  const encode = (entry: LogEntry): string => {
-    const cached = encoded.get(entry)
-    if (cached !== undefined) {
-      return cached
-    }
+  const encode = (entry: LogEntry): EncodedRecord => {
     const { size, text, trimmed } = fitToLimit(toEvent(entry))
     if (trimmed > 0) {
       report(
@@ -517,12 +513,11 @@ export const createDatadogTransport = (
         )
       )
     }
-    encoded.set(entry, text)
-    return text
+    return { text }
   }
 
   return createAdapterTransport({
-    body: entries => `[${entries.map(encode).join(',')}]`,
+    encode,
     headers: {
       'Content-Type': 'application/json',
       'DD-API-KEY': apiKey
@@ -538,7 +533,8 @@ export const createDatadogTransport = (
           ? MAX_ENTRIES_PER_REQUEST
           : maxEntriesPerRequest
     },
-    url: `https://http-intake.logs.${site}/api/v2/logs`
+    url: `https://http-intake.logs.${site}/api/v2/logs`,
+    write: records => `[${jsonItems(records)}]`
   })
 }
 

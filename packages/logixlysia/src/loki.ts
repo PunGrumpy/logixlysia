@@ -2,6 +2,7 @@ import {
   createAdapterTransport,
   defaultBody,
   envString,
+  jsonItems,
   recordService,
   stripTrailingSlashes,
   toUnixNanos,
@@ -10,11 +11,10 @@ import {
 import type {
   AdapterTransport,
   BatchTransportOptions,
+  EncodedRecord,
   LogEntry,
   RejectedEntries
 } from './adapters/shared'
-import type { LogLevel } from './interfaces'
-import { stringifyForLog } from './utils/json'
 
 /** Loki's default answer when an operator has blocked ingestion: nothing in the push was stored. */
 const HTTP_INGESTION_BLOCKED = 260
@@ -65,10 +65,20 @@ const assertSendableLabels = (labels: Record<string, string>): void => {
   }
 }
 
-interface StreamBucket {
-  entries: LogEntry[]
-  level: LogLevel
-  serviceName: string
+/** Lines with the same labels go into one stream. */
+const write = (records: EncodedRecord[]): string => {
+  const streams = new Map<string, EncodedRecord[]>()
+  for (const record of records) {
+    const { group = '{}' } = record
+    const lines = streams.get(group) ?? []
+    lines.push(record)
+    streams.set(group, lines)
+  }
+  const items = Array.from(
+    streams,
+    ([labels, lines]) => `{"stream":${labels},"values":[${jsonItems(lines)}]}`
+  )
+  return `{"streams":[${items.join(',')}]}`
 }
 
 export interface LokiTransportOptions extends BatchTransportOptions {
@@ -152,47 +162,33 @@ export const createLokiTransport = (
     headers['X-Scope-OrgID'] = tenantId
   }
 
-  const body = (entries: LogEntry[]): string => {
-    const buckets = new Map<string, StreamBucket>()
-    for (const entry of entries) {
-      const serviceName =
+  /** A line, grouped by the labels of its stream. */
+  const encode = (entry: LogEntry): EncodedRecord => ({
+    group: JSON.stringify({
+      ...options.labels,
+      level: entry.level,
+      service_name:
         configuredServiceName ?? recordService(entry) ?? DEFAULT_SERVICE_NAME
-      const key = `${entry.level}:${serviceName}`
-      const bucket = buckets.get(key)
-      if (bucket) {
-        bucket.entries.push(entry)
-      } else {
-        buckets.set(key, { entries: [entry], level: entry.level, serviceName })
-      }
-    }
-    const streams = [...buckets.values()].map(bucket => ({
-      stream: {
-        ...options.labels,
-        level: bucket.level,
-        service_name: bucket.serviceName
-      },
-      values: bucket.entries.map(entry => [
-        toUnixNanos(entry.timestamp),
-        stringifyForLog({ ...entry.meta, message: defaultBody(entry) })
-      ])
-    }))
-
-    return stringifyForLog({ streams })
-  }
+    }),
+    text: JSON.stringify([
+      toUnixNanos(entry.timestamp),
+      JSON.stringify({ ...entry.meta, message: defaultBody(entry) })
+    ])
+  })
 
   const baseUrl = stripTrailingSlashes(rawUrl)
   const url = baseUrl.endsWith(PUSH_PATH) ? baseUrl : `${baseUrl}${PUSH_PATH}`
 
-  return createAdapterTransport(
-    {
-      body,
-      headers,
-      name: 'Loki',
-      options,
-      url
-    },
-    { failureStatus: HTTP_INGESTION_BLOCKED, partial: droppedEntries }
-  )
+  return createAdapterTransport({
+    encode,
+    failureStatus: HTTP_INGESTION_BLOCKED,
+    headers,
+    name: 'Loki',
+    options,
+    partial: droppedEntries,
+    url,
+    write
+  })
 }
 
 export type { AdapterTransport } from './adapters/shared'

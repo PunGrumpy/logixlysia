@@ -7,6 +7,7 @@ import {
   getPath,
   idValue,
   isPlainObject,
+  jsonItems,
   transportError,
   tryParseUrl,
   USER_ID_PATH
@@ -14,12 +15,13 @@ import {
 import type {
   AdapterTransport,
   BatchTransportOptions,
+  EncodedRecord,
   FlatValue,
   LogEntry
 } from './adapters/shared'
 import { traceIds } from './adapters/trace-ids'
 import type { LogLevel } from './interfaces'
-import { onlyReads } from './utils/shared-snapshot'
+import { onlyReads } from './utils/shared-text'
 
 const MILLIS_PER_SECOND = 1000
 const TRACE_ID_BYTES = 16
@@ -332,58 +334,61 @@ export const createSentryTransport = (
     ].join('\n')
   }
 
-  const envelope = (entries: LogEntry[]): string => {
-    const items = entries.map(entry => {
-      // Spread and `Object.fromEntries` define own properties, so a
-      // `__proto__` key is kept.
-      const attributes: Record<string, SentryAttribute> = {
-        ...staticAttributes,
-        ...Object.fromEntries(
-          Object.entries(flattenMeta(entry.meta)).map(([key, value]) => [
-            key,
-            toSentryAttribute(value)
-          ])
-        ),
-        ...namedAttributes
-      }
-      const userId = idValue(getPath(entry.meta, USER_ID_PATH))
-      if (userId !== undefined && !Object.hasOwn(attributes, 'user.id')) {
-        attributes['user.id'] = toSentryAttribute(userId)
-      }
-      const { spanId, traceId } = traceIds(entry.meta)
-      return {
+  const encodeLog = (entry: LogEntry): EncodedRecord => {
+    // Spread and `Object.fromEntries` define own properties, so a
+    // `__proto__` key is kept.
+    const attributes: Record<string, SentryAttribute> = {
+      ...staticAttributes,
+      ...Object.fromEntries(
+        Object.entries(flattenMeta(entry.meta)).map(([key, value]) => [
+          key,
+          toSentryAttribute(value)
+        ])
+      ),
+      ...namedAttributes
+    }
+    const userId = idValue(getPath(entry.meta, USER_ID_PATH))
+    if (userId !== undefined && !Object.hasOwn(attributes, 'user.id')) {
+      attributes['user.id'] = toSentryAttribute(userId)
+    }
+    const { spanId, traceId } = traceIds(entry.meta)
+    return {
+      text: JSON.stringify({
         attributes,
         body: defaultBody(entry),
         level: SENTRY_LEVEL[entry.level],
         timestamp: entry.timestamp.getTime() / MILLIS_PER_SECOND,
         trace_id: traceId ?? randomHex(TRACE_ID_BYTES),
         ...(traceId && spanId && { span_id: spanId })
-      }
-    })
-    return [
+      })
+    }
+  }
+
+  const writeLogs = (records: EncodedRecord[]): string =>
+    [
       JSON.stringify({ dsn, sent_at: new Date().toISOString() }),
       JSON.stringify({
         content_type: 'application/vnd.sentry.items.log+json',
-        item_count: items.length,
+        item_count: records.length,
         type: 'log'
       }),
-      JSON.stringify({ items })
+      `{"items":[${jsonItems(records)}]}`
     ].join('\n')
-  }
 
   const headers = {
     'Content-Type': 'application/x-sentry-envelope',
     'X-Sentry-Auth': `Sentry sentry_version=7, sentry_client=logixlysia, sentry_key=${publicKey}`
   }
   const logs = createAdapterTransport({
-    body: envelope,
+    encode: encodeLog,
     headers,
     name: 'Sentry',
     options: {
       ...options,
       maxEntriesPerRequest: options.maxEntriesPerRequest ?? 100
     },
-    url: envelopeUrl
+    url: envelopeUrl,
+    write: writeLogs
   })
   if (!options.issues) {
     return logs
@@ -393,11 +398,12 @@ export const createSentryTransport = (
   // have their own queue; it also keeps a rate limit on one kind from
   // holding back the other.
   const issues = createAdapterTransport({
-    body: entries => eventEnvelope(entries[0] as LogEntry),
+    encode: entry => ({ text: eventEnvelope(entry) }),
     headers,
     name: 'Sentry',
     options: { ...options, maxEntriesPerRequest: 1 },
-    url: envelopeUrl
+    url: envelopeUrl,
+    write: jsonItems
   })
   return {
     close: (closeOptions?: { signal?: AbortSignal }) =>

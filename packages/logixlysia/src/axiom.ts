@@ -2,6 +2,7 @@ import {
   createAdapterTransport,
   envString,
   isPlainObject,
+  jsonItems,
   stripTrailingSlashes,
   transportError,
   tryParseUrl
@@ -11,7 +12,6 @@ import type {
   BatchTransportOptions,
   RejectedEntries
 } from './adapters/shared'
-import { stringifyForLog } from './utils/json'
 
 const DEFAULT_BASE_URL = 'https://api.axiom.co'
 const EDGE_INGEST_PATH = '/v1/ingest'
@@ -155,20 +155,20 @@ export const createAxiomTransport = (
   }
 
   return createAdapterTransport({
-    body: entries =>
-      stringifyForLog(
-        entries.map(entry => ({
-          ...entry.meta,
-          _time: entry.timestamp.toISOString(),
-          level: entry.level,
-          message: entry.message
-        }))
-      ),
+    encode: entry => ({
+      text: JSON.stringify({
+        ...entry.meta,
+        _time: entry.timestamp.toISOString(),
+        level: entry.level,
+        message: entry.message
+      })
+    }),
     headers,
     name: 'Axiom',
     options,
     rejected: failedEvents,
-    url: ingestUrl(options, dataset)
+    url: ingestUrl(options, dataset),
+    write: records => `[${jsonItems(records)}]`
   })
 }
 

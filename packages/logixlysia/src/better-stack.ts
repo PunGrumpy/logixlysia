@@ -2,12 +2,12 @@ import {
   createAdapterTransport,
   defaultBody,
   envString,
+  jsonItems,
   stripTrailingSlashes,
   transportError,
   tryParseUrl
 } from './adapters/shared'
 import type { AdapterTransport, BatchTransportOptions } from './adapters/shared'
-import { stringifyForLog } from './utils/json'
 
 const DEFAULT_ENDPOINT = 'https://in.logs.betterstack.com'
 const LOOKS_LIKE_HOST = /^[a-z0-9][a-z0-9.-]*(?::\d+)?(?:\/.*)?$/iu
@@ -57,15 +57,14 @@ export const createBetterStackTransport = (
   }
 
   return createAdapterTransport({
-    body: entries =>
-      stringifyForLog(
-        entries.map(entry => ({
-          ...entry.meta,
-          dt: entry.timestamp.toISOString(),
-          level: entry.level,
-          message: defaultBody(entry)
-        }))
-      ),
+    encode: entry => ({
+      text: JSON.stringify({
+        ...entry.meta,
+        dt: entry.timestamp.toISOString(),
+        level: entry.level,
+        message: defaultBody(entry)
+      })
+    }),
     headers: {
       Authorization: `Bearer ${sourceToken}`,
       'Content-Type': 'application/json'
@@ -78,7 +77,8 @@ export const createBetterStackTransport = (
           envString('BETTER_STACK_INGESTING_HOST') ??
           DEFAULT_ENDPOINT
       )
-    )
+    ),
+    write: records => `[${jsonItems(records)}]`
   })
 }
 

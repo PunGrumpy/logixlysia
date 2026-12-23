@@ -156,11 +156,12 @@ export const createClickHouseTransport = (
   }
 
   return createAdapterTransport({
-    body: entries => entries.map(toRow).join('\n'),
+    encode: entry => ({ text: toRow(entry) }),
     headers,
     name: 'ClickHouse',
     options,
-    url: `${baseUrl}/?${query.toString()}`
+    url: `${baseUrl}/?${query.toString()}`,
+    write: records => records.map(record => record.text).join('\n')
   })
 }
 

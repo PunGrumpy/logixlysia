@@ -6,6 +6,7 @@ import {
   flattenMeta,
   getPath,
   idValue,
+  jsonItems,
   stripTrailingSlashes,
   transportError,
   USER_ID_PATH
@@ -104,18 +105,6 @@ export const createPostHogTransport = (
   const distinctIdField = options.distinctIdField ?? USER_ID_PATH
   const sessionIdField = options.sessionIdField ?? DEFAULT_SESSION_ID_FIELD
 
-  // One id per entry, reused when a retry or a 413 split sends it again,
-  // so PostHog stores it once.
-  const eventIds = new WeakMap<LogEntry, string>()
-  const eventIdOf = (entry: LogEntry): string => {
-    let id = eventIds.get(entry)
-    if (id === undefined) {
-      id = crypto.randomUUID()
-      eventIds.set(entry, id)
-    }
-    return id
-  }
-
   const toEvent = (entry: LogEntry) => {
     const userId = idValue(getPath(entry.meta, distinctIdField))
     const sessionId = idValue(getPath(entry.meta, sessionIdField))
@@ -138,17 +127,20 @@ export const createPostHogTransport = (
         message: defaultBody(entry)
       },
       timestamp: entry.timestamp.toISOString(),
-      uuid: eventIdOf(entry)
+      // The same when a retry or a 413 split sends the entry again, so PostHog
+      // stores it once.
+      uuid: crypto.randomUUID()
     }
   }
 
   return createAdapterTransport({
-    body: entries =>
-      JSON.stringify({ api_key: apiKey, batch: entries.map(toEvent) }),
+    encode: entry => ({ text: JSON.stringify(toEvent(entry)) }),
     headers: { 'Content-Type': 'application/json' },
     name: 'PostHog',
     options,
-    url: `${host}/batch/`
+    url: `${host}/batch/`,
+    write: records =>
+      `{"api_key":${JSON.stringify(apiKey)},"batch":[${jsonItems(records)}]}`
   })
 }
 
