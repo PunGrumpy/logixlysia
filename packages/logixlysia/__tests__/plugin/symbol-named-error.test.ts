@@ -48,7 +48,7 @@ const runApp = async (field: string, config?: { autoRedact: boolean }) => {
         })
         .get('/raw', ({ request, store }) => {
           const error = failure()
-          store.logger?.log('ERROR', request, { error }, store)
+          store?.logger?.log('ERROR', request, { error }, store)
           console.error(error)
           return 'ok'
         })

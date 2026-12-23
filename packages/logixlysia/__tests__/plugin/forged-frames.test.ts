@@ -104,7 +104,12 @@ const pairOf = (seed: number): Error[] => {
   const { pick, upTo } = seededRandom(seed)
   const errorWith = pick(ERRORS_WITH)
   const text = Array.from({ length: 1 + upTo(4) }, () => pick(PIECES)).join('')
-  return [text, 'harmless'].map(errorWith)
+  const pair: Error[] = []
+  // Not with `map()`, a frame that Bun names differently once it is compiled.
+  for (const part of [text, 'harmless']) {
+    pair.push(errorWith(part))
+  }
+  return pair
 }
 
 const SEEDS = Array.from({ length: 100 }, (_, seed) => seed)
