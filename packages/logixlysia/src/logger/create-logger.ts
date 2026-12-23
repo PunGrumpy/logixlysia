@@ -473,66 +473,55 @@ const shortenForTty = (value: unknown, text: string): string =>
     ? `${text.slice(0, MAX_TTY_VALUE_LENGTH)}… (${value.length} chars)`
     : text
 
-/** `ancestors` holds only the objects on the current path, so a shared sibling still expands. */
+type TreeEntry = [key: string, value: string, separator?: string]
+
+/**
+ * Adds to `entries` one by one: `push(...fields)` overflows the stack when a
+ * context has very many. `ancestors` holds only the objects on the current
+ * path, so a shared sibling still expands.
+ */
 const collectContextEntries = (
+  entries: TreeEntry[],
   obj: Record<string, unknown>,
   prefix: string,
   depthRemaining: number,
   shortenStrings: boolean,
   ancestors = new WeakSet<object>()
-): [string, string][] => {
-  const out: [string, string][] = []
+): void => {
   ancestors.add(obj)
   try {
     for (const k of Object.keys(obj)) {
       const safeKey = sanitizeLogText(k, MAX_KEY_LENGTH)
       const key = prefix ? `${prefix}.${safeKey}` : safeKey
       try {
-        out.push(
-          ...collectFieldEntries(
+        const value = obj[k]
+        if (depthRemaining <= 1 || !isExpandableObject(value)) {
+          const text = stringifyTreeValue(value)
+          entries.push([
             key,
-            obj[k],
-            depthRemaining,
+            shortenStrings ? shortenForTty(value, text) : text
+          ])
+        } else if (ancestors.has(value)) {
+          entries.push([key, CIRCULAR_TEXT])
+        } else {
+          collectContextEntries(
+            entries,
+            value,
+            key,
+            depthRemaining - 1,
             shortenStrings,
             ancestors
           )
-        )
+        }
       } catch {
         // A getter, or a Proxy trap while the value is inspected, threw.
-        out.push([key, UNSERIALIZABLE_TEXT])
+        entries.push([key, UNSERIALIZABLE_TEXT])
       }
     }
   } finally {
     ancestors.delete(obj)
   }
-  return out
 }
-
-const collectFieldEntries = (
-  key: string,
-  value: unknown,
-  depthRemaining: number,
-  shortenStrings: boolean,
-  ancestors: WeakSet<object>
-): [string, string][] => {
-  const expandable = isExpandableObject(value) && depthRemaining > 1
-  if (expandable && ancestors.has(value)) {
-    return [[key, CIRCULAR_TEXT]]
-  }
-  if (expandable) {
-    return collectContextEntries(
-      value,
-      key,
-      depthRemaining - 1,
-      shortenStrings,
-      ancestors
-    )
-  }
-  const text = stringifyTreeValue(value)
-  return [[key, shortenStrings ? shortenForTty(value, text) : text]]
-}
-
-type TreeEntry = [key: string, value: string, separator?: string]
 
 const DEFAULT_ENTRY_SEPARATOR = '  '
 
@@ -759,13 +748,12 @@ export const buildContextTreeLines = (
     Object.keys(ctx as object).length > 0 &&
     depth >= 1
   ) {
-    entries.push(
-      ...collectContextEntries(
-        ctx as Record<string, unknown>,
-        '',
-        depth,
-        isStdoutTty()
-      )
+    collectContextEntries(
+      entries,
+      ctx as Record<string, unknown>,
+      '',
+      depth,
+      isStdoutTty()
     )
   }
 
