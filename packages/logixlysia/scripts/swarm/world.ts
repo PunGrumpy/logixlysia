@@ -595,7 +595,11 @@ export const execute = async (
     }
   }
   // A deadline may leave writes running; what is judged is where they end.
-  await ends(flushLogixlysia(options, { close: true }))
+  check(
+    await ends(flushLogixlysia(options, { close: true })),
+    'hang',
+    'last close'
+  )
 
   const extra = run.console.filter(line => !line.seen).map(line => line.text)
   check(extra.length === 0, 'extra', extra)

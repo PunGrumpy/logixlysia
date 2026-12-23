@@ -15,10 +15,10 @@ What the logger must keep true, the line that enforces it, and how far that is k
 | Each request that passes the filters and sampling gets one access line, on every sink that accepts its level | `src/index.ts:1024`, `src/logger/emit.ts:293`, `src/output/index.ts:158` | HOLDS FOR 10,000 seeds |
 | Each entry handed to a batching transport is delivered, or counted in `onDropped` | `src/adapters/shared.ts:1003`, `src/adapters/shared.ts:1269`, `src/adapters/shared.ts:1435` | HOLDS FOR 10,000 seeds |
 | Context from one request never appears on another | `src/logger/emit.ts:208`, `src/index.ts:1441` | HOLDS FOR 10,000 seeds |
-| With `autoRedact`, no planted secret reaches a sink | `src/logger/emit.ts:212`, `src/utils/redact.ts:2598` | HOLDS FOR 10,000 seeds; that sinks get only the masked copy is PROVEN |
-| No logger failure changes the app's response | `src/logger/emit.ts:322`, `src/utils/hook.ts:32`, `src/output/index.ts:174` | HOLDS FOR 10,000 seeds |
+| With `autoRedact`, no planted secret reaches a sink | `src/logger/emit.ts:212`, `src/utils/redact.ts:2603` | HOLDS FOR 10,000 seeds; that sinks get only the masked copy is PROVEN |
+| No logger failure changes the app's response | `src/logger/emit.ts:322`, `src/utils/hook.ts:32`, `src/output/index.ts:178` | HOLDS FOR 10,000 seeds |
 | `flushLogixlysia({ timeoutMs })` and shutdown end within their deadline | `src/output/shutdown.ts:75` | PROVEN |
-| Rotation never loses a line, and a count in `maxFiles` never deletes the newest archive | `src/output/file-sink.ts:139`, `src/output/rotation-manager.ts:246` | No loss: HOLDS FOR 10,000 seeds. Newest archive: PROVEN |
+| Rotation never loses a line, and a count in `maxFiles` never deletes the newest archive | `src/output/file-sink.ts:139`, `src/output/rotation-manager.ts:248` | No loss: HOLDS FOR 10,000 seeds. Newest archive: PROVEN |
 
 ### One access line
 
@@ -28,7 +28,7 @@ What the logger must keep true, the line that enforces it, and how far that is k
 - `group()` and `aot: false` can give no line or two in some hook orders. Deferred in `plans/README.md`.
 - One `Request` object in two requests at once gives the right number of lines, with a status that can be the other's (plan 421).
 
-Fixed here: a `HEAD` answered by a stream had no line (`head-stream-line.test.ts`), and a throwing WebSocket hook had two (`ws-hook-error-line.test.ts`). With `aot: false` a hook that throws a primitive, such as a string, still has two.
+Fixed here: a `HEAD` answered by a stream had no line (`head-stream-line.test.ts`), and a throwing WebSocket hook had two (`ws-hook-error-line.test.ts`).
 
 ### Delivered or dropped
 
@@ -49,7 +49,7 @@ BROKEN in one place: when a batch is split on a 413 and one half then fails, `se
 ### Deadline
 
 1. `flushAll` first waits for `dueLines`, and stops at the signal. Only `src/index.ts:1183` and `src/index.ts:1222` add to it, and what they add ends after two turns of the event loop. It never waits for a handler.
-2. Each transport call races the signal in `untilSettledOrAborted` (`src/output/index.ts:183`), and so do the file flush and close.
+2. Each transport call races the signal in `untilSettledOrAborted` (`src/output/index.ts:187`), and so do the file flush and close.
 3. After the abort, `close` is started and not waited for.
 4. The timer holds the process open, so the abort always comes.
 
@@ -70,13 +70,13 @@ BROKEN outside our control: if another process moves or deletes the live file, l
 | Each sink gets exactly the levels it accepts | `src/logger/emit.ts:293`, `src/output/index.ts:158` | PROVEN: the filter runs before any sink, and `minLevel` is compared for each transport |
 | A write that fails settles every line of its batch, written or not | `src/output/file-sink.ts:218` | PROVEN: every throw from `handle.write` reaches `settleCutShort`. Pinned by `file-sink-full-disk.test.ts` |
 | The line after a short write starts a new line | `src/output/file-sink.ts:208` | HOLDS FOR 1 real run under `ulimit -f`, and `file-sink-full-disk.test.ts` |
-| A raw rotated file is deleted only once its archive is whole | `src/output/rotation-manager.ts:149` | HOLDS FOR 40 kills, 3,209 acknowledged lines, 0 lost. `archive-short-write.test.ts` |
+| A raw rotated file is deleted only once its archive is whole | `src/output/rotation-manager.ts:151` | HOLDS FOR 40 kills, 3,209 acknowledged lines, 0 lost. `archive-short-write.test.ts` |
 | No file handle leaks | `src/output/file-sink.ts:240`, `src/output/rotation-manager.ts:24` | HOLDS FOR 40 seeds and 1,485 rotations. `file-sink-open-failure.test.ts` |
 | A JSON line is one line to every reader | `src/output/json-line.ts:21` | PROVEN: JSON escapes C0 controls, and the three other line breaks are replaced. `json-line-next-line.test.ts` |
 | Request text cannot forge a text line or send an escape sequence | `src/utils/sanitize.ts:65` | PROVEN for the function on all 1,114,112 code points. That every caller uses it was read, not proven |
 | A path glob takes time linear in the path | `src/sampling/glob.ts:66` | PROVEN: each token position is entered once for each character. `glob-cost.test.ts` |
 | Masking takes about linear time | `src/utils/redact.ts:1362` | HOLDS FOR 60 repeated shapes from 2 to 8 KB. `redact-error-text-time.test.ts` |
-| Masking never throws and never changes the caller's object | `src/utils/redact.ts:2588` | HOLDS FOR 7,878 graphs and 18,095 runs |
+| Masking never throws and never changes the caller's object | `src/utils/redact.ts:2593` | HOLDS FOR 7,878 graphs and 18,095 runs |
 
 ## Transports
 

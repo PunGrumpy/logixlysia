@@ -14,9 +14,19 @@ const { values } = parseArgs({
     start: { default: '1', type: 'string' }
   }
 })
+const first = Number(values.seed ?? values.start)
+const count = values.seed === undefined ? Number(values.seeds) : 1
+const lanes = Number(values.lanes)
+if (![first, count, lanes].every(n => Number.isSafeInteger(n) && n > 0)) {
+  process.stdout.write(
+    'usage: bun scripts/swarm/stop.ts [--seeds <n>] [--start <n>] [--seed <n>] [--lanes <n>]\n'
+  )
+  process.exit(2)
+}
 const STOP_MS = 1500
 /** The deadline, and the time a loaded machine takes to end a process. */
 const EXIT_MS = STOP_MS + 5000
+const START_MS = 10_000
 const MOODS = ['ok', 'busy', 'down', 'hang'] as const
 const home = mkdtempSync(nodePath.join(tmpdir(), 'logixlysia-stop-'))
 const print = (text: string): boolean => process.stdout.write(`${text}\n`)
@@ -79,8 +89,13 @@ const attempt = async (seed: number): Promise<string[]> => {
     }
   )
   const reader = child.stdout.getReader()
+  const slowStart = setTimeout(() => child.kill('SIGKILL'), START_MS)
   const hello = await reader.read()
+  clearTimeout(slowStart)
   const port = new TextDecoder().decode(hello.value).trim()
+  if (port === '') {
+    return [`${mood} the process never listened`]
+  }
   const answered: string[] = []
   const visit = async (id: number): Promise<void> => {
     await Bun.sleep((id * seed) % 23)
@@ -126,8 +141,6 @@ const attempt = async (seed: number): Promise<string[]> => {
   return facts.filter(([holds]) => !holds).map(([, fact]) => `${mood} ${fact}`)
 }
 
-const first = Number(values.seed ?? values.start)
-const count = values.seed === undefined ? Number(values.seeds) : 1
 const seeds = Array.from({ length: count }, (_, i) => first + i).values()
 let failed = 0
 const lane = async (): Promise<void> => {
@@ -140,7 +153,7 @@ const lane = async (): Promise<void> => {
   }
 }
 const started = performance.now()
-await Promise.all(Array.from({ length: Number(values.lanes) }, lane))
+await Promise.all(Array.from({ length: lanes }, lane))
 rmSync(home, { force: true, recursive: true })
 const seconds = ((performance.now() - started) / 1000).toFixed(1)
 print(`SUMMARY seeds=${count} failed=${failed} seconds=${seconds}`)
