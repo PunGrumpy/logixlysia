@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer'
 import {
   createAdapterTransport,
   createQueueReporter,
@@ -21,6 +22,7 @@ import type {
 } from './adapters/shared'
 import { traceIds } from './adapters/trace-ids'
 import { stringifyForLog } from './utils/json'
+import { cutTo } from './utils/sanitize'
 
 const DEFAULT_SITE = 'datadoghq.com'
 const DEFAULT_SOURCE = 'logixlysia'
@@ -30,127 +32,66 @@ const MAX_ENTRIES_PER_REQUEST = 1000
 /** Datadog accepts a larger log with a 2xx, then truncates or drops it. */
 const MAX_LOG_BYTES = 1_000_000
 const TRIMMED_FIELDS_KEY = 'logixlysiaTrimmedFields'
-const TRUNCATED_MARK = '…[truncated]'
+const MAX_LISTED_FIELDS = 50
+const MAX_LISTED_NAME_LENGTH = 200
+/** What the list of names adds beside the names. */
+const LIST_BYTES = `,"${TRIMMED_FIELDS_KEY}":["... and 1000000000 more"]`.length
 /** Fields Datadog reads to place the log, removed only when one is huge. */
 const KEPT_FIELDS = new Set([
   'ddsource',
   'ddtags',
   'hostname',
   'http',
-  'message',
   'service',
   'span_id',
   'status',
   'timestamp',
   'trace_id'
 ])
-const CLIENT_ERROR_MIN = 400
-const SERVER_ERROR_MIN = 500
-const isClientError = (status: number | undefined): boolean =>
-  status !== undefined &&
-  status >= CLIENT_ERROR_MIN &&
-  status < SERVER_ERROR_MIN
-
-const encoder = new TextEncoder()
-// One UTF-16 unit is at most 3 UTF-8 bytes, so a short text needs no encoding.
-const fitsLimit = (text: string): boolean =>
-  text.length * 3 <= MAX_LOG_BYTES ||
-  encoder.encode(text).length <= MAX_LOG_BYTES
-
-const byteLength = (text: string): number => encoder.encode(text).length
-
 /** All kept fields at this size still leave room for the message. */
 const MAX_KEPT_FIELD_BYTES = 50_000
-const MAX_LISTED_NAME_LENGTH = 200
 
-const endsInHighSurrogate = (text: string): boolean => {
-  const last = text.codePointAt(text.length - 1) ?? 0
-  return last >= 0xd8_00 && last <= 0xdb_ff
-}
+const isClientError = (status = 500): boolean => status >= 400 && status < 500
 
-const cutTo = (text: string, length: number): string => {
-  const cut = text.slice(0, length)
-  return endsInHighSurrogate(cut) ? cut.slice(0, -1) : cut
-}
+const jsonBytes = (value: unknown): number =>
+  Buffer.byteLength(stringifyForLog(value))
 
-const MAX_LISTED_FIELDS = 50
-const listed = (paths: string[]): string[] =>
-  paths.length > MAX_LISTED_FIELDS
-    ? [
-        ...paths.slice(0, MAX_LISTED_FIELDS),
-        `... and ${paths.length - MAX_LISTED_FIELDS} more`
-      ]
-    : paths
-const LIST_BYTES = byteLength(
-  `,"${TRIMMED_FIELDS_KEY}":["... and 1000000000 more"]`
-)
+const trimCandidate = (
+  owner: Record<string, unknown>,
+  key: string,
+  path: string,
+  value: unknown
+) => ({
+  key,
+  owner,
+  path:
+    path.length > MAX_LISTED_NAME_LENGTH
+      ? `${cutTo(path, MAX_LISTED_NAME_LENGTH)}…`
+      : path,
+  // The key, its colon, the value and one comma.
+  size: jsonBytes(key) + 2 + jsonBytes(value)
+})
 
-interface TrimCandidate {
-  key: string
-  owner: Record<string, unknown>
-  path: string
-  size: number
-}
-
-// An Error or a class instance is kept whole: copying its own fields would
-// lose its name and message.
-const isRecord = (value: unknown): value is Record<string, unknown> => {
-  if (!isPlainObject(value)) {
-    return false
-  }
-  const proto: unknown = Object.getPrototypeOf(value)
-  return proto === Object.prototype || proto === null
-}
-
-// Copies each record-valued field so a removal never reaches entry.meta.
-const trimCandidates = (event: Record<string, unknown>): TrimCandidate[] => {
-  const candidates: TrimCandidate[] = []
-  const add = (
-    owner: Record<string, unknown>,
-    key: string,
-    path: string,
-    value = owner[key]
-  ) => {
-    candidates.push({
-      key,
-      owner,
-      path:
-        path.length > MAX_LISTED_NAME_LENGTH
-          ? `${cutTo(path, MAX_LISTED_NAME_LENGTH)}…`
-          : path,
-      // The key, its colon, the value and one comma.
-      size:
-        byteLength(JSON.stringify(key)) + 2 + byteLength(stringifyForLog(value))
-    })
-  }
-  for (const [key, value] of Object.entries(event)) {
-    if (
-      key === 'message' ||
-      (KEPT_FIELDS.has(key) &&
-        byteLength(stringifyForLog(value)) <= MAX_KEPT_FIELD_BYTES)
-    ) {
-      continue
-    }
-    if (isRecord(value)) {
-      const copy = { ...value }
-      // A plain assignment to `__proto__` would hit the prototype setter.
-      Object.defineProperty(event, key, {
-        configurable: true,
-        enumerable: true,
-        value: copy,
-        writable: true
-      })
-      // Its name can be what is large, and stays after its last child goes.
-      add(event, key, key, {})
-      for (const child of Object.keys(copy)) {
-        add(copy, child, `${key}.${child}`)
-      }
-    } else {
-      add(event, key, key)
-    }
-  }
-  return candidates.toSorted((a, b) => b.size - a.size)
-}
+/** The fields of an event, and of the objects in it, that can go; largest first. */
+const trimCandidates = (event: Record<string, unknown>) =>
+  Object.entries(event)
+    .filter(
+      ([key, value]) =>
+        key !== 'message' &&
+        !(KEPT_FIELDS.has(key) && jsonBytes(value) <= MAX_KEPT_FIELD_BYTES)
+    )
+    .flatMap(([key, value]) =>
+      isPlainObject(value)
+        ? [
+            // Its name can be what is large, and stays after its last child goes.
+            trimCandidate(event, key, key, {}),
+            ...Object.entries(value).map(([child, inner]) =>
+              trimCandidate(value, child, `${key}.${child}`, inner)
+            )
+          ]
+        : [trimCandidate(event, key, key, value)]
+    )
+    .toSorted((a, b) => b.size - a.size)
 
 /**
  * Serializes an event, removing its largest fields and then cutting its
@@ -161,52 +102,55 @@ const fitToLimit = (
   event: Record<string, unknown>
 ): { size: number; text: string; trimmed: number } => {
   let text = stringifyForLog(event)
-  if (fitsLimit(text)) {
-    return { size: 0, text, trimmed: 0 }
+  // A character takes at most three bytes, so a short text needs no count.
+  const size = text.length * 3 > MAX_LOG_BYTES ? Buffer.byteLength(text) : 0
+  if (size <= MAX_LOG_BYTES) {
+    return { size, text, trimmed: 0 }
   }
-  const size = byteLength(text)
   const removed: string[] = []
   const fits = (): boolean => {
-    text = stringifyForLog({ ...event, [TRIMMED_FIELDS_KEY]: listed(removed) })
-    return fitsLimit(text)
+    const unlisted = removed.length - MAX_LISTED_FIELDS
+    const names = removed.slice(0, MAX_LISTED_FIELDS)
+    if (unlisted > 0) {
+      names.push(`... and ${unlisted} more`)
+    }
+    text = stringifyForLog({ ...event, [TRIMMED_FIELDS_KEY]: names })
+    return Buffer.byteLength(text) <= MAX_LOG_BYTES
   }
-  // Serializing after each removal is quadratic in the number of fields, so
-  // the count comes from the measured sizes and is checked once; a short
-  // estimate doubles it, keeping the serializations logarithmic.
   const candidates = trimCandidates(event)
+  // Serializing after each removal is quadratic in the number of fields, so
+  // it waits until the measured sizes say the event fits. They can say so too
+  // early, as a value cut at the depth limit measures more on its own; then it
+  // waits for twice as many removals each time.
+  let checkAt = 0
   // An object left empty keeps one comma fewer than its fields counted.
   let estimate = size + LIST_BYTES + Object.keys(event).length
-  let count = 0
-  while (count < candidates.length && estimate > MAX_LOG_BYTES) {
-    const { path, size: saved } = candidates[count] as TrimCandidate
+  for (const { key, owner, path, size: saved } of candidates) {
+    Reflect.deleteProperty(owner, key)
+    removed.push(path)
     estimate -= saved
-    if (count < MAX_LISTED_FIELDS) {
-      estimate += byteLength(JSON.stringify(path)) + 1
+    if (removed.length <= MAX_LISTED_FIELDS) {
+      estimate += jsonBytes(path) + 1
     }
-    count += 1
-  }
-  while (removed.length < candidates.length) {
-    for (const { key, owner, path } of candidates.slice(
-      removed.length,
-      count
-    )) {
-      Reflect.deleteProperty(owner, key)
-      removed.push(path)
+    if (checkAt === 0 && estimate <= MAX_LOG_BYTES) {
+      checkAt = removed.length
     }
-    if (fits()) {
-      return { size, text, trimmed: removed.length }
+    if (removed.length === checkAt || removed.length === candidates.length) {
+      if (fits()) {
+        return { size, text, trimmed: removed.length }
+      }
+      checkAt *= 2
     }
-    count = Math.min(candidates.length, count * 2)
   }
   let message = typeof event.message === 'string' ? event.message : ''
   removed.push('message')
   for (let round = 0; round < 4 && message !== ''; round += 1) {
-    const over = byteLength(text)
+    const over = Buffer.byteLength(text)
     message = cutTo(
       message,
       Math.max(0, Math.floor((message.length * MAX_LOG_BYTES) / over) - 64)
     )
-    event.message = `${message}${TRUNCATED_MARK}`
+    event.message = `${message}…[truncated]`
     if (fits()) {
       break
     }
