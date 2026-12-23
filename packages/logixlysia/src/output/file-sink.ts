@@ -5,7 +5,7 @@ import { open } from 'node:fs/promises'
 import path from 'node:path'
 import type { LogRotationConfig } from '../interfaces'
 import { describeFailure, printFailure } from '../utils/report'
-import { parseInterval, parseSize } from '../utils/rotation'
+import { failedWith, parseInterval, parseSize } from '../utils/rotation'
 import { settle } from '../utils/settle'
 import { ensureDir, writeWhole } from './fs'
 import { archivesSettled, queueArchive, rotateFile } from './rotation-manager'
@@ -51,11 +51,14 @@ const MAX_WRITE_BYTES = 1024 * 1024
 
 const NEWLINE = 10
 
-/** Whether the file stops inside a line, as a crash or a full disk leaves it. */
+/**
+ * Whether the file stops inside a line, as a crash or a full disk leaves it.
+ * `undefined` for a file that this process may write and not read.
+ */
 const endsInsideLine = async (
   filePath: string,
   size: number
-): Promise<boolean> => {
+): Promise<boolean | undefined> => {
   if (size === 0) {
     return false
   }
@@ -66,11 +69,12 @@ const endsInsideLine = async (
     const last = Buffer.alloc(1)
     const { bytesRead } = await handle.read(last, 0, 1, size - 1)
     return bytesRead === 1 && last[0] !== NEWLINE
-  } catch {
-    // A file that can be written and not read is continued as it is.
-    return false
+  } catch (error) {
+    // Any other failure may hide a half line, and an empty line in the file
+    // costs less than joining the next line to it.
+    return failedWith(error, 'EACCES') ? undefined : true
   } finally {
-    await handle?.close()
+    await settle(handle?.close())
   }
 }
 
@@ -268,7 +272,9 @@ class FileSinkImpl implements FileSink {
     this.bytesWritten = this.rotationFailed ? 0 : stat.size
     this.rotationFailed = false
     this.openedAt = resolveOpenedAt(stat.birthtimeMs, Date.now())
-    this.midLine = await endsInsideLine(this.filePath, stat.size)
+    // A file it may not read is continued the way this sink left it.
+    this.midLine =
+      (await endsInsideLine(this.filePath, stat.size)) ?? this.midLine
   }
 
   // Renaming the configured path moves the link when it is one. A second path

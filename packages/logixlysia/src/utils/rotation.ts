@@ -128,6 +128,10 @@ export const shouldRotateBySize = async (
   }
 }
 
+/** Whether the system refused a file operation with `code`. */
+export const failedWith = (error: unknown, code: string): boolean =>
+  error instanceof Error && 'code' in error && error.code === code
+
 /** What `reading` gives, or `undefined` when nothing is there to read. */
 export const ifThere = async <T>(
   reading: Promise<T>
@@ -135,7 +139,7 @@ export const ifThere = async <T>(
   try {
     return await reading
   } catch (error) {
-    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
+    if (failedWith(error, 'ENOENT')) {
       return undefined
     }
     throw error
