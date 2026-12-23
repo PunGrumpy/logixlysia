@@ -461,12 +461,16 @@ const stringifyTreeValue = (value: unknown): string => {
   return sanitizeLogText(value)
 }
 
+/**
+ * Whether the tree has a row for each field of `value`. A list, a map, a set,
+ * a boxed string or a value with a `toJSON` is not what its own fields say.
+ */
 const isExpandableObject = (value: unknown): value is Record<string, unknown> =>
-  value !== null &&
-  typeof value === 'object' &&
-  !Array.isArray(value) &&
+  isRecord(value) &&
   !(value instanceof Error) &&
-  !(value instanceof Date)
+  !(Symbol.iterator in value) &&
+  typeof value.toJSON !== 'function' &&
+  Object.keys(value).length > 0
 
 const shortenForTty = (value: unknown, text: string): string =>
   typeof value === 'string' && text.length > MAX_TTY_VALUE_LENGTH
