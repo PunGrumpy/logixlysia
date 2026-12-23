@@ -430,31 +430,24 @@ export const withRedaction = (
     count = 1
   ): void => runHook(() => onDropped?.({ count, reason }))
 
-  const track = async (sent: Promise<void>): Promise<void> => {
-    // Not `sent` itself: a lazy thenable sends again when it is awaited again.
+  // Its callers do not await it: a batching transport returns its whole send
+  // from log(), and every later record would wait for that network round trip.
+  const deliver = async (record: QueuedRecord): Promise<void> => {
+    const { level, message, meta, time } = record
     const { promise: delivery, resolve }: PromiseWithResolvers<void> =
       Promise.withResolvers()
-    deliveries.add(delivery)
     try {
-      await sent
+      const sent = transport.log(level, message, meta, { time })
+      if (sent) {
+        // Not `sent`: a lazy thenable sends again when it is awaited again.
+        deliveries.add(delivery)
+        await sent
+      }
     } catch (error) {
       reportDelivery(error)
     }
     deliveries.delete(delivery)
     resolve()
-  }
-
-  // A batching transport returns its whole send from log(); awaiting it here
-  // would stall redaction of every later record behind one network round trip.
-  const deliver = ({ level, message, meta, time }: QueuedRecord): void => {
-    try {
-      const sent = transport.log(level, message, meta, { time })
-      if (sent) {
-        track(sent)
-      }
-    } catch (error) {
-      reportDelivery(error)
-    }
   }
 
   const waitForDeliveries = async (): Promise<void> => {
@@ -517,14 +510,11 @@ export const withRedaction = (
     close: async (...args: [options?: { signal?: AbortSignal }]) => {
       closed = true
       const signal = args[0]?.signal
-      const isDone =
-        (await settlesBefore(tail, signal)) &&
-        (await settlesBefore(waitForDeliveries(), signal))
-      if (!(isDone || abandoned)) {
+      if (await settlesBefore(tail, signal)) {
+        await settlesBefore(waitForDeliveries(), signal)
+      } else if (pending > 0 && !abandoned) {
         abandoned = true
-        if (pending > 0) {
-          notifyDropped('closed', pending)
-        }
+        notifyDropped('closed', pending)
       }
       await transport.close?.(...args)
     },
