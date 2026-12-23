@@ -50,14 +50,42 @@ const HOOK_FAILURE_LABEL: Record<WsHookKind, string> = {
   open: 'WebSocket open hook failed'
 }
 
-const loggedHookErrors = new WeakSet<object>()
+/** What the hooks of a socket threw and logged, by its upgrade request. */
+const loggedFailures = new WeakMap<Request, unknown[]>()
+/** Compiled Elysia never asks, so a long-lived socket keeps only the newest. */
+const MAX_LOGGED_FAILURES = 32
+
+const upgradeOf = (ws: WebSocketLike): Request | undefined => {
+  const upgrade = ws.data?.request ?? ws.request
+  return upgrade instanceof Request ? upgrade : undefined
+}
+
+const rememberFailure = (ws: WebSocketLike, error: unknown): void => {
+  const upgrade = upgradeOf(ws)
+  if (upgrade === undefined) {
+    return
+  }
+  const kept = loggedFailures.get(upgrade) ?? []
+  loggedFailures.set(upgrade, [...kept, error].slice(-MAX_LOGGED_FAILURES))
+}
 
 /**
- * Whether a hook's own line carries `error`. With `aot: false` Elysia also
- * hands it to the plugin's `onError`, long after the upgrade was answered.
+ * Whether a hook's own line carries this failure, answered once for each. With
+ * `aot: false` Elysia also hands it to the plugin's `onError` with the upgrade
+ * request, long after that was answered.
  */
-export const isLoggedHookError = (error: unknown): boolean =>
-  typeof error === 'object' && error !== null && loggedHookErrors.has(error)
+export const takeLoggedFailure = (
+  upgrade: Request,
+  error: unknown
+): boolean => {
+  const kept = loggedFailures.get(upgrade)
+  const index = kept?.indexOf(error) ?? -1
+  if (index === -1) {
+    return false
+  }
+  kept?.splice(index, 1)
+  return true
+}
 
 const wsRequestCache = new Map<string, Request>()
 
@@ -231,6 +259,7 @@ export const createWsHandlerWrapper = (
     Readonly<Record<string, unknown>>
   >()
 
+  /** Whether the path filter let the line through. */
   const logWs = (
     ws: WebSocketLike,
     key: ContextKey,
@@ -238,10 +267,10 @@ export const createWsHandlerWrapper = (
     kind: WsHookKind,
     extra: Record<string, unknown> | undefined,
     failure: HookFailure | undefined
-  ): void => {
+  ): boolean => {
     const request = wsSyntheticRequest(path)
     if (pathFilter?.excludes(request)) {
-      return
+      return false
     }
     const beforeTime = wsTimings.get(key) ?? process.hrtime.bigint()
     const store: StoreData = { beforeTime }
@@ -263,7 +292,7 @@ export const createWsHandlerWrapper = (
         { context, message: HOOK_LABEL[kind], status: 200 },
         store
       )
-      return
+      return true
     }
     // No status: a failed hook sends the client none, as with a line from
     // `log.error`. The message names the hook and the error, since a file
@@ -284,6 +313,7 @@ export const createWsHandlerWrapper = (
       },
       store
     )
+    return true
   }
 
   const reportSettleFailure = (failure: unknown): void => {
@@ -312,9 +342,9 @@ export const createWsHandlerWrapper = (
   ): void => {
     try {
       if (options.config?.disableWebSocketLogging !== true) {
-        logWs(ws, key, path, kind, extra, failure)
-        if (typeof failure?.error === 'object' && failure.error !== null) {
-          loggedHookErrors.add(failure.error)
+        const written = logWs(ws, key, path, kind, extra, failure)
+        if (written && failure) {
+          rememberFailure(ws, failure.error)
         }
       }
     } catch (reportFailure) {
@@ -411,11 +441,8 @@ export const createWsHandlerWrapper = (
         const key = keyOf(ws)
         wsTimings.set(key, process.hrtime.bigint())
         closedContexts.delete(key)
-        const upgrade = ws.data?.request ?? ws.request
-        const requestId =
-          upgrade instanceof Request
-            ? contextStore.peekContext(upgrade).requestId
-            : undefined
+        const upgrade = upgradeOf(ws)
+        const requestId = upgrade && contextStore.peekContext(upgrade).requestId
         if (typeof requestId === 'string') {
           wsRequestIds.set(key, requestId)
         } else {

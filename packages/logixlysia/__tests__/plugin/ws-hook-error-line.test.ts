@@ -41,6 +41,75 @@ test.each([true, false])(
   }
 )
 
+const text: unknown = 'boom'
+const failWithText = (): never => {
+  throw text
+}
+
+test.each([true, false])(
+  'a message hook that throws a string writes one error line (aot: %p)',
+  async aot => {
+    const memory = createMemoryTransport()
+    const plugin = logixlysia({
+      config: { transports: [memory], useTransportsOnly: true }
+    })
+    const app = new Elysia({ aot })
+      .use(websocketCapability())
+      .use(plugin)
+      .ws('/chat', plugin.wrapWs('/chat', { message: failWithText }))
+      .listen(0)
+    const socket = new WebSocket(`ws://localhost:${app.server?.port}/chat`)
+    try {
+      socket.addEventListener('open', () => {
+        socket.send('one')
+        socket.send('two')
+      })
+      const failed = (): number =>
+        memory.records.filter(({ level }) => level === 'ERROR').length
+      await memory.waitFor(() => failed() >= 2)
+      socket.close()
+      await memory.waitFor(record => record.message === 'WebSocket closed')
+      expect(failed()).toBe(2)
+    } finally {
+      // Bun 1.3 never settles this stop when a socket has just closed.
+      await Promise.race([app.stop(true), Bun.sleep(50)])
+    }
+  }
+)
+
+test('a hook error the path filter keeps off the socket line still gets one', async () => {
+  const memory = createMemoryTransport()
+  const plugin = logixlysia({
+    config: {
+      logFilter: { include: ['/rooms/42'] },
+      transports: [memory],
+      useTransportsOnly: true
+    }
+  })
+  const app = new Elysia({ aot: false })
+    .use(websocketCapability())
+    .use(plugin)
+    .ws(
+      '/rooms/:id',
+      plugin.wrapWs('/rooms/:id', {
+        message: () => {
+          throw new Error('boom')
+        }
+      })
+    )
+    .listen(0)
+  const socket = new WebSocket(`ws://localhost:${app.server?.port}/rooms/42`)
+  try {
+    socket.addEventListener('open', () => socket.send('ping'))
+    const { message } = await memory.waitFor(({ level }) => level === 'ERROR')
+    expect(message).toContain('boom')
+  } finally {
+    socket.close()
+    // Bun 1.3 never settles this stop when a socket has just closed.
+    await Promise.race([app.stop(true), Bun.sleep(50)])
+  }
+})
+
 test('an error a hook threw is still logged when a request fails with it', async () => {
   const shared = new Error('no database')
   const fail = (): never => {
