@@ -2,7 +2,7 @@ import { getStatusCode } from '../helpers/status'
 import type { LogLevel, Options, StoreData } from '../interfaces'
 import type { PrecomputedLogParts } from '../logger/create-logger'
 import type { LoggedRequest } from '../utils/redact'
-import { createErrorReporter } from '../utils/report'
+import { createErrorReporter, reportFormatError } from '../utils/report'
 import { sanitizeLogText } from '../utils/sanitize'
 import { getFileSink } from './file-sink'
 import { formatJsonLine } from './json-line'
@@ -70,15 +70,16 @@ export const logToFile = async (input: LogToFileInput): Promise<void> => {
     return
   }
 
-  const line =
-    config?.fileFormat === 'json'
-      ? `${formatJsonLine(level, data, request, precomputed, options)}\n`
-      : formatTextLine(level, data, request, precomputed, config)
-
   const onRotationError = (error: unknown): void =>
     reportRotationError(error, config?.onError)
 
+  let report = reportFormatError
   try {
+    const line =
+      config?.fileFormat === 'json'
+        ? `${formatJsonLine(level, data, request, precomputed, options)}\n`
+        : formatTextLine(level, data, request, precomputed, config)
+    report = reportFileError
     await getFileSink(filePath).write(line, {
       logDirMode: config?.logDirMode,
       logFileMode: config?.logFileMode,
@@ -86,7 +87,7 @@ export const logToFile = async (input: LogToFileInput): Promise<void> => {
       onRotationError
     })
   } catch (error) {
-    reportFileError(error, config?.onError)
+    report(error, config?.onError)
     throw error
   }
 }

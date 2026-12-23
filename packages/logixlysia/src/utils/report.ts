@@ -67,3 +67,8 @@ export const createErrorReporter = (
     }
   }
 }
+
+export const reportFormatError: ErrorReporter = createErrorReporter(
+  'format',
+  'failed to build a log record'
+)

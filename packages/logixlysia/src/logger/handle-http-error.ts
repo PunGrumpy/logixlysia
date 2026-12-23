@@ -3,8 +3,9 @@ import { asStatusResponse, levelForStatus } from '../helpers/status'
 import type { Options, RequestInfo, StoreData } from '../interfaces'
 import type { SamplingRuntime } from '../sampling'
 import { normalizeLoggedError } from '../utils/error'
+import { reportFormatError } from '../utils/report'
 import type { FormatContext } from './create-logger'
-import { emit, isSuppressed, reportFormatError } from './emit'
+import { emit, isSuppressed } from './emit'
 import type { Sinks } from './emit'
 
 const ownStatus = (value: unknown): number | undefined => {

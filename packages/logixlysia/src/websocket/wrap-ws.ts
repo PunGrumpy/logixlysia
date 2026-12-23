@@ -4,10 +4,10 @@ import type {
   RequestContextStore
 } from '../context/request-context'
 import type { Logger, Options, StoreData } from '../interfaces'
-import { reportFormatError } from '../logger/emit'
 import { resolvePathFilter } from '../logger/path-filter'
 import type { PathFilter } from '../logger/path-filter'
 import { normalizeLoggedError } from '../utils/error'
+import { reportFormatError } from '../utils/report'
 import { syntheticRequest } from '../utils/synthetic-request'
 
 export interface WebSocketLike {

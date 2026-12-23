@@ -38,7 +38,6 @@ import {
   isExcludedRequest,
   isSuppressed,
   loggedRequest,
-  reportFormatError,
   resolveSinks
 } from './logger/emit'
 import {
@@ -58,7 +57,7 @@ import { resolveAccessLineFilter } from './sampling/access-line'
 import { elapsedMs } from './utils/duration'
 import { normalizeLoggedError } from './utils/error'
 import { catchRejection } from './utils/hook'
-import { createErrorReporter } from './utils/report'
+import { createErrorReporter, reportFormatError } from './utils/report'
 import { parseRequestUrlOnce } from './utils/request-url'
 import { syntheticRequest } from './utils/synthetic-request'
 import { createWsHandlerWrapper, isLoggedFailure } from './websocket/wrap-ws'
