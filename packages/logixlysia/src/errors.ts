@@ -60,13 +60,15 @@ export interface HttpErrorInit {
  */
 const NULL_BODY_STATUSES = new Set([204, 205, 304])
 const MIN_RESPONSE_STATUS = 200
-const MAX_RESPONSE_STATUS = 599
+const MIN_ERROR_STATUS = 400
+const MAX_STATUS = 599
 const FALLBACK_RESPONSE_STATUS = 500
 
-const isResponseStatus = (status: number): boolean =>
+const isStatusFrom = (lowest: number, status: unknown): boolean =>
+  typeof status === 'number' &&
   Number.isInteger(status) &&
-  status >= MIN_RESPONSE_STATUS &&
-  status <= MAX_RESPONSE_STATUS
+  status >= lowest &&
+  status <= MAX_STATUS
 
 /**
  * An HTTP error carrying the context that makes a failure actionable.
@@ -107,7 +109,9 @@ export class HttpError extends Error {
 
   constructor(status: number, message: string, init: HttpErrorInit = {}) {
     super(message, init.cause === undefined ? undefined : { cause: init.cause })
-    this.status = isResponseStatus(status) ? status : FALLBACK_RESPONSE_STATUS
+    this.status = isStatusFrom(MIN_RESPONSE_STATUS, status)
+      ? status
+      : FALLBACK_RESPONSE_STATUS
     this.code = init.code
     this.fix = init.fix
     this.link = init.link
@@ -123,13 +127,7 @@ export class HttpError extends Error {
       writable: false
     })
 
-    const hasClientFields =
-      init.code !== undefined ||
-      init.why !== undefined ||
-      init.fix !== undefined ||
-      init.link !== undefined
-
-    if (hasClientFields) {
+    if (CLIENT_FIELDS.some(field => init[field] !== undefined)) {
       Object.defineProperty(this, 'toResponse', {
         configurable: true,
         enumerable: false,
@@ -243,8 +241,6 @@ export interface ErrorListEntry {
   why?: string
 }
 
-const MIN_ERROR_STATUS = 400
-const MAX_ERROR_STATUS = 599
 const OPTIONAL_TEXT_FIELDS = ['why', 'fix', 'link'] as const
 const DEFINITION_FIELDS = new Set<string>([
   'message',
@@ -265,12 +261,6 @@ const describeType = (value: unknown): string => {
 const describeValue = (value: unknown): string =>
   typeof value === 'string' ? `'${value}'` : String(value)
 
-const isErrorStatus = (status: unknown): status is number =>
-  typeof status === 'number' &&
-  Number.isInteger(status) &&
-  status >= MIN_ERROR_STATUS &&
-  status <= MAX_ERROR_STATUS
-
 const checkDefinition = (key: string, definition: unknown): void => {
   const fail = (detail: string): never => {
     throw new Error(`logixlysia: invalid error definition '${key}' — ${detail}`)
@@ -279,9 +269,9 @@ const checkDefinition = (key: string, definition: unknown): void => {
     fail(`must be an object, got ${describeType(definition)}`)
   }
   const record = definition as Record<string, unknown>
-  if (!isErrorStatus(record.status)) {
+  if (!isStatusFrom(MIN_ERROR_STATUS, record.status)) {
     fail(
-      `status must be an integer from ${MIN_ERROR_STATUS} to ${MAX_ERROR_STATUS}, got ${describeValue(record.status)}`
+      `status must be an integer from ${MIN_ERROR_STATUS} to ${MAX_STATUS}, got ${describeValue(record.status)}`
     )
   }
   if (
@@ -414,11 +404,7 @@ export const defineErrors = <
     )
   }
   const link: unknown = options?.link
-  if (
-    link !== undefined &&
-    typeof link !== 'string' &&
-    typeof link !== 'function'
-  ) {
+  if (!isOptionalString(link) && typeof link !== 'function') {
     throw new Error(
       `logixlysia: invalid error catalog — link must be a string or a function, got ${describeType(link)}`
     )
