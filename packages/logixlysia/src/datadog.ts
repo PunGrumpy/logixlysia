@@ -17,7 +17,6 @@ import {
 import type {
   AdapterTransport,
   BatchTransportOptions,
-  EncodedRecord,
   LogEntry
 } from './adapters/shared'
 import { traceIds } from './adapters/trace-ids'
@@ -409,21 +408,20 @@ export const createDatadogTransport = (
   }
 
   const report = createQueueReporter('Datadog', options.onError)
-  const encode = (entry: LogEntry): EncodedRecord => {
-    const { size, text, trimmed } = fitToLimit(toEvent(entry))
-    if (trimmed > 0) {
-      report(
-        transportError(
-          'Datadog',
-          `a ${size}-byte log was over Datadog's 1 MB limit, so ${trimmed} field(s) were left out; the log names them in ${TRIMMED_FIELDS_KEY}`
-        )
-      )
-    }
-    return { text }
-  }
 
   return createAdapterTransport({
-    encode,
+    encode: entry => {
+      const { size, text, trimmed } = fitToLimit(toEvent(entry))
+      if (trimmed > 0) {
+        report(
+          transportError(
+            'Datadog',
+            `a ${size}-byte log was over Datadog's 1 MB limit, so ${trimmed} field(s) were left out; the log names them in ${TRIMMED_FIELDS_KEY}`
+          )
+        )
+      }
+      return { text }
+    },
     headers: {
       'Content-Type': 'application/json',
       'DD-API-KEY': apiKey
