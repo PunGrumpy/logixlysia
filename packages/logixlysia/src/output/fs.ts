@@ -1,12 +1,4 @@
-import { promises as fs } from 'node:fs'
 import type { FileHandle } from 'node:fs/promises'
-
-export const ensureDir = async (
-  dirPath: string,
-  mode = 0o700
-): Promise<void> => {
-  await fs.mkdir(dirPath, { mode, recursive: true })
-}
 
 /**
  * Writes all of `buffer`. A disk that fills up takes what fits and reports it

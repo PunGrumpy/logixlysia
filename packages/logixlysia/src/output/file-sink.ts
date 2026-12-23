@@ -1,14 +1,15 @@
-import type { Stats } from 'node:fs'
-import { readlinkSync } from 'node:fs'
+import { promises as fs, readlinkSync } from 'node:fs'
 import type { FileHandle } from 'node:fs/promises'
-import { open } from 'node:fs/promises'
 import path from 'node:path'
 import type { LogRotationConfig } from '../interfaces'
-import { describeFailure, printFailure } from '../utils/report'
 import { failedWith, parseInterval, parseSize } from '../utils/rotation'
 import { settle } from '../utils/settle'
-import { ensureDir, writeWhole } from './fs'
-import { archivesSettled, queueArchive, rotateFile } from './rotation-manager'
+import { writeWhole } from './fs'
+import {
+  queueArchive,
+  reportRotationError,
+  rotateFile
+} from './rotation-manager'
 
 /**
  * The live file's creation time when the filesystem reports one. Some
@@ -27,19 +28,6 @@ export interface FileSinkOptions {
   onRotationError?: (error: unknown) => void
 }
 
-export interface FileSink {
-  close: () => Promise<void>
-  /** Resolves once every write issued so far has been written to the file. */
-  flush: () => Promise<void>
-  /** Resolves after `line` has been written to the file. */
-  write: (line: string, options: FileSinkOptions) => Promise<void>
-}
-
-interface BatchResolver {
-  reject: (error: unknown) => void
-  resolve: () => void
-}
-
 /**
  * Lines that wait for the disk, as the bytes it will take. The text of a line
  * would otherwise outlive a collection for each slow write.
@@ -49,10 +37,8 @@ interface Block {
   bytes: Buffer
   /** Where each line ends in `bytes`. */
   ends: number[]
-  resolvers: BatchResolver[]
+  written: PromiseWithResolvers<void>[]
 }
-
-type RotationTrigger = 'interval' | 'size'
 
 const MAX_WRITE_BYTES = 1024 * 1024
 
@@ -72,7 +58,7 @@ const endsInsideLine = async (
   let handle: FileHandle | undefined
   try {
     // Its own handle: the sink's is open for appending and cannot read.
-    handle = await open(filePath, 'r')
+    handle = await fs.open(filePath, 'r')
     const last = Buffer.alloc(1)
     const { bytesRead } = await handle.read(last, 0, 1, size - 1)
     return bytesRead === 1 && last[0] !== NEWLINE
@@ -106,9 +92,9 @@ const realPath = (name: string, hops = 40): string => {
   }
 }
 
-const sinks = new Map<string, FileSinkImpl>()
+const sinks = new Map<string, FileSink>()
 
-class FileSinkImpl implements FileSink {
+export class FileSink {
   filePath: string
   /** Another configured path leads to the same file. */
   shared = false
@@ -126,27 +112,28 @@ class FileSinkImpl implements FileSink {
   // Serializes writes per path: every block, and the rename of a rotation
   // it triggers, is chained onto this so at most one holder of the file
   // handle is doing I/O at a time. Compression and retention of the renamed
-  // file run off this chain, in rotation-manager's per-path archive queue.
+  // file run off this chain, as `archive`.
   private flushChain: Promise<void> = Promise.resolve()
+  private archive: Promise<void> = Promise.resolve()
 
   constructor(filePath: string) {
     this.filePath = filePath
   }
 
+  /** Resolves after `line` has been written to the file. */
   write(line: string, options: FileSinkOptions): Promise<void> {
     // Always use the latest call's options, in case config differs between
     // calls to the same path (e.g. in tests).
     this.latestOptions = options
 
-    const { promise, reject, resolve }: PromiseWithResolvers<void> =
-      Promise.withResolvers()
     // UTF-8 takes at most three bytes for each unit of a string. Bun 1.3 counts
     // too few in Buffer.byteLength() for a text with half a surrogate pair.
-    const { bytes, ends, resolvers } = this.blockFor(line.length * 3)
-    const start = ends.at(-1) ?? 1
-    ends.push(start + bytes.write(line, start))
-    resolvers.push({ reject, resolve })
-    return promise
+    const block = this.blockFor(line.length * 3)
+    const start = block.ends.at(-1) ?? 1
+    block.ends.push(start + block.bytes.write(line, start))
+    const written: PromiseWithResolvers<void> = Promise.withResolvers()
+    block.written.push(written)
+    return written.promise
   }
 
   /** The open block, or a new one when `size` more bytes may not fit in it. */
@@ -161,7 +148,7 @@ class FileSinkImpl implements FileSink {
       size < MAX_WRITE_BYTES
         ? (this.spares.pop() ?? Buffer.allocUnsafe(MAX_WRITE_BYTES))
         : Buffer.allocUnsafe(size + 1)
-    this.block = { bytes, ends: [], resolvers: [] }
+    this.block = { bytes, ends: [], written: [] }
     this.flushChain = this.flushAfter(this.flushChain, this.block)
     return this.block
   }
@@ -209,7 +196,7 @@ class FileSinkImpl implements FileSink {
   }
 
   private async flushPart(
-    { bytes, ends, resolvers }: Block,
+    { bytes, ends, written }: Block,
     start: number,
     end: number
   ): Promise<void> {
@@ -243,7 +230,7 @@ class FileSinkImpl implements FileSink {
       // file are not lost.
       for (let index = start; index < end; index += 1) {
         if ((ends[index] ?? 0) > taken) {
-          resolvers[index]?.reject(error)
+          written[index]?.reject(error)
         }
       }
     }
@@ -254,7 +241,7 @@ class FileSinkImpl implements FileSink {
 
     // Does nothing to the lines that a failed write has settled.
     for (let index = start; index < end; index += 1) {
-      resolvers[index]?.resolve()
+      written[index]?.resolve()
     }
   }
 
@@ -263,22 +250,21 @@ class FileSinkImpl implements FileSink {
       return
     }
 
-    await ensureDir(path.dirname(this.livePath()), options.logDirMode)
-    const handle = await open(this.filePath, 'a', options.logFileMode ?? 0o600)
-    let stat: Stats
+    const { logDirMode: mode = 0o700, logFileMode = 0o600 } = options
+    await fs.mkdir(path.dirname(this.livePath()), { mode, recursive: true })
+    const handle = await fs.open(this.filePath, 'a', logFileMode)
     try {
-      stat = await handle.stat()
+      const { birthtimeMs, size } = await handle.stat()
+      this.bytesWritten = this.rotationFailed ? 0 : size
+      this.openedAt = resolveOpenedAt(birthtimeMs, Date.now())
+      // A file it may not read is continued the way this sink left it.
+      this.midLine = (await endsInsideLine(this.filePath, size)) ?? this.midLine
     } catch (error) {
       await settle(handle.close())
       throw error
     }
-    this.handle = handle
-    this.bytesWritten = this.rotationFailed ? 0 : stat.size
     this.rotationFailed = false
-    this.openedAt = resolveOpenedAt(stat.birthtimeMs, Date.now())
-    // A file it may not read is continued the way this sink left it.
-    this.midLine =
-      (await endsInsideLine(this.filePath, stat.size)) ?? this.midLine
+    this.handle = handle
   }
 
   // Renaming the configured path moves the link when it is one. A second path
@@ -287,33 +273,9 @@ class FileSinkImpl implements FileSink {
     return this.shared ? realPath(this.filePath) : this.filePath
   }
 
-  private shouldRotateNow(
-    rotation: LogRotationConfig,
-    trigger: RotationTrigger
-  ): boolean {
-    if (trigger === 'size') {
-      return (
-        rotation.maxSize !== undefined &&
-        this.bytesWritten > parseSize(rotation.maxSize)
-      )
-    }
-    return (
-      rotation.interval !== undefined &&
-      Date.now() - this.openedAt >= parseInterval(rotation.interval)
-    )
-  }
-
-  private async emptyLiveFile(): Promise<boolean> {
-    if (!this.handle) {
-      return false
-    }
-    const stat = await this.handle.stat()
-    return stat.size === 0
-  }
-
   private async maybeRotate(
     options: FileSinkOptions,
-    trigger: RotationTrigger
+    trigger: 'interval' | 'size'
   ): Promise<void> {
     const rotation = options.logRotation
     if (
@@ -324,32 +286,40 @@ class FileSinkImpl implements FileSink {
     }
 
     try {
-      if (!this.shouldRotateNow(rotation, trigger)) {
+      const isDue =
+        trigger === 'size'
+          ? rotation.maxSize !== undefined &&
+            this.bytesWritten > parseSize(rotation.maxSize)
+          : rotation.interval !== undefined &&
+            Date.now() - this.openedAt >= parseInterval(rotation.interval)
+      if (!isDue) {
         return
       }
 
-      if (trigger === 'interval' && (await this.emptyLiveFile())) {
-        // An empty file is never archived, so its age is not a period that
-        // ended. The handle stays open, which keeps this start until a restart.
-        this.openedAt = Date.now()
-        return
+      if (trigger === 'interval') {
+        const { size } = await (this.handle as FileHandle).stat()
+        if (size === 0) {
+          // An empty file is never archived, so its age is not a period that
+          // ended. The handle stays open, which keeps this start until a restart.
+          this.openedAt = Date.now()
+          return
+        }
       }
 
       // Writes that outpace compression would otherwise pile up raw rotated
-      // files that retention neither counts nor deletes. Usually the previous
-      // archive is long finished and this does not wait.
-      await archivesSettled(this.filePath)
+      // files. Usually the previous archive is long finished and this does not
+      // wait.
+      await this.archive
       const { handle } = this
       this.handle = null
       this.bytesWritten = 0
-      this.openedAt = Date.now()
       await handle?.close()
       const live = this.livePath()
       const rotated = await rotateFile(live)
       if (rotated) {
-        // The name under which flush() and close() wait for the archive.
+        // A link that is moved from here on does not move the log with it.
         this.filePath = live
-        queueArchive(
+        this.archive = queueArchive(
           live,
           rotated,
           rotation,
@@ -359,20 +329,19 @@ class FileSinkImpl implements FileSink {
       }
     } catch (error) {
       this.rotationFailed = true
-      if (options.onRotationError) {
-        options.onRotationError(error)
-      } else {
-        printFailure(
-          `[logixlysia] Failed to rotate log file ${this.filePath}: ${describeFailure(error)}`
-        )
-      }
+      reportRotationError(
+        `[logixlysia] Failed to rotate log file ${this.filePath}:`,
+        error,
+        options.onRotationError
+      )
     }
   }
 
+  /** Resolves once every write issued so far has been written to the file. */
   async flush(): Promise<void> {
     await this.flushChain
     // Read after the chain: a batch it just wrote may have queued an archive.
-    await archivesSettled(this.filePath)
+    await this.archive
   }
 
   async close(): Promise<void> {
@@ -381,11 +350,10 @@ class FileSinkImpl implements FileSink {
     const step = settle(closed)
     this.flushChain = step
     await closed
-    await archivesSettled(this.filePath)
+    await this.archive
     // A write issued while the handle was closing is queued behind that step
     // and reopens the file, so the sink stays registered for the next close.
-    const idle = this.flushChain === step && this.block === null
-    if (idle) {
+    if (this.flushChain === step) {
       for (const [key, sink] of sinks) {
         if (sink === this) {
           sinks.delete(key)
@@ -415,7 +383,7 @@ export const getFileSink = (filePath: string): FileSink => {
   const other = [...sinks.values()].find(
     ({ filePath: name }) => realPath(name) === file
   )
-  const sink = other ?? new FileSinkImpl(resolved)
+  const sink = other ?? new FileSink(resolved)
   sink.shared = other !== undefined
   sinks.set(resolved, sink)
   return sink

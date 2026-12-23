@@ -2,18 +2,16 @@ import type { Stats } from 'node:fs'
 import { promises as fs } from 'node:fs'
 import type { FileHandle } from 'node:fs/promises'
 import { createRequire } from 'node:module'
-import type { pipeline as Pipeline } from 'node:stream/promises'
-import type { createGzip as CreateGzip } from 'node:zlib'
+import type * as Streams from 'node:stream/promises'
+import type * as Zlib from 'node:zlib'
 import type { LogRotationConfig } from '../interfaces'
 import { describeFailure, printFailure } from '../utils/report'
 import {
   getRotatedFiles,
   ifThere,
   parseRetention,
-  parseSize,
-  shouldRotateBySize
+  parseSize
 } from '../utils/rotation'
-import { settle } from '../utils/settle'
 import { writeWhole } from './fs'
 import { createKeyedMutex } from './keyed-mutex'
 
@@ -28,12 +26,8 @@ const gzipFile = async (
   fileMode: number
 ): Promise<void> => {
   const requireBuiltin = createRequire(import.meta.url)
-  const { pipeline } = requireBuiltin('node:stream/promises') as {
-    pipeline: typeof Pipeline
-  }
-  const { createGzip } = requireBuiltin('node:zlib') as {
-    createGzip: typeof CreateGzip
-  }
+  const { pipeline } = requireBuiltin('node:stream/promises') as typeof Streams
+  const { createGzip } = requireBuiltin('node:zlib') as typeof Zlib
 
   const source = await fs.open(sourcePath, 'r')
   let target: FileHandle | undefined
@@ -76,25 +70,14 @@ const gzipFile = async (
   }
 }
 
-const DEFAULT_FILE_MODE = 0o600
-
-const compressionLock = createKeyedMutex()
-
 const GZ_SUFFIX_REGEX = /\.gz$/u
 
-interface ArchiveQueue {
-  tail: Promise<void>
-  /** Rotated files queued for compression and not yet compressed. */
-  waiting: Set<string>
-}
+/** Held for a live log path while a file rotated from it is archived. */
+const archiveLock = createKeyedMutex()
 
-// Keyed by the live log path rather than held by a sink, because a closed
-// sink is replaced by a new one for the same path while its archives run.
-const archiveQueues = new Map<string, ArchiveQueue>()
+type RotationErrorReporter = (error: unknown) => void
 
-export type RotationErrorReporter = (error: unknown) => void
-
-const reportRotationError = (
+export const reportRotationError = (
   message: string,
   error: unknown,
   onError?: RotationErrorReporter
@@ -110,17 +93,11 @@ const reportRotationError = (
   printFailure(`${message} ${describeFailure(error)}`)
 }
 
-const pad2 = (value: number): string => String(value).padStart(2, '0')
-
 export const getRotatedFileName = (filePath: string, date: Date): string => {
-  const yyyy = date.getFullYear()
-  const mm = pad2(date.getMonth() + 1)
-  const dd = pad2(date.getDate())
-  const HH = pad2(date.getHours())
-  const MM = pad2(date.getMinutes())
-  const ss = pad2(date.getSeconds())
-  const SSS = String(date.getMilliseconds()).padStart(3, '0')
-  return `${filePath}.${yyyy}-${mm}-${dd}-${HH}-${MM}-${ss}-${SSS}`
+  // toISOString() writes UTC, so the local time is shifted there first.
+  const local = new Date(date.getTime() - date.getTimezoneOffset() * 60_000)
+  const stamp = local.toISOString().slice(0, -1).replaceAll(/[.:T]/gu, '-')
+  return `${filePath}.${stamp}`
 }
 
 export const rotateFile = async (filePath: string): Promise<string> => {
@@ -138,9 +115,8 @@ export const rotateFile = async (filePath: string): Promise<string> => {
 export const compressFile = async (
   filePath: string,
   onError?: RotationErrorReporter,
-  fileMode = DEFAULT_FILE_MODE
+  fileMode = 0o600
 ): Promise<void> => {
-  const release = await compressionLock.acquire(filePath)
   try {
     const source = await ifThere(fs.stat(filePath))
     if (!source) {
@@ -159,8 +135,6 @@ export const compressFile = async (
       error,
       onError
     )
-  } finally {
-    release()
   }
 }
 
@@ -172,7 +146,12 @@ export const shouldRotate = async (
     return false
   }
   const maxSize = parseSize(config.maxSize)
-  return await shouldRotateBySize(filePath, maxSize)
+  try {
+    const { size } = await fs.stat(filePath)
+    return size > maxSize
+  } catch {
+    return false
+  }
 }
 
 interface FileStat {
@@ -183,11 +162,9 @@ interface FileStat {
 const ROTATION_ORDER_REGEX =
   /\.\d{4}-\d{2}-\d{2}-\d{2}-\d{2}-\d{2}-\d{3}-(?<order>\d+)(?:\.gz)?$/u
 
-const rotationOrder = (filePath: string): bigint | undefined => {
-  const match = ROTATION_ORDER_REGEX.exec(filePath)
-  const order = match?.groups?.order
-  return order === undefined ? undefined : BigInt(order)
-}
+/** The suffix `rotateFile` appends, or -1 for a name without one. */
+const rotationOrder = (filePath: string): bigint =>
+  BigInt(ROTATION_ORDER_REGEX.exec(filePath)?.groups?.order ?? -1)
 
 // Files rotated within one clock tick share an mtime, and an archive has a copy
 // that Bun cuts and Node rounds to a whole millisecond. So within one, the
@@ -203,54 +180,41 @@ const newestFirst = (a: FileStat, b: FileStat): number => {
   if (orderA === orderB) {
     return byMtime
   }
-  if (orderA === undefined) {
-    return 1
-  }
-  if (orderB === undefined) {
-    return -1
-  }
   return orderA < orderB ? 1 : -1
 }
-
-const isFulfilled = <T>(
-  result: PromiseSettledResult<T>
-): result is PromiseFulfilledResult<T> => result.status === 'fulfilled'
 
 const cleanupRotated = async (
   filePath: string,
   justRotated: string,
-  retention: { type: 'count' | 'time'; value: number },
-  onError?: RotationErrorReporter,
-  waiting: ReadonlySet<string> = new Set()
+  retention: ReturnType<typeof parseRetention>,
+  onError?: RotationErrorReporter
 ): Promise<void> => {
-  // A file still waiting for compression is neither counted nor deleted; the
-  // task that compresses it runs this cleanup again afterwards.
   const found = new Set(await getRotatedFiles(filePath))
   // An archive beside its own source is what a kill during compression leaves.
   // The source has every line, so it is the one counted, and both go together.
   const rotated = [...found].filter(p => {
     const source = p.replace(GZ_SUFFIX_REGEX, '')
-    return !waiting.has(source) && (source === p || !found.has(source))
+    return source === p || !found.has(source)
   })
 
   const statsResults = await Promise.allSettled(
     rotated.map(async p => ({ path: p, stat: await fs.stat(p) }))
   )
-
-  const stats = statsResults.filter(isFulfilled<FileStat>).map(r => r.value)
+  const stats = statsResults
+    .filter(result => result.status === 'fulfilled')
+    .map(({ value }) => value)
 
   let toDelete: FileStat[]
   if (retention.type === 'count') {
     // The file just rotated is the newest whatever its mtime says: after the
     // clock is set back, older archives are dated later than it.
-    const newest =
-      rotationOrder(justRotated) === undefined
-        ? undefined
-        : (stats.find(({ path }) => path === justRotated) ??
-          stats.find(({ path }) => path === `${justRotated}.gz`))
-    const others = stats.filter(file => file !== newest)
-    others.sort(newestFirst)
-    toDelete = others.slice(retention.value - (newest === undefined ? 0 : 1))
+    const isNewest = ({ path }: FileStat): boolean =>
+      rotationOrder(justRotated) >= 0 &&
+      [justRotated, `${justRotated}.gz`].includes(path)
+    const others = stats.filter(file => !isNewest(file))
+    toDelete = others
+      .toSorted(newestFirst)
+      .slice(retention.value - (stats.length - others.length))
   } else {
     const now = Date.now()
     toDelete = stats.filter(({ stat }) => now - stat.mtimeMs > retention.value)
@@ -279,82 +243,50 @@ const cleanupRotated = async (
   }
 }
 
-const archiveRotated = async (
-  filePath: string,
-  rotated: string,
-  config: LogRotationConfig,
-  waiting: Set<string>,
-  onError: RotationErrorReporter | undefined,
-  fileMode: number
-): Promise<void> => {
-  if (config.compress === true && (config.compression ?? 'gzip') === 'gzip') {
-    await compressFile(rotated, onError, fileMode)
-  }
-  waiting.delete(rotated)
-  if (config.maxFiles !== undefined) {
-    const retention = parseRetention(config.maxFiles)
-    await cleanupRotated(filePath, rotated, retention, onError, waiting)
-  }
-}
-
 /**
- * Compresses and prunes a file `rotateFile` just renamed, in the background.
- * Archives of one log path run one at a time, in rotation order;
- * `archivesSettled` waits for them.
+ * Compresses and prunes a file `rotateFile` just renamed. Archives of one log
+ * path run one at a time, in rotation order. Never rejects.
  */
-export const queueArchive = (
+export const queueArchive = async (
   filePath: string,
   rotated: string,
   config: LogRotationConfig,
   onError?: RotationErrorReporter,
-  fileMode = DEFAULT_FILE_MODE
-): void => {
-  const queue = archiveQueues.get(filePath) ?? {
-    tail: Promise.resolve(),
-    waiting: new Set<string>()
+  fileMode?: number
+): Promise<void> => {
+  const release = await archiveLock.acquire(filePath)
+  try {
+    if (config.compress === true && (config.compression ?? 'gzip') === 'gzip') {
+      await compressFile(rotated, onError, fileMode)
+    }
+    if (config.maxFiles !== undefined) {
+      const retention = parseRetention(config.maxFiles)
+      await cleanupRotated(filePath, rotated, retention, onError)
+    }
+  } catch (error) {
+    reportRotationError(
+      `[logixlysia] Failed to archive rotated log ${filePath}:`,
+      error,
+      onError
+    )
+  } finally {
+    release()
   }
-  archiveQueues.set(filePath, queue)
-  queue.waiting.add(rotated)
-  const prior = queue.tail
-  queue.tail = (async () => {
-    await settle(prior)
-    try {
-      await archiveRotated(
-        filePath,
-        rotated,
-        config,
-        queue.waiting,
-        onError,
-        fileMode
-      )
-    } catch (error) {
-      reportRotationError(
-        `[logixlysia] Failed to archive rotated log ${filePath}:`,
-        error,
-        onError
-      )
-    }
-    // Every queued file stays in waiting until its own task runs, so an
-    // empty set means no task is chained behind this one.
-    if (queue.waiting.size === 0) {
-      archiveQueues.delete(filePath)
-    }
-  })()
 }
 
-export const archivesSettled = (filePath: string): Promise<void> =>
-  archiveQueues.get(filePath)?.tail ?? Promise.resolve()
+export const archivesSettled = async (filePath: string): Promise<void> => {
+  const release = await archiveLock.acquire(filePath)
+  release()
+}
 
 export const performRotation = async (
   filePath: string,
   config: LogRotationConfig,
   onError?: RotationErrorReporter,
-  fileMode = DEFAULT_FILE_MODE
+  fileMode?: number
 ): Promise<void> => {
   const rotated = await rotateFile(filePath)
-  if (!rotated) {
-    return
+  if (rotated) {
+    await queueArchive(filePath, rotated, config, onError, fileMode)
   }
-  queueArchive(filePath, rotated, config, onError, fileMode)
-  await archivesSettled(filePath)
 }
