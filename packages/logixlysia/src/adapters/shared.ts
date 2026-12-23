@@ -1537,10 +1537,13 @@ const flattenInto = (
     return
   }
   if (isPlainObject(value) && depth < FLATTEN_MAX_DEPTH) {
-    for (const [key, child] of Object.entries(value)) {
+    const children = Object.entries(value)
+    for (const [key, child] of children) {
       flattenInto(fields, child, path ? `${path}.${key}` : key, depth + 1)
     }
-    return
+    if (children.length > 0 || depth === 0) {
+      return
+    }
   }
   const flat = isFlat(value) ? value : stringifyForLog(value)
   if (flat !== '' || value === '') {
