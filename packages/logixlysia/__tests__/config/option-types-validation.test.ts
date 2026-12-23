@@ -42,6 +42,47 @@ const withBoolean = (
   }
 })
 
+/** `{ sampling: { head: value } }` for `sampling.head`. */
+const optionsWith = (path: string, value: unknown): Options => {
+  let config = value
+  for (const key of path.split('.').toReversed()) {
+    config = { [key]: config }
+  }
+  return { config: config as Options['config'] }
+}
+
+const NESTED_RULES = {
+  'logFilter.accessLine':
+    'logFilter config — logFilter.accessLine must be an object',
+  logRotation: 'logRotation config — must be an object',
+  'logRotation.compress':
+    'logRotation config — logRotation.compress must be a boolean',
+  'logRotation.interval':
+    'logRotation config — logRotation.interval must be a string',
+  'logRotation.maxFiles':
+    'logRotation config — logRotation.maxFiles must be a number or a string',
+  'logRotation.maxSize':
+    'logRotation config — logRotation.maxSize must be a number or a string',
+  sampling: 'sampling config — must be an object',
+  'sampling.head': 'sampling config — sampling.head must be an object',
+  'sampling.tail': 'sampling config — sampling.tail must be an object'
+}
+
+const VALUES: [type: string, value: unknown][] = [
+  ['array', []],
+  ['array', ['/health']],
+  ['bigint', 1n],
+  ['boolean', false],
+  ['boolean', true],
+  ['function', () => {}],
+  ['number', 0],
+  ['number', 500],
+  ['object', {}],
+  ['string', ''],
+  ['string', 'true'],
+  ['symbol', Symbol('x')]
+]
+
 const MODE_MESSAGE =
   'must be an integer from 0 to 0o7777 or a string of octal digits'
 
@@ -93,9 +134,43 @@ describe('option types checked when the plugin is created', () => {
     )
   })
 
+  test.each(Object.entries(NESTED_RULES))(
+    'rejects every %s of another type',
+    (path, rule) => {
+      const wrong = VALUES.filter(([type]) => !rule.includes(type))
+      for (const [type, value] of wrong) {
+        expectTypeError(
+          optionsWith(path, value),
+          `logixlysia: invalid ${rule}, got ${type}`
+        )
+      }
+    }
+  )
+
+  test.each([
+    { logRotation: { maxSize: '1024' } },
+    { logRotation: { compress: true, maxFiles: 3, maxSize: 1024 } },
+    { logRotation: { compress: false, interval: '1d', maxFiles: '7d' } },
+    { logFilter: { accessLine: {} }, logRotation: {}, sampling: {} },
+    { sampling: { head: { INFO: 0 }, tail: { status: 500 } } },
+    { sampling: { head: Object.create(null), tail: Object.create({}) } }
+  ])('accepts %j', config => {
+    expect(() => logixlysia({ config })).not.toThrow()
+  })
+
+  test.each([
+    'logFilter.accessLine',
+    'logRotation.compress',
+    'sampling.head',
+    'sampling.tail'
+  ])('treats %s: null as unset', path => {
+    expect(() => logixlysia(optionsWith(path, null))).not.toThrow()
+  })
+
   test.each([
     ['yes', 'string'],
-    [5, 'number']
+    [5, 'number'],
+    [[], 'array']
   ])('rejects timestamp %p', (value, type) => {
     expect(() => logixlysia({ config: { timestamp: value as never } })).toThrow(
       `logixlysia: invalid formatting config — timestamp must be an object, got ${type}`
@@ -266,7 +341,8 @@ describe('option types checked when the plugin is created', () => {
 
   test.each([
     [null, 'null'],
-    ['yes', 'string']
+    ['yes', 'string'],
+    [[], 'array']
   ])('rejects requestId %p', (value, type) => {
     expectTypeError(
       { config: { requestId: value as never } },

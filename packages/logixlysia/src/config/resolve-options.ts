@@ -74,8 +74,12 @@ const invalidOutput = (detail: string): never => {
   throw new Error(`logixlysia: invalid output config — ${detail}`)
 }
 
-const describeType = (value: unknown): string =>
-  value === null ? 'null' : typeof value
+const describeType = (value: unknown): string => {
+  if (value === null) {
+    return 'null'
+  }
+  return Array.isArray(value) ? 'array' : typeof value
+}
 
 const invalidEnrichers = (detail: string): never => {
   throw new Error(`logixlysia: invalid enrichers config — ${detail}`)
@@ -169,7 +173,7 @@ const validateTimestamp = (config: Options['config']): void => {
   if (timestamp === undefined) {
     return
   }
-  if (typeof timestamp !== 'object' || timestamp === null) {
+  if (describeType(timestamp) !== 'object') {
     return invalidFormatting(
       `timestamp must be an object, got ${describeType(timestamp)}`
     )
@@ -252,50 +256,36 @@ const isGlobList = (value: unknown): value is string[] =>
   Array.isArray(value) &&
   value.every(entry => typeof entry === 'string' && entry.length > 0)
 
-const validateAccessLineGlobs = (accessLine: LogFilter['accessLine']): void => {
+const validateLogFilterPaths = (
+  lists: LogFilter['accessLine'],
+  prefix = ''
+): void => {
   for (const key of ['include', 'exclude'] as const) {
-    const globs: unknown = accessLine?.[key]
+    const globs: unknown = lists?.[key]
     if (globs === undefined) {
       continue
     }
+    const label = `${prefix}${key}`
     if (isGlobList(globs)) {
-      checkGlobs(globs, `accessLine.${key}`, invalidLogFilter)
+      checkGlobs(globs, label, invalidLogFilter)
     } else {
-      invalidLogFilter(
-        `accessLine.${key} must be an array of non-empty glob strings`
-      )
-    }
-  }
-}
-
-const validateLogFilterPaths = (logFilter: LogFilter): void => {
-  for (const key of ['include', 'exclude'] as const) {
-    const globs: unknown = logFilter[key]
-    if (globs === undefined) {
-      continue
-    }
-    if (isGlobList(globs)) {
-      checkGlobs(globs, key, invalidLogFilter)
-    } else {
-      invalidLogFilter(`${key} must be an array of non-empty glob strings`)
+      invalidLogFilter(`${label} must be an array of non-empty glob strings`)
     }
   }
 }
 
 const validateLogFilter = (config: Options['config']): void => {
-  const logFilter: unknown = config?.logFilter
+  const logFilter = config?.logFilter
   if (logFilter === undefined) {
     return
   }
-  if (typeof logFilter !== 'object' || Array.isArray(logFilter)) {
-    invalidLogFilter(
-      `logFilter must be an object, got ${JSON.stringify(logFilter)}`
-    )
+  const type = describeType(logFilter)
+  if (type !== 'object') {
+    invalidLogFilter(`logFilter must be an object, got ${type}`)
   }
-  const filter = logFilter as LogFilter
-  validateLogFilterLevel(filter.level)
-  validateAccessLineGlobs(filter.accessLine)
-  validateLogFilterPaths(filter)
+  validateLogFilterLevel(logFilter.level)
+  validateLogFilterPaths(logFilter.accessLine, 'accessLine.')
+  validateLogFilterPaths(logFilter)
 }
 
 const validateTransports = (config: Options['config']): void => {
@@ -396,7 +386,7 @@ const validateRequestId = (config: Options['config']): void => {
   if (requestId === undefined || typeof requestId === 'boolean') {
     return
   }
-  if (typeof requestId !== 'object' || requestId === null) {
+  if (describeType(requestId) !== 'object') {
     throw new TypeError(
       `logixlysia: invalid requestId config — must be a boolean or an object, got ${describeType(requestId)}`
     )
@@ -583,6 +573,7 @@ const mergeConfig = (
   return merged
 }
 
+/** A dot goes into an option. Each type is a word of `describeType`. */
 const OPTION_TYPES = {
   autoRedact: 'boolean',
   disableFileLogging: 'boolean',
@@ -591,8 +582,17 @@ const OPTION_TYPES = {
   ip: 'boolean',
   logErrorPayload: 'boolean',
   logFilePath: 'string',
+  'logFilter.accessLine': 'object',
   logQueryParams: 'boolean',
+  logRotation: 'object',
+  'logRotation.compress': 'boolean',
+  'logRotation.interval': 'string',
+  'logRotation.maxFiles': 'number or a string',
+  'logRotation.maxSize': 'number or a string',
   onError: 'function',
+  sampling: 'object',
+  'sampling.head': 'object',
+  'sampling.tail': 'object',
   service: 'string',
   showContextTree: 'boolean',
   showStartupMessage: 'boolean',
@@ -603,10 +603,21 @@ const OPTION_TYPES = {
 
 const validateOptionTypes = (config: Options['config']): void => {
   for (const [option, expected] of Object.entries(OPTION_TYPES)) {
-    const value: unknown = config?.[option as keyof typeof OPTION_TYPES]
-    if (value !== undefined && typeof value !== expected) {
+    const keys = option.split('.')
+    let value: unknown = config
+    for (const key of keys) {
+      value = (value as Record<string, unknown> | null | undefined)?.[key]
+    }
+    // `sampling.tail: null` counts as unset. A `null` that may not fails later.
+    if (value === undefined || value === null) {
+      continue
+    }
+    const type = describeType(value)
+    if (!expected.includes(type)) {
+      const name = keys.length > 1 ? `${option} ` : ''
+      const article = expected === 'object' ? 'an' : 'a'
       throw new TypeError(
-        `logixlysia: invalid ${option} config — must be a ${expected}, got ${describeType(value)}`
+        `logixlysia: invalid ${keys[0]} config — ${name}must be ${article} ${expected}, got ${type}`
       )
     }
   }
@@ -737,6 +748,7 @@ export const resolveOptions = (options: Options = {}): Options => {
     config: preset ? mergeConfig(PRESET_DEFAULTS[preset], config) : config
   }
 
+  validateOptionTypes(resolved.config)
   validateLogRotation(resolved.config)
   validateSampling(resolved.config)
   validateFormatting(resolved.config)
@@ -745,7 +757,6 @@ export const resolveOptions = (options: Options = {}): Options => {
   validateEnrichers(resolved.config)
   validateRequestId(resolved.config)
   validateRedactKeys(resolved.config)
-  validateOptionTypes(resolved.config)
   validateOptionValues(resolved.config)
   return normalizeRedactPatterns(normalizeFileModes(resolved))
 }

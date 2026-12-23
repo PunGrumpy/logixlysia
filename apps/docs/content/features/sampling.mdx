@@ -152,6 +152,7 @@ Sampling runs before every sink, so a dropped record never reaches [transports](
 
 Bad sampling config throws at plugin construction rather than failing quietly at runtime:
 
+- `sampling`, `head` and `tail` must be objects
 - `head.<LEVEL>` must be a number between `0` and `100`
 - `tail.status` and `tail.durationMs` must be non-negative numbers
 - `tail.keep` must be a function
