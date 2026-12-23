@@ -183,7 +183,7 @@ const BOX_VALUE_OF: Record<string, (this: unknown) => unknown> = {
  * throws is left to the caller, since falling back would write the box's
  * characters one by one.
  */
-const unboxPrimitive = (value: object): unknown => {
+export const unboxPrimitive = (value: object): unknown => {
   let primitive: unknown
   try {
     // Reading the tag runs a Symbol.toStringTag getter or a Proxy trap, and

@@ -1,5 +1,11 @@
 import { asStatusResponse } from '../helpers/status'
-import { aggregatedErrors, errorBudget, firstErrors } from './json'
+import { isRecord } from './is-record'
+import {
+  aggregatedErrors,
+  errorBudget,
+  firstErrors,
+  unboxPrimitive
+} from './json'
 import { REDACTED_TEXT } from './redact'
 import { toText } from './sanitize'
 import { readStack } from './stack'
@@ -22,7 +28,7 @@ export const parseError = (error: unknown): string => {
   if (error instanceof Error) {
     return toText(readOrUnserializable(() => error.message))
   }
-  if (typeof error === 'object' && error !== null && !Array.isArray(error)) {
+  if (isRecord(error) && unboxPrimitive(error) === undefined) {
     return 'message' in error && typeof error.message === 'string'
       ? toText(error.message)
       : NON_ERROR_OBJECT_MESSAGE
@@ -47,7 +53,9 @@ export const isStructuredError = (
     'fix' in value ||
     'link' in value ||
     'code' in value ||
-    'internal' in value)
+    'internal' in value) &&
+  // Every boxed string has a `link` method.
+  unboxPrimitive(value) === undefined
 
 export interface NormalizedLoggedError {
   error: Record<string, unknown>
