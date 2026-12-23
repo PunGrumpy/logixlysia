@@ -251,6 +251,8 @@ interface RequestRecord {
   returned?: unknown
   scopeOpen: boolean
   seenByWrap: boolean
+  /** Elysia 1.4 also names it for a request it did not receive. */
+  server?: { requestIP?: (request: Request) => unknown } | null
   set?: object
   setHeaders?: Record<string, string | number>
   startedAt: bigint
@@ -314,6 +316,70 @@ const liveStreamBody = (
   }
   const { body } = response
   return body && !body.locked ? body : undefined
+}
+
+/**
+ * Before 1.4, JavaScript that reads a `type: 'direct'` stream, which is also
+ * the body of `new Response(asyncGenerator)`, can take Bun down: a stream that
+ * waits hangs the process, and one that fails rejects a promise that nobody
+ * can catch.
+ */
+const BREAKS_DIRECT_STREAMS =
+  process.versions.bun !== undefined &&
+  Bun.semver.satisfies(process.versions.bun, '<1.4.0')
+
+const DIRECT_STREAM = new Error('Only Bun can read a direct stream')
+
+const NoSink = function NoSink(): never {
+  throw DIRECT_STREAM
+}
+
+/**
+ * Whether a server received `request`. A client of HTTP/1.0 can leave `host`
+ * out, and an app that did not start its server may not know it.
+ */
+const isServed = (request: Request, { server }: RequestRecord): boolean =>
+  request.headers.has('host') || Boolean(server?.requestIP?.(request))
+
+/**
+ * A reader for `body`, or `undefined` when it is left to Bun, untouched. Only
+ * a server can send a body that no JavaScript reads, so the answer to any other
+ * request gets a reader. Nothing on a direct stream tells it from another one,
+ * but Bun builds an `ArrayBufferSink` before anything else to start it.
+ */
+const readerOf = (
+  body: ReadableStream<Uint8Array>,
+  request: Request,
+  record: RequestRecord
+): ReadableStreamDefaultReader<Uint8Array> | undefined => {
+  if (!BREAKS_DIRECT_STREAMS || !isServed(request, record)) {
+    return body.getReader()
+  }
+  const { ArrayBufferSink } = Bun
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
+  Reflect.set(Bun, 'ArrayBufferSink', NoSink)
+  try {
+    // `getReader()` forgets how to start a stream before it starts it, so a
+    // direct one could not be read any more. `pipeTo()` does not. It starts
+    // the stream, finds it locked by the reader taken here, and throws.
+    body.pipeTo(new WritableStream(), {
+      get preventCancel() {
+        reader = new ReadableStreamDefaultReader(body)
+        return true
+      }
+    })
+  } catch (error) {
+    if (error === DIRECT_STREAM) {
+      reader?.releaseLock()
+      return
+    }
+    if (!(error instanceof TypeError)) {
+      throw error
+    }
+  } finally {
+    Reflect.set(Bun, 'ArrayBufferSink', ArrayBufferSink)
+  }
+  return reader
 }
 
 /**
@@ -1364,9 +1430,9 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     source: ReadableStream<Uint8Array>
   ): Response => {
     const { headers, status, statusText } = response
-    let reader: ReadableStreamDefaultReader<Uint8Array>
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
     try {
-      reader = source.getReader()
+      reader = readerOf(source, request, record)
     } catch (error) {
       // A file is opened here. When that fails nothing can read the stream any
       // more, so the request fails with it and the server answers 500.
@@ -1376,6 +1442,10 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
           : error
       finishRequest(request, record, SERVER_ERROR_STATUS)
       throw error
+    }
+    if (!reader) {
+      finishRequest(request, record, status, headers)
+      return response
     }
     // A client that leaves while the source waits would otherwise get no
     // line until that wait settles, which may be never.
@@ -1502,8 +1572,9 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
         { close: false }
       )
     })
-    .onRequest(({ request, set, store }) => {
+    .onRequest(({ request, server, set, store }) => {
       const record = openDispatch(request, set)
+      record.server = server
       record.setHeaders = set.headers
       store.beforeTime = record.startedAt
       openRequestScope(request, record, set.headers)
