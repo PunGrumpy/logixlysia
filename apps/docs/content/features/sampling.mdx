@@ -81,7 +81,7 @@ logixlysia({
 })
 ```
 
-Like every other tail rule, `keep` does nothing without head rates. It runs after the other rules, so it is called only when none of them matched. The `context` is a copy one level deep: replacing a key on it changes nothing, but an object nested in it is the request's own, so `keep` should not mutate it. A `keep` that throws is reported through `onError` with `sink: 'sampling'` and counts as no match.
+Like every other tail rule, `keep` does nothing without head rates. It runs after the other rules, so it is called only when none of them matched. The `context` is a copy one level deep: replacing a key on it changes nothing, but an object nested in it is the request's own, so `keep` should not mutate it. A `keep` that throws is reported through `onError` with `sink: 'sampling'` and counts as no match. `keep` must answer synchronously: an `async` function returns a promise, which counts as no match, and a promise that rejects is reported the same way.
 
 ### Path globs
 

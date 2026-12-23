@@ -132,6 +132,7 @@ logRotation: {
 - Empty files are not rotated
 - Rotation failures don't crash the application
 - After a rotation, new lines go to the new file at once. The rotated file is compressed and old files are removed in the background, one rotation at a time per log file
-- Flushing or closing the logger waits for that work. When the app stops, it waits for it up to `flushTimeoutMs` (5000 ms by default), so a compression that runs longer can leave a partial `.gz` beside the raw rotated file if the process then exits
+- Flushing or closing the logger waits for that work. When the app stops, it waits for it up to `flushTimeoutMs` (5000 ms by default), so a compression that runs longer can leave a partial `.gz` beside the raw rotated file if the process then exits. `maxFiles` counts the two as one file, so the raw file, which holds every line, is kept, and both are deleted together when their turn comes
+- A compression that fails, for example because the disk fills up, removes the partial archive, keeps the rotated file and reports the failure through `onError`
 - Old files are automatically cleaned up based on `maxFiles`
 - Interval rotation is checked on write only; an idle process rotates on its next write
