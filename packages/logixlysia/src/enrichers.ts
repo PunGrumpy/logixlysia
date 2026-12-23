@@ -3,6 +3,7 @@ import type {
   EnricherFields,
   EnricherResponseInput
 } from './types/enricher'
+import { cutTo } from './utils/sanitize'
 
 export type {
   Enricher,
@@ -23,6 +24,12 @@ const INVALID_VERSION = 'ff'
 const CURRENT_VERSION = '00'
 const VERSION_00_LENGTH =
   `${CURRENT_VERSION}-${ZERO_TRACE_ID}-${ZERO_SPAN_ID}-00`.length
+
+/** Drops the word at the cut, because no pattern masks a part of a secret. */
+const cutToWord = (text: string, length: number): string =>
+  text.length > length
+    ? cutTo(text, length).replace(/[\s,][^\s,]*$/u, '')
+    : text
 
 export interface TraceparentEnricherOptions {
   /**
@@ -89,7 +96,7 @@ export const traceparentEnricher = (
       if (options.tracestate) {
         const state = request.headers.get('tracestate')
         if (state) {
-          fields.tracestate = state.slice(0, MAX_TRACESTATE_LENGTH)
+          fields.tracestate = cutToWord(state, MAX_TRACESTATE_LENGTH)
         }
       }
 
@@ -222,7 +229,6 @@ const firstHeader = (
 
 const HIGH_BYTE = /[\u{80}-\u{FF}]/u
 const ABOVE_ONE_BYTE = /[\u{100}-\u{10FFFF}]/u
-const LAST_SINGLE_UNIT_CODE_POINT = 0xff_ff
 
 /**
  * A server hands each byte of a header over as one character, so a value sent
@@ -249,12 +255,8 @@ const decodePercent = (value: string): string => {
 }
 
 /** Cloudflare sends city names as raw UTF-8 and Vercel percent-encodes them. */
-const decodeHeaderValue = (value: string): string => {
-  const text = decodePercent(decodeRawUtf8(value))
-  const last = GEO_STRING_MAX - 1
-  const splitsPair = (text.codePointAt(last) ?? 0) > LAST_SINGLE_UNIT_CODE_POINT
-  return text.slice(0, splitsPair ? last : GEO_STRING_MAX)
-}
+const decodeHeaderValue = (value: string): string =>
+  cutToWord(decodePercent(decodeRawUtf8(value)), GEO_STRING_MAX)
 
 const isInRange = (value: number, min: number, max: number): boolean =>
   value >= min && value <= max
@@ -270,7 +272,7 @@ interface NetlifyGeo {
 
 const geoText = (value: unknown): string | undefined =>
   typeof value === 'string' && value.length > 0
-    ? value.slice(0, GEO_STRING_MAX)
+    ? cutToWord(value, GEO_STRING_MAX)
     : undefined
 
 const geoCode = (value: unknown): string | undefined =>

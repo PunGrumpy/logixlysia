@@ -49,14 +49,15 @@ export const toText = (value: unknown): string => {
   return String(value)
 }
 
-const cutToLimit = (text: string, maxLength: number): string => {
-  if (text.length <= maxLength) {
-    return text
-  }
+/** The first `length` units of `text`, or one less if that splits a pair. */
+export const cutTo = (text: string, length: number): string => {
   const splitsPair =
-    (text.codePointAt(maxLength - 1) ?? 0) > LAST_SINGLE_UNIT_CODE_POINT
-  return `${text.slice(0, splitsPair ? maxLength - 1 : maxLength)}…`
+    (text.codePointAt(length - 1) ?? 0) > LAST_SINGLE_UNIT_CODE_POINT
+  return text.slice(0, splitsPair ? length - 1 : length)
 }
+
+const cutToLimit = (text: string, maxLength: number): string =>
+  text.length > maxLength ? `${cutTo(text, maxLength)}…` : text
 
 const LINE_FEED = 0x0a
 const CARRIAGE_RETURN = 0x0d
