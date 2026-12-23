@@ -97,17 +97,15 @@ const trimCandidates = (event: Record<string, unknown>) =>
 
 /**
  * Serializes an event, removing its largest fields and then cutting its
- * message until the JSON is at most MAX_LOG_BYTES. `trimmed` counts what was
- * left out; `size` is the untrimmed byte size.
+ * message until the JSON is at most MAX_LOG_BYTES. When it left something out,
+ * `trimmed` counts that and `size` is the byte size before.
  */
-const fitToLimit = (
-  event: Record<string, unknown>
-): { size: number; text: string; trimmed: number } => {
+const fitToLimit = (event: Record<string, unknown>) => {
   let text = stringifyForLog(event)
   // A character takes at most three bytes, so a short text needs no count.
   const size = text.length * 3 > MAX_LOG_BYTES ? Buffer.byteLength(text) : 0
   if (size <= MAX_LOG_BYTES) {
-    return { size, text, trimmed: 0 }
+    return { text }
   }
   const removed: string[] = []
   const fits = (): boolean => {
@@ -412,7 +410,7 @@ export const createDatadogTransport = (
   return createAdapterTransport({
     encode: entry => {
       const { size, text, trimmed } = fitToLimit(toEvent(entry))
-      if (trimmed > 0) {
+      if (trimmed) {
         report(
           transportError(
             'Datadog',
