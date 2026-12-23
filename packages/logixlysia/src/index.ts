@@ -37,6 +37,7 @@ import { createPluginLogger } from './logger'
 import {
   isExcludedRequest,
   isSuppressed,
+  loggedRequest,
   reportFormatError,
   resolveSinks
 } from './logger/emit'
@@ -1295,7 +1296,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       : {
           parentRequest: {
             method: parent.method,
-            path: parseRequestUrlOnce(parent).pathname
+            path: parseRequestUrlOnce(loggedRequest(sinks, parent)).pathname
           }
         }
   }

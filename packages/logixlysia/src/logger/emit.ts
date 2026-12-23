@@ -171,13 +171,18 @@ const formatTextLine = (
   return contextLines.length > 0 ? `${main}\n${contextLines.join('\n')}` : main
 }
 
-// The rules are fixed per instance, so one copy serves every line of a
-// request. Headers are read at its first line: a header set later on a
-// user-built Request does not reach later lines.
-const redactedRequest = (
-  redaction: Redaction,
+/**
+ * `request` as the sinks may show it. The rules are fixed per instance, so one
+ * masked copy serves every line of a request. Headers are read at its first
+ * line: a header set later on a user-built Request does not reach later lines.
+ */
+export const loggedRequest = (
+  { redaction }: Sinks,
   request: RequestInfo
 ): LoggedRequest => {
+  if (redaction === undefined) {
+    return request
+  }
   let copy = redaction.requests.get(request)
   if (copy === undefined) {
     copy = redactRequest(request, redaction.rules)
@@ -211,7 +216,7 @@ const writeRecord = ({
   const logData = redaction
     ? redact(dataWithContext, redaction.rules)
     : dataWithContext
-  const logRequest = redaction ? redactedRequest(redaction, request) : request
+  const logRequest = loggedRequest(sinks, request)
 
   const precomputed = computePrecomputedLogParts(
     store,

@@ -1,5 +1,5 @@
 import { sanitizeLogText } from './sanitize'
-import { jobPath } from './synthetic-request'
+import { jobPath, printJobPath } from './synthetic-request'
 
 const MAX_UNPARSABLE_URL_LENGTH = 1024
 
@@ -8,7 +8,7 @@ export const parseRequestUrlOnce = (
 ): { pathname: string; search: string } => {
   const path = jobPath(request)
   if (path !== undefined) {
-    return { pathname: path, search: '' }
+    return { pathname: printJobPath(path), search: '' }
   }
   try {
     const { pathname, search } = new URL(request.url)
