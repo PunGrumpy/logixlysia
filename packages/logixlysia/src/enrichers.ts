@@ -149,72 +149,80 @@ export const userAgentEnricher = (): Enricher => ({
   }
 })
 
-const GEO_HEADERS: readonly [field: string, headers: readonly string[]][] = [
-  ['city', ['x-vercel-ip-city', 'cf-ipcity']],
-  ['country', ['x-vercel-ip-country', 'cf-ipcountry']],
-  ['region', ['x-vercel-ip-country-region', 'cf-region-code', 'cf-region']],
-  ['timezone', ['x-vercel-ip-timezone', 'cf-timezone']]
-]
-
-const GEO_NUMERIC_HEADERS: readonly [
-  field: string,
-  headers: readonly string[],
-  range: readonly [number, number]
-][] = [
-  ['latitude', ['x-vercel-ip-latitude', 'cf-iplatitude'], [-90, 90]],
-  ['longitude', ['x-vercel-ip-longitude', 'cf-iplongitude'], [-180, 180]]
-]
-
-const NETLIFY_GEO_HEADER = 'x-nf-geo'
 const GEO_STRING_MAX = 128
 const GEO_RAW_HEADER_MAX = 2048
 const GEO_CODE_REGEX = /^[A-Za-z0-9-]{1,10}$/u
-
-const firstHeader = (
-  request: Request,
-  headers: readonly string[]
-): string | undefined => {
-  for (const header of headers) {
-    const value = request.headers.get(header)
-    if (value) {
-      return value
-    }
-  }
-}
-
 const HIGH_BYTE = /[\u{80}-\u{FF}]/u
 const ABOVE_ONE_BYTE = /[\u{100}-\u{10FFFF}]/u
 
+/** Reads text that holds one byte per character as UTF-8, and throws when it is not. */
+const decodeBytes = (binary: string): string =>
+  new TextDecoder('utf-8', { fatal: true }).decode(
+    Uint8Array.from(binary, char => char.codePointAt(0) ?? 0)
+  )
+
+const tryDecode = (
+  decode: (value: string) => string,
+  value: string
+): string => {
+  try {
+    return decode(value)
+  } catch {
+    return value
+  }
+}
+
 /**
- * A server hands each byte of a header over as one character, so a value sent
- * as raw UTF-8 reads `SÃ£o Paulo` until its bytes are decoded.
+ * Vercel percent-encodes a city name and Cloudflare sends it as raw UTF-8. A
+ * server hands each byte of a header over as one character, so the second
+ * reads `SÃ£o Paulo` until its bytes are decoded.
  */
-const decodeRawUtf8 = (value: string): string => {
-  if (!HIGH_BYTE.test(value) || ABOVE_ONE_BYTE.test(value)) {
-    return value
+const headerText = (value: string | null): string | undefined => {
+  if (!value) {
+    return
   }
-  try {
-    const bytes = Uint8Array.from(value, char => char.codePointAt(0) ?? 0)
-    return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
-  } catch {
-    return value
-  }
+  const isRaw = HIGH_BYTE.test(value) && !ABOVE_ONE_BYTE.test(value)
+  const text = isRaw ? tryDecode(decodeBytes, value) : value
+  return cutToWord(tryDecode(decodeURIComponent, text), GEO_STRING_MAX)
 }
 
-const decodePercent = (value: string): string => {
-  try {
-    return decodeURIComponent(value)
-  } catch {
-    return value
+const headerNumber = (value: string | null): number | undefined =>
+  value ? Number(value) : undefined
+
+const geoText = (value: unknown): string | undefined =>
+  typeof value === 'string' ? cutToWord(value, GEO_STRING_MAX) : undefined
+
+const geoCode = (value: unknown): string | undefined =>
+  typeof value === 'string' && GEO_CODE_REGEX.test(value) ? value : undefined
+
+const degrees =
+  (limit: number) =>
+  (value: unknown): number | undefined =>
+    typeof value === 'number' && Math.abs(value) <= limit ? value : undefined
+
+/** What each field has to be, in the order a line shows them. */
+const GEO_FIELDS: readonly [
+  field: string,
+  read: (value: unknown) => number | string | undefined
+][] = [
+  ['city', geoText],
+  ['country', geoCode],
+  ['region', geoCode],
+  ['timezone', geoText],
+  ['latitude', degrees(90)],
+  ['longitude', degrees(180)]
+]
+
+const geoFields = (values: Record<string, unknown>): EnricherFields => {
+  const geo: Record<string, unknown> = {}
+  for (const [field, read] of GEO_FIELDS) {
+    const value = read(values[field])
+    if (value !== undefined) {
+      geo[field] = value
+    }
   }
+  return Object.keys(geo).length > 0 ? { geo } : undefined
 }
-
-/** Cloudflare sends city names as raw UTF-8 and Vercel percent-encodes them. */
-const decodeHeaderValue = (value: string): string =>
-  cutToWord(decodePercent(decodeRawUtf8(value)), GEO_STRING_MAX)
-
-const isInRange = (value: number, min: number, max: number): boolean =>
-  value >= min && value <= max
 
 interface NetlifyGeo {
   city?: string
@@ -225,93 +233,23 @@ interface NetlifyGeo {
   timezone?: string
 }
 
-const geoText = (value: unknown): string | undefined =>
-  typeof value === 'string' && value.length > 0
-    ? cutToWord(value, GEO_STRING_MAX)
-    : undefined
-
-const geoCode = (value: unknown): string | undefined =>
-  typeof value === 'string' && GEO_CODE_REGEX.test(value) ? value : undefined
-
-const readNetlifyGeo = (
-  request: Request
-): Record<string, unknown> | undefined => {
-  const raw = request.headers.get(NETLIFY_GEO_HEADER)
+const readNetlifyGeo = (raw: string | null): EnricherFields => {
   if (!raw || raw.length > GEO_RAW_HEADER_MAX) {
     return
   }
-
-  let parsed: unknown
   try {
-    const bytes = Uint8Array.from(atob(raw), char => char.codePointAt(0) ?? 0)
-    parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
+    const { city, country, latitude, longitude, subdivision, timezone } =
+      JSON.parse(decodeBytes(atob(raw))) as NetlifyGeo
+    return geoFields({
+      city: city || undefined,
+      country: country?.code,
+      latitude,
+      longitude,
+      region: subdivision?.code,
+      timezone: timezone || undefined
+    })
   } catch {
-    return
-  }
-
-  if (parsed === null || typeof parsed !== 'object') {
-    return
-  }
-
-  const data = parsed as NetlifyGeo
-  const geo: Record<string, unknown> = {}
-  const city = geoText(data.city)
-  if (city !== undefined) {
-    geo.city = city
-  }
-  const country = geoCode(data.country?.code)
-  if (country !== undefined) {
-    geo.country = country
-  }
-  const region = geoCode(data.subdivision?.code)
-  if (region !== undefined) {
-    geo.region = region
-  }
-  const timezone = geoText(data.timezone)
-  if (timezone !== undefined) {
-    geo.timezone = timezone
-  }
-  if (typeof data.latitude === 'number' && isInRange(data.latitude, -90, 90)) {
-    geo.latitude = data.latitude
-  }
-  if (
-    typeof data.longitude === 'number' &&
-    isInRange(data.longitude, -180, 180)
-  ) {
-    geo.longitude = data.longitude
-  }
-
-  return Object.keys(geo).length > 0 ? geo : undefined
-}
-
-const GEO_CODE_FIELDS = new Set(['country', 'region'])
-
-const readGeoStringFields = (
-  request: Request,
-  geo: Record<string, unknown>
-): void => {
-  for (const [field, headers] of GEO_HEADERS) {
-    const value = firstHeader(request, headers)
-    if (!value) {
-      continue
-    }
-    const decoded = decodeHeaderValue(value)
-    if (!GEO_CODE_FIELDS.has(field) || GEO_CODE_REGEX.test(decoded)) {
-      geo[field] = decoded
-    }
-  }
-}
-
-const readGeoNumericFields = (
-  request: Request,
-  geo: Record<string, unknown>
-): void => {
-  for (const [field, headers, [min, max]] of GEO_NUMERIC_HEADERS) {
-    const value = firstHeader(request, headers)
-    const parsed = value === undefined ? Number.NaN : Number(value)
-    if (Number.isFinite(parsed) && isInRange(parsed, min, max)) {
-      geo[field] = parsed
-    }
+    // Not base64, UTF-8 or a JSON object, so it is not Netlify's.
   }
 }
 
@@ -328,19 +266,29 @@ const readGeoNumericFields = (
  * edge.
  */
 export const geoEnricher = (): Enricher => ({
-  request(request) {
-    const geo: Record<string, unknown> = {}
-
-    readGeoStringFields(request, geo)
-    readGeoNumericFields(request, geo)
-
-    if (Object.keys(geo).length > 0) {
-      return { geo }
-    }
-
-    const netlify = readNetlifyGeo(request)
-    return netlify ? { geo: netlify } : undefined
-  }
+  request: ({ headers }) =>
+    geoFields({
+      city: headerText(
+        headers.get('x-vercel-ip-city') || headers.get('cf-ipcity')
+      ),
+      country: headerText(
+        headers.get('x-vercel-ip-country') || headers.get('cf-ipcountry')
+      ),
+      latitude: headerNumber(
+        headers.get('x-vercel-ip-latitude') || headers.get('cf-iplatitude')
+      ),
+      longitude: headerNumber(
+        headers.get('x-vercel-ip-longitude') || headers.get('cf-iplongitude')
+      ),
+      region: headerText(
+        headers.get('x-vercel-ip-country-region') ||
+          headers.get('cf-region-code') ||
+          headers.get('cf-region')
+      ),
+      timezone: headerText(
+        headers.get('x-vercel-ip-timezone') || headers.get('cf-timezone')
+      )
+    }) ?? readNetlifyGeo(headers.get('x-nf-geo'))
 })
 
 const sizeField = (
