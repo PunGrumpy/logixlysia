@@ -76,6 +76,7 @@ export interface EmptyElysiaSlot {
 }
 
 const DEFAULT_STATUS = 200
+const NO_CONTENT_STATUS = 204
 const SWITCHING_PROTOCOLS_STATUS = 101
 const CLIENT_ERROR_STATUS = 400
 const SERVER_ERROR_STATUS = 500
@@ -328,8 +329,9 @@ const streamFailure = (thrown: unknown): unknown =>
     ? new Error('The response stream failed with undefined')
     : thrown
 
-const responseStatus = (response: unknown): number =>
-  response instanceof Response ? response.status : DEFAULT_STATUS
+/** `missing` is the status the server sends when it gets no `Response`. */
+const responseStatus = (response: unknown, missing: number): number =>
+  response instanceof Response ? response.status : missing
 
 const isEventStream = (response: unknown): boolean =>
   response instanceof Response &&
@@ -828,6 +830,9 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     options.config?.requestId,
     options.config?.onError
   )
+  // Elysia 1.x resolves to nothing when a `beforeHandle` returns `null`. Bun
+  // sends a 204 for that, and in development mode a page with a 200.
+  let missingStatus = DEFAULT_STATUS
   const enrichers = resolveEnrichers(options.config?.enrichers)
   const onSinkError = options.config?.onError
   const reportWaitUntilFailure = (error: unknown): void =>
@@ -1579,7 +1584,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
           // A recorded error means Elysia failed to build the stream after
           // its first pull and answered with an error response instead.
           // Elysia 2 hands an `sse()` body over before its first pull.
-          record.streamStatus = responseStatus(response)
+          record.streamStatus = responseStatus(response, missingStatus)
           return response
         }
         if (sendsBody && response instanceof Response) {
@@ -1601,7 +1606,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
         finishRequest(
           request,
           record,
-          unsent?.status ?? responseStatus(response),
+          unsent?.status ?? responseStatus(response, missingStatus),
           response instanceof Response ? response.headers : undefined
         )
         return response
@@ -1645,6 +1650,9 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     })
     .onStart(({ server }): void => {
       trackUpgrades(server)
+      if (server?.development === false) {
+        missingStatus = NO_CONTENT_STATUS
+      }
       startServer(server ?? undefined, options)
     })
     .onStop(async () => {
