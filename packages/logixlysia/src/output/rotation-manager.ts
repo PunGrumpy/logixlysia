@@ -189,18 +189,19 @@ const rotationOrder = (filePath: string): bigint | undefined => {
   return order === undefined ? undefined : BigInt(order)
 }
 
-// Files rotated within one clock tick share an mtime, so the hrtime suffix
-// rotateFile appends breaks the tie. Its digits vary in length, so it is
+// Files rotated within one clock tick share an mtime, and an archive has a copy
+// that Bun cuts and Node rounds to a whole millisecond. So within one, the
+// hrtime suffix rotateFile appends decides. Its digits vary in length, so it is
 // compared as a number, never as text.
 const newestFirst = (a: FileStat, b: FileStat): number => {
   const byMtime = b.stat.mtimeMs - a.stat.mtimeMs
-  if (byMtime !== 0) {
+  if (Math.abs(byMtime) >= 1) {
     return byMtime
   }
   const orderA = rotationOrder(a.path)
   const orderB = rotationOrder(b.path)
   if (orderA === orderB) {
-    return 0
+    return byMtime
   }
   if (orderA === undefined) {
     return 1
