@@ -242,10 +242,14 @@ const idHolders = new WeakMap<ResponseSet['headers'], ResponseSet>()
  * a `Headers`, or an object that holds the id of another request because the
  * app shares it. The copy of a frozen object is frozen, so that a later write
  * to it fails as it does without the plugin.
+ *
+ * With `hidden`, an object without a header still counts as empty for Elysia,
+ * and `withRequestIdHeader` gives the response the id.
  */
 const addRequestIdHeader = (
   set: ResponseSet,
-  choice: ChosenRequestId
+  choice: ChosenRequestId,
+  hidden: boolean
 ): void => {
   const { headers } = set
   if (headers?.[choice.header] === choice.id) {
@@ -255,7 +259,12 @@ const addRequestIdHeader = (
     headers &&
     (idHolders.get(headers) ?? set) === set &&
     !(headers instanceof Headers) &&
-    Reflect.set(headers, choice.header, choice.id)
+    Reflect.defineProperty(headers, choice.header, {
+      configurable: true,
+      enumerable: !hidden || Object.keys(headers).length > 0,
+      value: choice.id,
+      writable: true
+    })
   ) {
     idHolders.set(headers, set)
     return
@@ -266,6 +275,48 @@ const addRequestIdHeader = (
     'headers',
     Object.isFrozen(headers) ? Object.freeze(copy) : copy
   )
+}
+
+/**
+ * Puts the request id on the response when `set.headers` hides it. With a header
+ * in there Elysia builds each `Response` of the app anew. The new one has no
+ * content type if the app gave none, forgets where a part of a file ends, and
+ * has a proxied body read as text. The value is the one in `set.headers`, which
+ * a handler can have changed or removed. An app can send one `Response` many
+ * times: `stamped` holds the ones that have the id of an earlier request.
+ */
+const withRequestIdHeader = (
+  { requestId, setHeaders }: RequestRecord,
+  response: unknown,
+  stamped: WeakSet<Response>
+): unknown => {
+  const id = requestId && setHeaders?.[requestId.header]
+  if (!requestId || id === undefined || !(response instanceof Response)) {
+    return response
+  }
+  const { header } = requestId
+  try {
+    if (!stamped.has(response)) {
+      if (!response.headers.has(header)) {
+        response.headers.set(header, `${id}`)
+        stamped.add(response)
+      }
+      // Bun takes the headers of a `Response` as it sends it. Another app can
+      // have sent this one, and what is set on it then goes nowhere.
+      if (new Response(null, response).headers.has(header)) {
+        return response
+      }
+    }
+  } catch {
+    // On Node the headers of a `fetch()` response cannot be changed.
+  }
+  try {
+    const copy = new Response(response.body, response)
+    copy.headers.set(header, `${id}`)
+    return copy
+  } catch {
+    return response
+  }
 }
 
 type WaitUntil = (promise: Promise<void>) => void
@@ -777,6 +828,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
   const options = resolveOptions(rawOptions)
   const records = new WeakMap<Request, RequestRecord>()
   const previousBySet = new WeakMap<object, RequestRecord>()
+  const stamped = new WeakSet<Response>()
   const instance = Symbol('logixlysia')
   const openRecord = (request: Request): RequestRecord => {
     const existing = records.get(request)
@@ -1062,7 +1114,12 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       // Set at the start as well as at close: a short-circuited request
       // never reaches the later hooks, and the wrap runs after the Response
       // exists.
-      addRequestIdHeader(set, choice)
+      addRequestIdHeader(
+        set,
+        choice,
+        // The answer to an upgrade gets its headers from `set` alone.
+        record.seenByWrap && !request.headers.has('upgrade')
+      )
     }
     record.setHeaders = set.headers
 
@@ -1073,14 +1130,22 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
 
   /**
    * Puts the request id on the headers object a handler assigned over the one
-   * the id was written to.
+   * the id was written to, and shows the id in one that got another header.
    */
   const keepRequestIdHeader = (
-    record: RequestRecord,
+    { requestId, setHeaders }: RequestRecord,
     set: ResponseSet
   ): void => {
-    if (record.requestId && record.setHeaders !== set.headers) {
-      Reflect.set(set, 'headers', withRequestId(set.headers, record.requestId))
+    if (!requestId) {
+      return
+    }
+    if (setHeaders !== set.headers) {
+      Reflect.set(set, 'headers', withRequestId(set.headers, requestId))
+    } else if (
+      Object.keys(setHeaders).length > 0 &&
+      Object.hasOwn(setHeaders, requestId.header)
+    ) {
+      Reflect.defineProperty(setHeaders, requestId.header, { enumerable: true })
     }
   }
 
@@ -1608,7 +1673,11 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       const settle = async (): Promise<unknown> => {
         let response: unknown
         try {
-          response = await fetch(request, server)
+          response = withRequestIdHeader(
+            record,
+            await fetch(request, server),
+            stamped
+          )
         } catch (error) {
           // Elysia rejects when mapping an error throws again (a cookie it
           // cannot serialize, say), and the server then answers 500.
@@ -1740,6 +1809,17 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       const record = openRecord(request)
       keepRequestIdHeader(record, set)
       if (!record.seenByWrap) {
+        if (
+          process.versions.bun &&
+          record.requestId &&
+          handled instanceof Response &&
+          isServed(request, record)
+        ) {
+          // The server sets this header itself. With it, and with the id in
+          // `set.headers`, Elysia reads the body as text and hides its failure,
+          // and before 1.4 that can take Bun down.
+          handled.headers.delete('transfer-encoding')
+        }
         scopeBody(request, handled)
         if (handled instanceof Promise) {
           finishWhenSettled(request, record, set, handled)

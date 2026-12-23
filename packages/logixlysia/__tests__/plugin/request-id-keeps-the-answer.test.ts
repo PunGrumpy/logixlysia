@@ -1,0 +1,255 @@
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
+import { writeFile } from 'node:fs/promises'
+import path from 'node:path'
+import { Elysia, sse, status } from 'elysia'
+import type { AnyElysia } from 'elysia'
+import { logixlysia } from '../../src'
+import { createMemoryTransport } from '../../src/testing'
+import { spyConsole } from '../_helpers/console'
+import { layouts } from '../_helpers/layouts'
+import { createTempDir, removeTempDir } from '../_helpers/tmp'
+
+let dir = ''
+const file = () => Bun.file(path.join(dir, 'file.txt'))
+
+/** Not valid UTF-8, so it does not survive being read as text. */
+const IMAGE = Uint8Array.from({ length: 5000 }, (_, index) => (index * 7) % 256)
+
+/** Sends the image in two parts, so that it cannot name a length. */
+const upstream = Bun.serve({
+  fetch: () =>
+    new Response(
+      new ReadableStream({
+        async pull(controller) {
+          controller.enqueue(IMAGE.subarray(0, 2500))
+          await Bun.sleep(1)
+          controller.enqueue(IMAGE.subarray(2500))
+          controller.close()
+        }
+      }),
+      { headers: { 'content-type': 'image/png' } }
+    ),
+  port: 0
+})
+
+const proxied = () => fetch(upstream.url)
+
+const streamOf = (text: string): ReadableStream => new Blob([text]).stream()
+
+/** One object for every request and every app, which has no body to use up. */
+const shared = new Response(null, { status: 403 })
+
+const ANSWERS: Record<string, () => unknown> = {
+  'a Blob': () => new Blob(['{}'], { type: 'application/json' }),
+  'a Response over a Blob': () => new Response(new Blob(['a'])),
+  'a Response over a Blob with a type': () =>
+    new Response(new Blob(['a,b'], { type: 'text/csv' })),
+  'a Response over a file': () => new Response(file()),
+  'a Response over a form': () => new Response(new URLSearchParams('a=1')),
+  'a Response over a stream': () => new Response(streamOf('streamed')),
+  'a Response over an event stream': () =>
+    new Response(streamOf('data: 1\n\n'), {
+      headers: { 'content-type': 'text/event-stream' }
+    }),
+  'a Response over bytes': () => new Response(IMAGE),
+  'a Response over text': () => new Response('hi'),
+  'a Response with its own type': () =>
+    new Response('<p>', { headers: { 'content-type': 'text/html' } }),
+  'a file': () => file(),
+  'a generator': function* generate() {
+    yield 'a'
+    yield 'b'
+  },
+  'a part of a file': () => file().slice(2, 5),
+  'a proxied image': proxied,
+  'a redirect': () => Response.redirect('/elsewhere'),
+  'an empty Response': () => new Response(),
+  'an object': () => ({ a: 1 }),
+  'an sse() generator': async function* generateEvents() {
+    yield sse('a')
+  },
+  'one Response for every request': () => shared,
+  'status() with a proxied image': async () => status(200, await proxied()),
+  'status() with text': () => status(201, 'created'),
+  text: () => 'hi'
+}
+
+const names = Object.keys(ANSWERS)
+
+/** Answers `/0` with the first kind, `/1` with the second, and so on. */
+const answer = ({ request }: { request?: Request }): unknown => {
+  const index = Number(new URL(request?.url ?? '').pathname.slice(1))
+  return ANSWERS[names[index] ?? '']?.()
+}
+
+/** The places where an app can answer a request. */
+const PLACES: Record<string, (app: AnyElysia) => AnyElysia> = {
+  afterHandle: app => app.onAfterHandle(answer as never).get('/*', () => ''),
+  beforeHandle: app => app.onBeforeHandle(answer).get('/*', () => ''),
+  handler: app => app.get('/*', answer),
+  mapResponse: app => app.mapResponse(answer as never).get('/*', () => ''),
+  onRequest: app => app.onRequest(answer as never).get('/*', () => '')
+}
+
+/** Elysia runs these through the wrap of the plugin, which sees the answer. */
+const wrapped = layouts.filter(
+  ([layout]) => !['aot: false', 'group', 'guard'].includes(layout)
+)
+
+const createPlugin = () => {
+  const memory = createMemoryTransport()
+  return {
+    memory,
+    plugin: () =>
+      logixlysia({
+        config: {
+          requestId: true,
+          transports: [memory],
+          useTransportsOnly: true
+        }
+      })
+  }
+}
+
+/** Every kind twice at once, because an app can send one object again. */
+const answersOf = (app: AnyElysia) =>
+  Promise.all(
+    [...names, ...names].map(async (name, index) => {
+      const response = await fetch(
+        new URL(`/${index % names.length}`, app.server?.url),
+        { headers: { 'x-request-id': `r${index}` }, redirect: 'manual' }
+      )
+      const body = Buffer.from(await response.arrayBuffer()).toString('latin1')
+      const headers = Object.fromEntries(response.headers)
+      const { 'x-request-id': id } = headers
+      const varying = ['connection', 'date', 'x-request-id']
+      if (name.endsWith('a proxied image')) {
+        // It has a length when all of it is there before the answer goes out.
+        varying.push('content-length', 'transfer-encoding')
+      }
+      for (const header of varying) {
+        Reflect.deleteProperty(headers, header)
+      }
+      return { body, headers, id, index, name, status: response.status }
+    })
+  )
+
+describe('with a request id the client gets the answer of the app', () => {
+  let consoleSpy: ReturnType<typeof spyConsole>
+
+  beforeAll(async () => {
+    consoleSpy = spyConsole(['warn'])
+    dir = await createTempDir()
+    await writeFile(path.join(dir, 'file.txt'), '0123456789')
+  })
+
+  afterAll(async () => {
+    consoleSpy.restore()
+    await upstream.stop(true)
+    await removeTempDir(dir)
+  })
+
+  test.each(
+    wrapped.flatMap(([layout, build]) =>
+      Object.entries(PLACES).map(
+        ([place, routes]) => [place, layout, build, routes] as const
+      )
+    )
+  )('from %s, %s', async (_place, _layout, build, routes) => {
+    const { memory, plugin: withId } = createPlugin()
+    const start = (plugin: () => AnyElysia) =>
+      build({ before: app => app, plugin, routes }).listen(0) as AnyElysia
+    const bare = start(() => new Elysia())
+    const logged = start(withId)
+    try {
+      const expected = await answersOf(bare)
+      expect(await answersOf(logged)).toEqual(
+        expected.map(sent => ({ ...sent, id: `r${sent.index}` }))
+      )
+      await memory.waitFor(() => memory.records.length === expected.length)
+      expect(
+        memory.records.map(({ requestId }) => requestId).toSorted()
+      ).toEqual(expected.map(({ index }) => `r${index}`).toSorted())
+    } finally {
+      await Promise.all([bare.stop(true), logged.stop(true)])
+    }
+  })
+
+  // Elysia skips the wrap in some of these, and then builds the response anew.
+  test.each(layouts)('a proxied image, %s', async (_layout, build) => {
+    const app = build({
+      before: before => before,
+      plugin: createPlugin().plugin,
+      routes: routes =>
+        routes
+          .onBeforeHandle(async ({ path: route }) =>
+            route === '/before-handle' ? await proxied() : undefined
+          )
+          .get('/before-handle', () => '')
+          .get('/handler', proxied)
+          .mount('/mounted', proxied)
+    }).listen(0)
+    try {
+      const answers = await Promise.all(
+        ['/handler', '/before-handle', '/mounted'].map(async route => {
+          const response = await fetch(new URL(route, app.server?.url))
+          return {
+            body: await response.bytes(),
+            id: response.headers.has('x-request-id'),
+            type: response.headers.get('content-type')
+          }
+        })
+      )
+      expect(answers).toEqual(
+        answers.map(() => ({ body: IMAGE, id: true, type: 'image/png' }))
+      )
+    } finally {
+      await app.stop(true)
+    }
+  })
+
+  describe('one Response that the app sends for every request', () => {
+    const ids = ['a', 'b', 'c']
+    const askAll = (send: (request: Request) => unknown, url: string | URL) =>
+      Promise.all(
+        ids.map(async id => {
+          const headers = { 'x-request-id': id }
+          const response = await send(new Request(url, { headers }))
+          return (response as Response).headers.get('x-request-id')
+        })
+      )
+
+    test('for requests that end at the same time', async () => {
+      const answers = new Response(null, { status: 403 })
+      const everyone = Promise.withResolvers<null>()
+      let waiting = 0
+      const app = new Elysia()
+        .use(createPlugin().plugin())
+        .get('/', async () => {
+          waiting += 1
+          if (waiting === ids.length) {
+            everyone.resolve(null)
+          }
+          await everyone.promise
+          return answers
+        })
+        .listen(0)
+      try {
+        expect(await askAll(fetch, app.server?.url ?? '')).toEqual(ids)
+      } finally {
+        await app.stop(true)
+      }
+    })
+
+    test.each([
+      ['the id of its request', {}, ids],
+      ['an id of its own', { 'x-request-id': 'own' }, ['own', 'own', 'own']]
+    ])('without a server, %s', async (_name, headers, expected) => {
+      const answers = new Response(null, { headers, status: 403 })
+      const app = new Elysia()
+        .use(createPlugin().plugin())
+        .get('/', () => answers)
+      expect(await askAll(app.handle, 'http://localhost/')).toEqual(expected)
+    })
+  })
+})

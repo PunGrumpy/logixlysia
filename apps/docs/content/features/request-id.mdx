@@ -112,11 +112,15 @@ If a request fails (e.g. throws an exception), the request ID is still propagate
 
 Logixlysia sets the request ID header as soon as the request starts. Short-circuited responses carry it too, such as an auth `resolve` that returns `status(401)`, a response returned from an `onRequest` hook registered after Logixlysia, or an error answered by an app-wide `onError` registered before Logixlysia. Their log line carries the same ID.
 
-## Responses Without a Content Type
+## Responses You Build Yourself
 
-Elysia builds a new `Response` from the one a route returns when a header is set outside of it, and the request ID is such a header. The new one loses the content type that Bun picks for a body. With `requestId` on, `new Response('hi')` therefore reaches the client as `application/octet-stream` instead of `text/plain`, and a browser downloads it. Give the `Response` its own `content-type`, or return the text itself.
+With the plugin mounted on the app, a client gets the answer your app gives, with the id header added. When a hook or another plugin also sets a header through `set.headers`, or with `aot: false`, or with the plugin inside `group()` or `guard()`, Elysia builds a new `Response` from the one your app returns. The new one differs in three ways, as it does without Logixlysia once any header is set that way:
 
-On Bun 1.3, the new `Response` also forgets where a part of a file ends: `new Response(Bun.file(path).slice(0, 1024))` sends the whole file, even with its own `content-type`. Return `Bun.file(path).slice(0, 1024)` itself.
+- It loses the content type that Bun picks for a body. `new Response('hi')` reaches the client as `application/octet-stream` instead of `text/plain`, and a browser downloads it. Give the `Response` its own `content-type`, or return the text itself.
+- On Bun 1.3, it forgets where a part of a file ends. `new Response(Bun.file(path).slice(0, 1024))` sends the whole file, even with its own `content-type`. Return `Bun.file(path).slice(0, 1024)` itself.
+- A body with a `transfer-encoding: chunked` header, as in the answer of a `fetch()` to another server, is read as text, which breaks an image. With `requestId` on, Logixlysia removes that header when a handler, a `beforeHandle` or a mounted app returns the answer. When another hook or `status(200, answer)` sends it, call `answer.headers.delete('transfer-encoding')` yourself.
+
+If your app assigns one headers object to `set.headers` from every request, do not also build a `Response` from it, as in `new Response('hi', { headers: set.headers })`. The object holds the id of the first request, and such a `Response` sends that id to every client.
 
 ## Several Plugin Instances
 

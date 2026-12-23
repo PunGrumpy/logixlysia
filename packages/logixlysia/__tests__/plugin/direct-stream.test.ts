@@ -9,9 +9,11 @@ import {
 import path from 'node:path'
 import { Elysia } from 'elysia'
 import { logixlysia } from '../../src'
+import type { Options } from '../../src'
 import { createMemoryTransport } from '../../src/testing'
 import type { MemoryTransport } from '../../src/testing'
 import { CHILD_PROCESS_TIMEOUT_MS } from '../_helpers/child-process'
+import { isElysia2 } from '../_helpers/elysia'
 import { runScript } from '../_helpers/run-script'
 import { sleep } from '../_helpers/sleep'
 import { createTempDir, removeTempDir } from '../_helpers/tmp'
@@ -67,10 +69,46 @@ const DIRECT_BODIES: [name: string, source: string, fails: boolean][] = [
   ]
 ]
 
+interface Setup {
+  config: Options['config']
+  /** Whether the line waits for the end of the body, where Bun lets it. */
+  followsBody: boolean
+  headers: Record<string, string>
+  /** Source of an app with the plugin, to which `routes` adds the routes. */
+  logged: string
+}
+
+const SETUPS: [name: string, setup: Setup][] = [
+  [
+    'at the root',
+    {
+      config: {},
+      followsBody: READS_DIRECT_STREAMS,
+      headers: {},
+      logged: 'routes => routes(new Elysia().use(plugin))'
+    }
+  ],
+  // Elysia 1.4 skips the plugin's wrap here, so with the id it builds a new
+  // `Response`, and it reads the body of a `chunked` one itself.
+  [
+    'chunked, in group() with a request id',
+    {
+      config: { requestId: true },
+      followsBody: READS_DIRECT_STREAMS && isElysia2,
+      headers: { 'transfer-encoding': 'chunked' },
+      logged:
+        "routes => new Elysia().group('', group => routes(group.use(plugin)))"
+    }
+  ]
+]
+
 // Reading one of these on Bun 1.3 ends or hangs the whole process, so each is
 // served from a child of its own. The work is not awaited at the top level,
 // where an unhandled rejection would not end the child.
-const serverScript = (body: string): string => `
+const serverScript = (
+  body: string,
+  { config, headers, logged }: Setup
+): string => `
   import { connect } from 'node:net'
   import { Elysia } from 'elysia'
   import { logixlysia } from './src'
@@ -78,7 +116,11 @@ const serverScript = (body: string): string => `
 
   const memory = createMemoryTransport()
   const plugin = logixlysia({
-    config: { transports: [memory], useTransportsOnly: true }
+    config: {
+      ...${JSON.stringify(config)},
+      transports: [memory],
+      useTransportsOnly: true
+    }
   })
   const ask = async url => {
     const response = await fetch(url)
@@ -92,7 +134,9 @@ const serverScript = (body: string): string => `
     let text = ''
     client.on('data', chunk => { text += chunk })
     client.on('error', () => {})
-    client.on('close', () => resolve(text.replace(/date: .*/i, '')))
+    client.on('close', () =>
+      resolve(text.replace(/(?:date|x-request-id): .*\\r\\n/gi, ''))
+    )
     client.write('GET ' + url.pathname + ' HTTP/1.0\\r\\n\\r\\n')
     return promise
   }
@@ -106,13 +150,17 @@ const serverScript = (body: string): string => `
     ],
     'Bun.serve()': [app => Bun.serve({ fetch: app.fetch, port: 0 }).url, ask]
   }
-  const answerOf = async ([serve, send], app) => {
+  const answerOf = async ([serve, send], build) => {
     const url = serve(
-      app
+      build(app => app
         .get('/', () => new Response(${body}, {
-          headers: { 'content-type': 'text/event-stream' }
+          headers: {
+            'content-type': 'text/event-stream',
+            ...${JSON.stringify(headers)}
+          }
         }))
         .get('/after', () => 'still up')
+      )
     )
     const answer = await send(url).catch(error => error.code)
     await Bun.sleep(50)
@@ -121,8 +169,8 @@ const serverScript = (body: string): string => `
 
   const main = async () => {
     for (const [name, way] of Object.entries(WAYS)) {
-      const bare = await answerOf(way, new Elysia())
-      const logged = await answerOf(way, new Elysia().use(plugin))
+      const bare = await answerOf(way, routes => routes(new Elysia()))
+      const logged = await answerOf(way, ${logged})
       const lines = memory.records
         .filter(record => record.path === '/')
         .map(({ level, message, status }) => ({ level, message, status }))
@@ -142,10 +190,22 @@ interface Served {
 }
 
 describe('a Response over a stream only Bun can read', () => {
-  test.concurrent.each(DIRECT_BODIES)(
-    'is sent as without the plugin and gets one line: %s',
-    async (_name, body, fails) => {
-      const { exitCode, stderr, stdout } = await runScript(serverScript(body), {
+  test.concurrent.each(
+    SETUPS.flatMap(([place, setup]) =>
+      DIRECT_BODIES.map(
+        ([name, body, fails]) =>
+          [
+            name,
+            place,
+            serverScript(body, setup),
+            fails && setup.followsBody
+          ] as const
+      )
+    )
+  )(
+    'is sent as without the plugin and gets one line: %s, %s',
+    async (_name, _place, script, seesFailure) => {
+      const { exitCode, stderr, stdout } = await runScript(script, {
         cwd: packageRoot,
         timeout: CHILD_KILL_MS
       })
@@ -169,7 +229,7 @@ describe('a Response over a stream only Bun can read', () => {
       for (const { bare, lines, logged, name } of served) {
         expect({ lines, logged, name }).toEqual({
           lines: [
-            fails && READS_DIRECT_STREAMS
+            seesFailure
               ? { level: 'ERROR', message: 'upstream died', status: 200 }
               : { level: 'INFO', message: '', status: 200 }
           ],
