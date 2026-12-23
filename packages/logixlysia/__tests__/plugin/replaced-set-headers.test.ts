@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test'
 import { Elysia } from 'elysia'
 import { logixlysia } from '../../src'
 import { createMemoryTransport } from '../../src/testing'
+import { sleep } from '../_helpers/sleep'
 
 test.each([
   ['/ok', 200],
@@ -90,4 +91,26 @@ test('a Headers instance a handler assigns carries the request id', async () => 
   expect(answer.headers.get('cache-control')).toBe('no-store')
   expect(answer.headers.get('x-request-id')).toBe('first')
   expect(shared.has('x-request-id')).toBe(false)
+})
+
+test('an error in a later module gets one line when a hook before it assigns set.headers', async () => {
+  const memory = createMemoryTransport()
+  const plugin = () =>
+    logixlysia({ config: { transports: [memory], useTransportsOnly: true } })
+  const app = new Elysia()
+    .use(new Elysia().use(plugin()).get('/users', () => 'users'))
+    .onTransform(({ set }) => {
+      set.headers = { 'cache-control': 'no-store' }
+    })
+    .use(
+      new Elysia().use(plugin()).get('/orders', () => {
+        throw new Error('db down')
+      })
+    )
+
+  await app.handle(new Request('http://localhost/orders'))
+  await memory.waitFor(({ error }) => error?.message === 'db down')
+  await sleep(20)
+
+  expect(memory.records).toHaveLength(1)
 })

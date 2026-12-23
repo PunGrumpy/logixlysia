@@ -1,0 +1,212 @@
+import { describe, expect, test } from 'bun:test'
+import { Elysia, status } from 'elysia'
+import type { AnyElysia } from 'elysia'
+import { logixlysia } from '../../src'
+import { createMemoryTransport } from '../../src/testing'
+import { layouts } from '../_helpers/layouts'
+import { seededRandom } from '../_helpers/seeded'
+import { sleep } from '../_helpers/sleep'
+import { waitFor } from '../_helpers/wait-for'
+
+const headersObjects: [string, () => object][] = [
+  ['a plain object', () => ({ 'x-frame-options': 'DENY' })],
+  ['a frozen object', () => Object.freeze({ 'x-frame-options': 'DENY' })],
+  [
+    'an object without a prototype',
+    () => Object.assign(Object.create(null), { 'x-frame-options': 'DENY' })
+  ],
+  ['a Headers instance', () => new Headers({ 'x-frame-options': 'DENY' })]
+]
+
+/** The status each route answers. Every request but a quiet one gets a line. */
+const ROUTES = {
+  '/assigns': 200,
+  '/fails': 500,
+  '/forwards': 200,
+  '/gone': 410,
+  '/ok': 200,
+  '/quiet': 200
+}
+type Path = keyof typeof ROUTES
+const PATHS = Object.keys(ROUTES) as Path[]
+
+const memoryPlugin = () => {
+  const memory = createMemoryTransport()
+  const plugin = () =>
+    logixlysia({
+      config: {
+        requestId: true,
+        transports: [memory],
+        useTransportsOnly: true
+      }
+    })
+  return { memory, plugin }
+}
+
+/** A hook that assigns the same headers object from every request. */
+const assigning =
+  (headers: object) =>
+  (app: AnyElysia): AnyElysia =>
+    app.onRequest(({ set }) => {
+      set.headers = headers
+    })
+
+/**
+ * Sends batches of requests to an app in each layout with each headers object,
+ * the requests of a batch at once, and returns what is wrong with their
+ * answers and their lines.
+ */
+const faultsOf = async (
+  batchesOf: (seed: number) => Path[][]
+): Promise<string[]> => {
+  const runs = layouts.flatMap(([layout, build], row) =>
+    headersObjects.map(async ([name, create], column) => {
+      const before = assigning(create())
+      const { memory, plugin } = memoryPlugin()
+      const inner = before(new Elysia())
+        .use(plugin())
+        .get('/forwards', ({ log }) => {
+          log.discard()
+          return 'inner'
+        })
+      const app = build({
+        before,
+        plugin,
+        routes: module =>
+          module
+            .get('/ok', async () => {
+              await sleep(1)
+              return 'ok'
+            })
+            .get('/quiet', async ({ log }) => {
+              await sleep(1)
+              log.discard()
+              return 'quiet'
+            })
+            .get('/assigns', ({ set }) => {
+              set.headers = { 'x-frame-options': 'DENY' }
+              return 'assigned'
+            })
+            .get('/gone', () => status(410, 'gone'))
+            .get('/fails', () => {
+              throw new Error('boom')
+            })
+            .get('/forwards', ({ request }) => inner.handle(request))
+      })
+
+      const answers: string[] = []
+      const wanted: string[] = []
+      const send = async (path: Path): Promise<void> => {
+        const id = `r${wanted.length}`
+        wanted.push(`${path} ${ROUTES[path]} ${id}`)
+        const { headers, status: code } = await app.handle(
+          new Request(`http://localhost${path}`, {
+            headers: { 'x-request-id': id }
+          })
+        )
+        const answer = `${path} ${code} ${headers.get('x-request-id')}`
+        answers.push(
+          headers.get('x-frame-options') === 'DENY'
+            ? answer
+            : `${answer} without the header of the app`
+        )
+      }
+      const batches = batchesOf(row * headersObjects.length + column)
+      // `fromAsync` sends a batch after the answers to the last.
+      await Array.fromAsync(batches, batch => Promise.all(batch.map(send)))
+
+      const wantedLines = wanted.filter(line => !line.startsWith('/quiet'))
+      await waitFor(() => memory.records.length >= wantedLines.length)
+      await sleep(20)
+      const lines = memory.records.map(
+        record => `${record.path} ${record.status} ${record.requestId}`
+      )
+      const pairs = [
+        ['answers', answers, wanted],
+        ['lines', lines, wantedLines]
+      ] as const
+      return pairs
+        .map(([part, seen, right]) => [
+          part,
+          seen.toSorted().join(', '),
+          right.toSorted().join(', ')
+        ])
+        .filter(([, seen, right]) => seen !== right)
+        .map(
+          ([part, seen, right]) =>
+            `${layout}, ${name}: ${part} are "${seen}", not "${right}"`
+        )
+    })
+  )
+  const faults = await Promise.all(runs)
+  return faults.flat()
+}
+
+describe('one headers object assigned from every request before the plugin', () => {
+  test.each<[string, Path[][]]>([
+    ['discarded', [['/quiet'], ['/ok']]],
+    ['forwarded and discarded there', [['/forwards'], ['/ok']]],
+    ['still open', [['/ok', '/ok']]]
+  ])(
+    'a request that is %s changes no other line or id',
+    async (_case, batches) => {
+      expect(await faultsOf(() => batches)).toEqual([])
+    }
+  )
+
+  test('each request keeps its own line and id (seeded)', async () => {
+    const faults = await faultsOf(seed => {
+      const { pick, upTo } = seededRandom(seed)
+      return Array.from({ length: 6 }, () =>
+        Array.from({ length: 1 + upTo(4) }, () => pick(PATHS))
+      )
+    })
+    expect(faults).toEqual([])
+  })
+
+  test('a request to a later module takes no line from the first one', async () => {
+    const { memory, plugin } = memoryPlugin()
+    const app = assigning({ 'x-frame-options': 'DENY' })(new Elysia())
+      .use(new Elysia().use(plugin()).get('/users', () => 'users'))
+      .use(new Elysia().use(plugin()).get('/orders', () => 'orders'))
+
+    await app.handle(new Request('http://localhost/orders'))
+    await app.handle(new Request('http://localhost/users'))
+    await waitFor(() => memory.records.length >= 2)
+
+    expect(memory.records.map(({ path }) => path)).toEqual([
+      '/orders',
+      '/users'
+    ])
+  })
+})
+
+test.each(layouts)(
+  'a header added later through the object a hook kept reaches the client (%s)',
+  async (_layout, build) => {
+    const kept = new WeakMap<Request, Record<string, string | number>>()
+    const { memory, plugin } = memoryPlugin()
+    const app = build({
+      before: root =>
+        root.onRequest(({ request, set }) => {
+          set.headers['x-frame-options'] = 'DENY'
+          kept.set(request, set.headers)
+        }),
+      plugin,
+      routes: module =>
+        module.get('/', ({ request }) => {
+          Object.assign(kept.get(request) ?? {}, {
+            'server-timing': 'db;dur=1'
+          })
+          return 'ok'
+        })
+    })
+
+    const { headers } = await app.handle(new Request('http://localhost/'))
+    const line = await memory.waitFor(({ status: code }) => code === 200)
+
+    expect(headers.get('x-frame-options')).toBe('DENY')
+    expect(headers.get('server-timing')).toBe('db;dur=1')
+    expect(headers.get('x-request-id')).toBe(line.requestId ?? '')
+  }
+)
