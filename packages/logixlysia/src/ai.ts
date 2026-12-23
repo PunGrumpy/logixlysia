@@ -373,9 +373,6 @@ const PRICE_RATES = ['input', 'output', 'cacheRead', 'cacheWrite'] as const
 
 type PriceRate = (typeof PRICE_RATES)[number]
 
-const isPriceRate = (key: string): key is PriceRate =>
-  (PRICE_RATES as readonly string[]).includes(key)
-
 const invalidAIConfig = (detail: string): never => {
   throw new Error(`logixlysia: invalid aiMiddleware config — ${detail}`)
 }
@@ -384,14 +381,8 @@ const describeType = (value: unknown): string => {
   if (value === null) {
     return 'null'
   }
-  if (Array.isArray(value)) {
-    return 'array'
-  }
-  return typeof value
+  return Array.isArray(value) ? 'array' : typeof value
 }
-
-const describeRate = (value: unknown): string =>
-  typeof value === 'string' ? `'${value}'` : String(value)
 
 const checkPrice = (modelId: string, entry: unknown): AIModelPrice => {
   const label = `prices['${modelId}']`
@@ -401,7 +392,7 @@ const checkPrice = (modelId: string, entry: unknown): AIModelPrice => {
     )
   }
   for (const key of Object.keys(entry)) {
-    if (!isPriceRate(key)) {
+    if (!PRICE_RATES.includes(key as PriceRate)) {
       invalidAIConfig(
         `${label} has an unknown rate '${key}'; the rates are input, output, cacheRead and cacheWrite`
       )
@@ -415,8 +406,9 @@ const checkPrice = (modelId: string, entry: unknown): AIModelPrice => {
       continue
     }
     if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+      const given = typeof value === 'string' ? `'${value}'` : String(value)
       return invalidAIConfig(
-        `${label}.${rate} must be a finite number at or above 0, got ${describeRate(value)}`
+        `${label}.${rate} must be a finite number at or above 0, got ${given}`
       )
     }
     price[rate] = value
@@ -450,22 +442,6 @@ const tokenCount = (value: unknown): number | undefined =>
     ? value
     : undefined
 
-const uncachedInput = (
-  usage: AIUsage,
-  cacheRead: number | undefined,
-  cacheWrite: number | undefined
-): number | undefined => {
-  const noCache = tokenCount(usage.inputTokens.noCache)
-  if (noCache !== undefined) {
-    return noCache
-  }
-  const total = tokenCount(usage.inputTokens.total)
-  if (total === undefined) {
-    return
-  }
-  return Math.max(total - (cacheRead ?? 0) - (cacheWrite ?? 0), 0)
-}
-
 const callCost = (
   prices: Record<string, AIModelPrice> | undefined,
   modelId: string,
@@ -474,19 +450,20 @@ const callCost = (
   if (!(prices && Object.hasOwn(prices, modelId))) {
     return
   }
-  const price = prices[modelId]
   const cacheRead = tokenCount(usage.inputTokens.cacheRead)
   const cacheWrite = tokenCount(usage.inputTokens.cacheWrite)
   const output = tokenCount(usage.outputTokens.total)
-  const uncached = uncachedInput(usage, cacheRead, cacheWrite)
-  if (
-    uncached === undefined &&
-    cacheRead === undefined &&
-    cacheWrite === undefined &&
-    output === undefined
-  ) {
+  let uncached = tokenCount(usage.inputTokens.noCache)
+  if (uncached === undefined) {
+    const total = tokenCount(usage.inputTokens.total)
+    uncached =
+      total && Math.max(total - (cacheRead ?? 0) - (cacheWrite ?? 0), 0)
+  }
+  const counts = [uncached, cacheRead, cacheWrite, output]
+  if (counts.every(count => count === undefined)) {
     return
   }
+  const price = prices[modelId]
   const cost =
     ((uncached ?? 0) * price.input +
       (cacheRead ?? 0) * (price.cacheRead ?? price.input) +
