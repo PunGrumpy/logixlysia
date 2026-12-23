@@ -1432,7 +1432,9 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     const { headers, status, statusText } = response
     let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
     try {
-      reader = readerOf(source, request, record)
+      reader = request.signal.aborted
+        ? undefined
+        : readerOf(source, request, record)
     } catch (error) {
       // A file is opened here. When that fails nothing can read the stream any
       // more, so the request fails with it and the server answers 500.
@@ -1483,14 +1485,16 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
         const { returned } = record
         record.returned = undefined
         // The runtime neither reads nor cancels the body of a HEAD response, so
-        // waiting for its end would leave the request without a line.
+        // waiting for its end would leave the request without a line. Bun 1.3
+        // does the same once the client has left.
         const sendsBody = request.method !== 'HEAD'
         if (
           sendsBody &&
           record.phase === 'streaming' &&
           (record.streamPulled ||
             (buildsSseBeforePull && isEventStream(response))) &&
-          record.error === undefined
+          record.error === undefined &&
+          !request.signal.aborted
         ) {
           // The body is still being produced; the stream wrapper finishes it.
           // A recorded error means Elysia failed to build the stream after
