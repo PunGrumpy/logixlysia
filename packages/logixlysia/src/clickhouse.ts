@@ -6,11 +6,7 @@ import {
   stripTrailingSlashes,
   transportError
 } from './adapters/shared'
-import type {
-  AdapterTransport,
-  BatchTransportOptions,
-  LogEntry
-} from './adapters/shared'
+import type { AdapterTransport, BatchTransportOptions } from './adapters/shared'
 
 const DEFAULT_URL = 'http://localhost:8123'
 const IDENTIFIER = /^[A-Za-z0-9_]+$/u
@@ -85,22 +81,6 @@ const booleanOption = (name: string, value: unknown): boolean | undefined => {
   )
 }
 
-const toRow = (entry: LogEntry): string => {
-  // `Object.fromEntries` defines own properties, so a `__proto__` key is kept.
-  const attributes = Object.fromEntries(
-    Object.entries(flattenMeta(entry.meta)).map(([key, value]) => [
-      key,
-      String(value)
-    ])
-  )
-  return JSON.stringify({
-    attributes,
-    level: entry.level,
-    message: defaultBody(entry),
-    timestamp: entry.timestamp.toISOString()
-  })
-}
-
 /**
  * Creates a transport that inserts logs into a ClickHouse table over the HTTP
  * interface using `JSONEachRow`. Rows carry `timestamp`, `level`, `message`,
@@ -144,7 +124,21 @@ export const createClickHouseTransport = (
   }
 
   return createAdapterTransport({
-    encode: entry => ({ text: toRow(entry) }),
+    encode: entry => ({
+      text: JSON.stringify({
+        // `Object.fromEntries` defines own properties, so a `__proto__` key is
+        // kept.
+        attributes: Object.fromEntries(
+          Object.entries(flattenMeta(entry.meta)).map(([key, value]) => [
+            key,
+            String(value)
+          ])
+        ),
+        level: entry.level,
+        message: defaultBody(entry),
+        timestamp: entry.timestamp.toISOString()
+      })
+    }),
     headers: {
       'Content-Type': 'application/json',
       ...(username && { 'X-ClickHouse-User': username }),
