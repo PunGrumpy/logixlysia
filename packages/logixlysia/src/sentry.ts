@@ -25,8 +25,6 @@ import { onlyReads } from './utils/shared-text'
 import { frameLines } from './utils/stack'
 
 const MILLIS_PER_SECOND = 1000
-const TRACE_ID_BYTES = 16
-const SPAN_ID_BYTES = 8
 const SERVER_ERROR_MIN = 500
 // V8 and Bun print `at fn (file:line:col)`, or `at file:line:col` without a
 // name; V8 puts `async ` before both. In `at async (file:line:col)` the function
@@ -96,15 +94,8 @@ const toSentryAttribute = (value: FlatValue): SentryAttribute => {
   return { type: 'string', value }
 }
 
-const randomHex = (byteCount: number): string => {
-  const bytes = new Uint8Array(byteCount)
-  crypto.getRandomValues(bytes)
-  let hex = ''
-  for (const byte of bytes) {
-    hex += byte.toString(16).padStart(2, '0')
-  }
-  return hex
-}
+/** An event or trace id, 32 hex characters. The last 16 make a span id. */
+const randomId = (): string => crypto.randomUUID().replaceAll('-', '')
 
 interface SentryFrame {
   colno: number
@@ -265,7 +256,7 @@ export const createSentryTransport = (
   const eventRelease = release ?? options.tags?.['sentry.release']
 
   const eventEnvelope = (entry: LogEntry): string => {
-    const eventId = crypto.randomUUID().replaceAll('-', '')
+    const eventId = randomId()
     const frames = parseStack(entry.meta.error)
     const method = stringAt(entry.meta, 'request.method')
     const url = stringAt(entry.meta, 'request.url')
@@ -303,7 +294,7 @@ export const createSentryTransport = (
       ...(traceId && {
         contexts: {
           trace: {
-            span_id: spanId ?? randomHex(SPAN_ID_BYTES),
+            span_id: spanId ?? randomId().slice(16),
             trace_id: traceId
           }
         }
@@ -344,7 +335,7 @@ export const createSentryTransport = (
         body: defaultBody(entry),
         level: SENTRY_LEVEL[entry.level],
         timestamp: entry.timestamp.getTime() / MILLIS_PER_SECOND,
-        trace_id: traceId ?? randomHex(TRACE_ID_BYTES),
+        trace_id: traceId ?? randomId(),
         ...(traceId && spanId && { span_id: spanId })
       })
     }
