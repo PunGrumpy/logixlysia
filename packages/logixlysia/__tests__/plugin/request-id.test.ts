@@ -31,6 +31,27 @@ const capture = () => {
   return { config, records }
 }
 
+const thisFile = () => Bun.file(import.meta.path)
+
+/** What a client gets from the handler, without the plugin when no config is given. */
+const answerOf = async (handler: () => unknown, config?: Options['config']) => {
+  const app = new Elysia()
+  if (config) {
+    app.use(logixlysia({ config }))
+  }
+  app.get('/', handler).listen(0)
+  try {
+    const response = await fetch(new URL('/', app.server?.url))
+    return {
+      body: await response.text(),
+      status: response.status,
+      type: response.headers.get('content-type')
+    }
+  } finally {
+    await app.stop(true)
+  }
+}
+
 describe('request ID plugin integration', () => {
   test('auto-merges requestId into log context', async () => {
     const transport = mock<
@@ -453,6 +474,26 @@ describe('request ID plugin integration', () => {
       await app.handle(clientRequest('/s'))
 
       expect(records.at(-1)?.meta?.context?.requestId).toBe('client-abc')
+    })
+  })
+
+  describe('reaches the client as it does without the plugin', () => {
+    // The docs tell apps to return these.
+    test.each<[string, () => unknown]>([
+      ['a text', () => 'hi'],
+      [
+        'a Response with a content-type of its own',
+        () =>
+          new Response('<p>hi</p>', {
+            headers: { 'content-type': 'text/html' }
+          })
+      ],
+      ['a file', thisFile],
+      ['a part of a file', () => thisFile().slice(0, 1024)]
+    ])('%s', async (_name, handler) => {
+      expect(await answerOf(handler, capture().config)).toEqual(
+        await answerOf(handler)
+      )
     })
   })
 })
