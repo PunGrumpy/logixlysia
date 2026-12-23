@@ -181,15 +181,21 @@ describe('one headers object assigned from every request before the plugin', () 
   })
 })
 
-test.each(layouts)(
-  'a header added later through the object a hook kept reaches the client (%s)',
-  async (_layout, build) => {
+test.each(
+  layouts.flatMap(([layout, build]) =>
+    [{}, { 'X-Request-Id': 'from-the-app' }].map(
+      own => [layout, own, build] as const
+    )
+  )
+)(
+  'a header added later through the object a hook kept reaches the client (%s, %j)',
+  async (_layout, own, build) => {
     const kept = new WeakMap<Request, Record<string, string | number>>()
     const { memory, plugin } = memoryPlugin()
     const app = build({
       before: root =>
         root.onRequest(({ request, set }) => {
-          set.headers['x-frame-options'] = 'DENY'
+          Object.assign(set.headers, { 'x-frame-options': 'DENY', ...own })
           kept.set(request, set.headers)
         }),
       plugin,

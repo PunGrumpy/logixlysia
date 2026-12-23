@@ -19,11 +19,7 @@ import {
 } from './context/storage'
 import { startServer } from './extensions'
 import { platformWaitUntil } from './helpers/platform-wait-until'
-import {
-  fileAnswer,
-  holdsStoredBody,
-  withoutPath
-} from './helpers/served-file'
+import { fileAnswer, holdsStoredBody, withoutPath } from './helpers/served-file'
 import {
   getStatusCode,
   asStatusResponse,
@@ -237,28 +233,31 @@ const withRequestId = (
   return { ...headers, [header]: id }
 }
 
+/** The dispatch whose request id a headers object holds. */
+const idHolders = new WeakMap<ResponseSet['headers'], ResponseSet>()
+
 /**
  * Puts the request id on `set.headers` as the request starts. In place, because
  * a hook may have kept the object to add a header later. On a copy when it is
- * one the app assigned: a `Headers`, or an object that holds the id of another
- * request. The copy of a frozen object is frozen, so that a later write to it
- * fails as it does without the plugin.
+ * a `Headers`, or an object that holds the id of another request because the
+ * app shares it. The copy of a frozen object is frozen, so that a later write
+ * to it fails as it does without the plugin.
  */
 const addRequestIdHeader = (
   set: ResponseSet,
   choice: ChosenRequestId
 ): void => {
   const { headers } = set
-  const current = headers?.[choice.header]
-  if (current === choice.id) {
+  if (headers?.[choice.header] === choice.id) {
     return
   }
   if (
     headers &&
-    current === undefined &&
+    (idHolders.get(headers) ?? set) === set &&
     !(headers instanceof Headers) &&
     Reflect.set(headers, choice.header, choice.id)
   ) {
+    idHolders.set(headers, set)
     return
   }
   const copy = withRequestId(headers, choice)
@@ -723,8 +722,8 @@ const readableResponseHeaders = (
     for (const [name, value] of written) {
       const key = name.toLowerCase()
       if (key === 'set-cookie') {
-        // Next to a cookie of the `Response`, Elysia sends only a string, and
-        // only under the lower-case name.
+        // Next to a cookie of the `Response`, Elysia 1.4 sends only a string,
+        // and only under the lower-case name.
         if (!hasOwnCookies || (name === key && typeof value === 'string')) {
           cookies.push(...[value].flat().map(String))
         }
