@@ -1,6 +1,11 @@
-import { readOrUnserializable, UNSERIALIZABLE_TEXT } from './unserializable'
+import {
+  DEPTH_TEXT,
+  readOrUnserializable,
+  UNSERIALIZABLE_TEXT
+} from './unserializable'
 
-const MAX_COPY_DEPTH = 64
+/** A sink prints 64 levels, and starts to count at a field of the context. */
+const MAX_COPY_DEPTH = 72
 
 /** A built-in with nothing of its own, such as a `toJSON`, that a copy would lose. */
 const isBare = (value: object, prototype: object): boolean =>
@@ -19,8 +24,11 @@ const copyValue = (
   copies: Map<object, unknown>,
   depth: number
 ): unknown => {
-  if (typeof value !== 'object' || value === null || depth >= MAX_COPY_DEPTH) {
+  if (typeof value !== 'object' || value === null) {
     return value
+  }
+  if (depth >= MAX_COPY_DEPTH) {
+    return DEPTH_TEXT
   }
   const known = copies.get(value)
   if (known !== undefined) {
