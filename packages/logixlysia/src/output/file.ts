@@ -4,7 +4,7 @@ import type { PrecomputedLogParts } from '../logger/create-logger'
 import type { LoggedRequest } from '../utils/redact'
 import { createErrorReporter, reportFormatError } from '../utils/report'
 import { sanitizeLogText } from '../utils/sanitize'
-import { getFileSink } from './file-sink'
+import { closeAllFileSinks, getFileSink } from './file-sink'
 import { formatJsonLine } from './json-line'
 
 const reportFileError = createErrorReporter(
@@ -90,4 +90,11 @@ export const logToFile = async (input: LogToFileInput): Promise<void> => {
     report(error, config?.onError)
     throw error
   }
+}
+
+/** A network disk may report a lost write only when its file is closed. */
+export const closeLogFiles = (options: Options): Promise<void> => {
+  const onCloseError = (error: unknown): void =>
+    reportFileError(error, options.config?.onError)
+  return closeAllFileSinks(onCloseError)
 }

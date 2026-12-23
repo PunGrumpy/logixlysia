@@ -1,7 +1,8 @@
 import type { Options, SinkErrorContext } from '../interfaces'
 import { runHook } from '../utils/hook'
 import { printFailure } from '../utils/report'
-import { closeAllFileSinks, flushAllFileSinks } from './file-sink'
+import { closeLogFiles } from './file'
+import { flushAllFileSinks } from './file-sink'
 import {
   closeTransports,
   flushTransports,
@@ -83,7 +84,7 @@ export const shutdownWithin = async (
     if (close) {
       await Promise.allSettled([
         closeTransports(options, deadline.signal),
-        untilSettledOrAborted(closeAllFileSinks(), deadline.signal)
+        untilSettledOrAborted(closeLogFiles(options), deadline.signal)
       ])
     }
   } finally {

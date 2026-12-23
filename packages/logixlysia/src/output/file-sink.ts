@@ -422,8 +422,16 @@ export const flushAllFileSinks = async (): Promise<void> => {
   )
 }
 
-export const closeAllFileSinks = async (): Promise<void> => {
-  await Promise.allSettled(
-    [...new Set(sinks.values())].map(sink => sink.close())
+export const closeAllFileSinks = async (
+  onError?: (error: unknown) => void
+): Promise<void> => {
+  await Promise.all(
+    [...new Set(sinks.values())].map(async sink => {
+      try {
+        await sink.close()
+      } catch (error) {
+        onError?.(error)
+      }
+    })
   )
 }
