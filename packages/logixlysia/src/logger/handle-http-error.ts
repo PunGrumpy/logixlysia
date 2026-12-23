@@ -8,24 +8,21 @@ import type { FormatContext } from './create-logger'
 import { emit, isSuppressed } from './emit'
 import type { Sinks } from './emit'
 
-const ownStatus = (value: unknown): number | undefined => {
+const errorStatus = (error: unknown): number => {
+  const response = asStatusResponse(error)
+  if (response) {
+    return response.code
+  }
   try {
     const status =
-      typeof value === 'object' && value !== null && 'status' in value
-        ? value.status
+      typeof error === 'object' && error !== null && 'status' in error
+        ? error.status
         : undefined
-    return typeof status === 'number' ? status : undefined
+    return typeof status === 'number' ? status : 500
   } catch {
     // A thrown value that cannot be read has no status of its own.
+    return 500
   }
-}
-
-export const errorStatus = (error: unknown): number => {
-  const statusResponse = asStatusResponse(error)
-  if (statusResponse) {
-    return statusResponse.code
-  }
-  return ownStatus(error) ?? 500
 }
 
 export const handleHttpError = (
@@ -55,12 +52,9 @@ export const handleHttpError = (
       config?.logErrorPayload === true,
       config?.autoRedact === true
     )
-
-    const data: Record<string, unknown> = { error: safeError, message, status }
-
     emit({
       contextStore,
-      data,
+      data: { error: safeError, message, status },
       formatContext,
       level,
       options,
