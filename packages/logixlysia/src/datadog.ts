@@ -167,22 +167,18 @@ const NOT_A_SITE_PREFIX = /^(?:app|http-intake\.logs)\./iu
 const isSite = (value: string): boolean =>
   SITE_HOSTNAME.test(value) && !NOT_A_SITE_PREFIX.test(value)
 
-// Only a value that passes isSite is quoted back, so the message never
-// carries the credentials, path or query a pasted URL can hold.
-const guessSite = (value: string): string | undefined => {
-  const trimmed = value.trim()
-  const host = tryParseUrl(
-    trimmed.includes('://') ? trimmed : `https://${trimmed}`
-  )?.hostname.replace(NOT_A_SITE_PREFIX, '')
-  return host && isSite(host) ? host : undefined
-}
-
-const checkSite = (site: string): string => {
-  if (isSite(site)) {
-    return site
+const checkSite = (value: string): string => {
+  if (isSite(value)) {
+    return value
   }
-  const guess = guessSite(site)
-  const hint = guess ? ` Did you mean '${guess}'?` : ''
+  const trimmed = value.trim()
+  const url = tryParseUrl(
+    trimmed.includes('://') ? trimmed : `https://${trimmed}`
+  )
+  const guess = url?.hostname.replace(NOT_A_SITE_PREFIX, '') ?? ''
+  // Only a value that passes isSite is quoted back, so the message never
+  // carries the credentials, path or query a pasted URL can hold.
+  const hint = isSite(guess) ? ` Did you mean '${guess}'?` : ''
   throw transportError(
     'Datadog',
     `site (DD_SITE) must be a Datadog site hostname without a scheme, a path, a port or an 'app.' prefix, such as 'datadoghq.com' or 'datadoghq.eu'.${hint}`
