@@ -1774,7 +1774,6 @@ const maskPathParameters = (
   keys?: readonly string[]
 ): string => {
   const [base, ...parameters] = segment.split(';')
-  let changed = false
   const masked = parameters.map(parameter => {
     const equals = parameter.indexOf('=')
     if (
@@ -1782,12 +1781,11 @@ const maskPathParameters = (
       equals < parameter.length - 1 &&
       isSensitiveQueryName(parameter.slice(0, equals), keys)
     ) {
-      changed = true
       return `${parameter.slice(0, equals + 1)}${REDACTED_TEXT}`
     }
     return parameter
   })
-  return changed ? [base, ...masked].join(';') : segment
+  return [base, ...masked].join(';')
 }
 
 const PATH_END_REGEX = /[?#]/u
@@ -1807,17 +1805,13 @@ const maskPathParametersInPath = (
   const path = pathEnd === -1 ? url : url.slice(0, pathEnd)
   const masked = path
     .split('/')
-    .map(segment =>
-      segment.includes(';') ? maskPathParameters(segment, keys) : segment
-    )
+    .map(segment => maskPathParameters(segment, keys))
     .join('/')
-  return masked === path ? url : `${masked}${url.slice(path.length)}`
+  return `${masked}${url.slice(path.length)}`
 }
 
 const redactPathSegment = (segment: string, rules?: RedactRules): string => {
-  const raw = segment.includes(';')
-    ? maskPathParameters(segment, rules?.keys)
-    : segment
+  const raw = maskPathParameters(segment, rules?.keys)
   const decoded = decodeOrRaw(raw)
   const redacted = redactText(decoded, rules)
   if (decoded === raw) {
@@ -1829,9 +1823,7 @@ const redactPathSegment = (segment: string, rules?: RedactRules): string => {
 const redactRequestUrl = (urlString: string, rules?: RedactRules): string => {
   try {
     const u = new URL(urlString)
-    if (u.username !== '') {
-      u.username = redactUrlAuthoritySegment(u.username, rules)
-    }
+    u.username = redactUrlAuthoritySegment(u.username, rules)
     if (u.password !== '') {
       u.password = URL_SAFE_REDACT
     }
