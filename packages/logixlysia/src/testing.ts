@@ -94,6 +94,7 @@ export interface MemoryTransport extends Transport {
   ) => Promise<MemoryRecord>
 }
 
+// Not with `URL.canParse()`: once it is hot, Node 22 refuses a host like `münchen.de`.
 const pathnameOf = (url: string): string => {
   try {
     return new URL(url, PLACEHOLDER_ORIGIN).pathname
@@ -126,9 +127,8 @@ const toMemoryRecord = (
   const meta = snapshotMeta(rawMeta ?? {})
   const { context, durationMs, error, request, status } = meta
   const plainContext = isRecord(context) ? context : {}
-  const requestInfo = isRecord(request) ? request : {}
-  const { method, route, url } = requestInfo
   const { requestId } = plainContext
+  const { method, route, url } = isRecord(request) ? request : {}
 
   return {
     context: plainContext,
@@ -150,10 +150,7 @@ const toMemoryRecord = (
 }
 
 const describeRecord = (record: MemoryRecord): string => {
-  const request =
-    record.method === undefined && record.path === undefined
-      ? ''
-      : ` ${record.method ?? ''} ${record.path ?? ''}`.trimEnd()
+  const request = ` ${record.method ?? ''} ${record.path ?? ''}`.trimEnd()
   const status = record.status === undefined ? '' : ` ${record.status}`
   const text = record.message ? ` ${JSON.stringify(record.message)}` : ''
   return `${record.level}${request}${status}${text}`
@@ -164,26 +161,11 @@ const describeSeen = (records: readonly MemoryRecord[]): string => {
     return 'no records were logged'
   }
   const shown = records.slice(-MAX_LISTED_RECORDS)
-  const omitted = records.length - shown.length
+  const count = `${records.length} record${records.length === 1 ? '' : 's'} seen`
+  const cut =
+    shown.length < records.length ? ` (last ${shown.length} shown)` : ''
   const lines = shown.map(record => `  ${describeRecord(record)}`)
-  const heading = `${records.length} record${records.length === 1 ? '' : 's'} seen${omitted > 0 ? ` (last ${shown.length} shown)` : ''}:`
-  return [heading, ...lines].join('\n')
-}
-
-interface Waiter {
-  predicate: (record: MemoryRecord) => boolean
-  reject: (reason: unknown) => void
-  resolve: (record: MemoryRecord) => void
-  timer: ReturnType<typeof setTimeout>
-}
-
-const requirePositiveInteger = (name: string, value: number): number => {
-  if (!Number.isInteger(value) || value < 1) {
-    throw new Error(
-      `[logixlysia] createMemoryTransport: ${name} must be a positive integer, got ${value}`
-    )
-  }
-  return value
+  return [`${count}${cut}:`, ...lines].join('\n')
 }
 
 /**
@@ -196,108 +178,89 @@ const requirePositiveInteger = (name: string, value: number): number => {
 export const createMemoryTransport = (
   options: MemoryTransportOptions = {}
 ): MemoryTransport => {
-  const maxRecords = requirePositiveInteger(
-    'maxRecords',
-    options.maxRecords ?? DEFAULT_MAX_RECORDS
-  )
+  const maxRecords = options.maxRecords ?? DEFAULT_MAX_RECORDS
+  if (!Number.isInteger(maxRecords) || maxRecords < 1) {
+    throw new Error(
+      `[logixlysia] createMemoryTransport: maxRecords must be a positive integer, got ${maxRecords}`
+    )
+  }
+  // Once full, the slots are written in a circle, so a record costs the same
+  // however many are kept.
   let slots: MemoryRecord[] = []
-  let oldest = 0
-  const waiters = new Set<Waiter>()
+  let next = 0
+  const waiters = new Set<(record: MemoryRecord) => void>()
 
-  const readKept = (): MemoryRecord[] => {
-    const records: MemoryRecord[] = []
-    for (let index = 0; index < slots.length; index += 1) {
-      records.push(slots[(oldest + index) % slots.length])
-    }
-    return records
-  }
+  const readKept = (): MemoryRecord[] => [
+    ...slots.slice(next),
+    ...slots.slice(0, next)
+  ]
 
-  const settleWaiter = (waiter: Waiter): void => {
-    clearTimeout(waiter.timer)
-    waiters.delete(waiter)
-  }
-
-  const offer = (record: MemoryRecord): void => {
-    for (const waiter of waiters) {
-      try {
-        if (!waiter.predicate(record)) {
-          continue
-        }
-        settleWaiter(waiter)
-        waiter.resolve(record)
-      } catch (error) {
-        settleWaiter(waiter)
-        waiter.reject(error)
+  return {
+    clear: () => {
+      slots = []
+      next = 0
+    },
+    filter: predicate => readKept().filter(predicate),
+    find: predicate => readKept().find(predicate),
+    last: () => slots.at(next - 1),
+    log: (level, message, meta, details) => {
+      const record = toMemoryRecord(level, message, meta, details)
+      slots[next] = record
+      next = (next + 1) % maxRecords
+      for (const offer of waiters) {
+        offer(record)
       }
-    }
-  }
-
-  const waitFor: MemoryTransport['waitFor'] = (predicate, waitOptions) => {
-    const timeoutMs = waitOptions?.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS
-    if (
-      Number.isNaN(timeoutMs) ||
-      timeoutMs < 0 ||
-      timeoutMs > MAX_TIMER_DELAY_MS
-    ) {
-      return Promise.reject(
-        new Error(
-          `[logixlysia] memory transport: timeoutMs must be from 0 to ${MAX_TIMER_DELAY_MS}, got ${timeoutMs}`
+    },
+    get records() {
+      return readKept()
+    },
+    waitFor: (predicate, waitOptions) => {
+      const timeoutMs = waitOptions?.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS
+      if (
+        Number.isNaN(timeoutMs) ||
+        timeoutMs < 0 ||
+        timeoutMs > MAX_TIMER_DELAY_MS
+      ) {
+        return Promise.reject(
+          new Error(
+            `[logixlysia] memory transport: timeoutMs must be from 0 to ${MAX_TIMER_DELAY_MS}, got ${timeoutMs}`
+          )
         )
-      )
-    }
-    const { promise, reject, resolve }: PromiseWithResolvers<MemoryRecord> =
-      Promise.withResolvers()
-    try {
-      const existing = readKept().find(predicate)
-      if (existing) {
-        resolve(existing)
+      }
+      const { promise, reject, resolve }: PromiseWithResolvers<MemoryRecord> =
+        Promise.withResolvers()
+      try {
+        const kept = readKept().find(predicate)
+        if (kept) {
+          resolve(kept)
+          return promise
+        }
+      } catch (error) {
+        reject(error)
         return promise
       }
-    } catch (error) {
-      reject(error)
-      return promise
-    }
-    const waiter: Waiter = {
-      predicate,
-      reject,
-      resolve,
-      timer: setTimeout(() => {
-        waiters.delete(waiter)
+      const offer = (record: MemoryRecord): void => {
+        try {
+          if (!predicate(record)) {
+            return
+          }
+          resolve(record)
+        } catch (error) {
+          reject(error)
+        }
+        clearTimeout(timer)
+        waiters.delete(offer)
+      }
+      const timer = setTimeout(() => {
+        waiters.delete(offer)
         reject(
           new Error(
             `[logixlysia] memory transport: no record matched within ${timeoutMs}ms; ${describeSeen(readKept())}`
           )
         )
       }, timeoutMs)
+      waiters.add(offer)
+      return promise
     }
-    waiters.add(waiter)
-    return promise
-  }
-
-  return {
-    clear: () => {
-      slots = []
-      oldest = 0
-    },
-    filter: predicate => readKept().filter(predicate),
-    find: predicate => readKept().find(predicate),
-    last: () =>
-      slots.length === 0
-        ? undefined
-        : slots[(oldest + slots.length - 1) % slots.length],
-    log: (level, message, meta, details) => {
-      const record = toMemoryRecord(level, message, meta, details)
-      if (slots.length < maxRecords) {
-        slots.push(record)
-      } else {
-        slots[oldest] = record
-        oldest = (oldest + 1) % maxRecords
-      }
-      offer(record)
-    },
-    get records() {
-      return readKept()
-    },
-    waitFor
   }
 }
