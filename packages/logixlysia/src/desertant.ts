@@ -1,5 +1,4 @@
-import type { AdapterTransport } from './adapters/shared'
-import type { LogDetails, LogLevel, Transport } from './interfaces'
+import type { LogLevel, Transport } from './interfaces'
 import { entryTime } from './utils/entry-time'
 import { runHook } from './utils/hook'
 import { createThrottle, printFailure } from './utils/report'
@@ -129,26 +128,6 @@ interface QueuedRecord {
   time: Date
 }
 
-const resolveRedactor = (
-  source: NeuralRedactorSource
-): Promise<NeuralRedactor> => {
-  try {
-    return Promise.resolve(typeof source === 'function' ? source() : source)
-  } catch (error) {
-    return Promise.reject(error)
-  }
-}
-
-const loadRedactorOnce = (
-  source: NeuralRedactorSource
-): (() => Promise<NeuralRedactor>) => {
-  let cached: Promise<NeuralRedactor> | undefined
-  return () => {
-    cached ??= resolveRedactor(source)
-    return cached
-  }
-}
-
 type Redact = (text: string) => Promise<string>
 
 /** Sends the texts of one record to the model, a few at a time. */
@@ -177,16 +156,6 @@ const createRedact = (
       waiting.shift()?.()
     }
   }
-}
-
-const withCallGroup = <T>(
-  redactor: NeuralRedactor,
-  body: (group?: string) => Promise<T>
-): Promise<T> => {
-  if (redactor.withCallGroup === undefined) {
-    return body()
-  }
-  return redactor.withCallGroup(group => body(group))
 }
 
 /** Redacts one value of an object. `jsonOf` is the object whose `toJSON` returned it. */
@@ -347,50 +316,11 @@ const redactMeta = (
   return copyRecord(Object.entries(meta))(walkInside(new Set([meta]), 1))
 }
 
-interface Queue {
-  drain: () => Promise<void>
-  push: (task: () => Promise<void>) => boolean
-  /** Records accepted and not yet delivered or dropped. */
-  size: () => number
-}
-
-const createQueue = (maxQueue: number): Queue => {
-  let tail: Promise<void> = Promise.resolve()
-  let pending = 0
-
-  const runAfter = async (
-    prior: Promise<void>,
-    task: () => Promise<void>
-  ): Promise<void> => {
-    try {
-      await prior
-      await task()
-    } finally {
-      pending -= 1
-    }
-  }
-
-  return {
-    drain: () => tail,
-    push: (task: () => Promise<void>): boolean => {
-      if (pending >= maxQueue) {
-        return false
-      }
-      pending += 1
-      tail = runAfter(tail, task)
-      return true
-    },
-    size: () => pending
-  }
-}
-
 const queueFullMessage = (maxQueue: number): string =>
   `[logixlysia] desertant: ${maxQueue} records already awaiting redaction; record dropped`
 
 type FailureKind = 'delivery' | 'load' | 'queue-full' | 'redaction'
 
-// loadRedactorOnce keeps a rejected load, so a model that failed to load stays
-// failed for the life of the transport.
 const FAILURE_DESCRIPTIONS = {
   delivery: 'the wrapped transport failed to deliver a record',
   load: {
@@ -483,11 +413,16 @@ export const withRedaction = (
     onFailure = 'drop'
   } = options
 
-  const getRedactor = loadRedactorOnce(source)
-  const queue = createQueue(maxQueue)
   let closed = false
   /** Set when a close gave up on the records still waiting for the model. */
   let abandoned = false
+  /** Kept when it rejects too: a load that fails is not retried. */
+  let loading: Promise<NeuralRedactor> | undefined
+  /** Records accepted and not yet delivered or dropped. */
+  let pending = 0
+  /** Settles when the last of them is. */
+  let tail: Promise<void> = Promise.resolve()
+  const deliveries = new Set<Promise<void>>()
   const printsAreDue: Record<FailureKind, () => boolean> = {
     delivery: createThrottle(),
     load: createThrottle(),
@@ -514,54 +449,42 @@ export const withRedaction = (
     runHook(() => onDropped?.({ count, reason }))
   }
 
-  const pendingDeliveries = new Set<Promise<void>>()
-
-  const track = async (
-    delivery: Promise<void>,
-    release: () => void
-  ): Promise<void> => {
+  const track = async (sent: Promise<void>): Promise<void> => {
+    // Not `sent` itself: a lazy thenable sends again when it is awaited again.
+    const { promise: delivery, resolve }: PromiseWithResolvers<void> =
+      Promise.withResolvers()
+    deliveries.add(delivery)
     try {
-      await delivery
+      await sent
     } catch (error) {
       report('delivery', error)
-    } finally {
-      release()
     }
+    deliveries.delete(delivery)
+    resolve()
   }
 
   // A batching transport returns its whole send from log(); awaiting it here
   // would stall redaction of every later record behind one network round trip.
-  const deliver = (
-    level: LogLevel,
-    message: string,
-    meta: Record<string, unknown> | undefined,
-    time: Date
-  ): void => {
-    const result = transport.log(level, message, meta, { time })
-    if (result === undefined || result === null) {
-      return
+  const deliver = ({ level, message, meta, time }: QueuedRecord): void => {
+    try {
+      const sent = transport.log(level, message, meta, { time })
+      if (sent) {
+        track(sent)
+      }
+    } catch (error) {
+      report('delivery', error)
     }
-    const tracked: Promise<void> = track(Promise.resolve(result), () => {
-      pendingDeliveries.delete(tracked)
-    })
-    pendingDeliveries.add(tracked)
   }
 
   const waitForDeliveries = async (): Promise<void> => {
-    await Promise.allSettled(pendingDeliveries)
-  }
-
-  const settleDeliveries = async (): Promise<void> => {
-    await queue.drain()
-    await waitForDeliveries()
+    await Promise.all(deliveries)
   }
 
   const redactRecord = async (
     redactor: NeuralRedactor,
-    message: string,
-    meta: Record<string, unknown> | undefined,
+    { message, meta }: QueuedRecord,
     group?: string
-  ): Promise<{ message: string; meta?: Record<string, unknown> }> => {
+  ): Promise<Pick<QueuedRecord, 'message' | 'meta'>> => {
     const redact = createRedact(redactor, { group, labels, minimumConfidence })
     return {
       message: await redact(message),
@@ -572,123 +495,84 @@ export const withRedaction = (
     }
   }
 
-  const deliverRecord = (record: QueuedRecord): void => {
-    try {
-      deliver(record.level, record.message, record.meta, record.time)
-    } catch (error) {
-      report('delivery', error)
-    }
-  }
-
-  const failRecord = (
-    kind: 'load' | 'redaction',
-    error: unknown,
-    record: QueuedRecord
-  ): void => {
-    if (abandoned) {
-      return
-    }
-    report(kind, error)
-    if (onFailure === 'forward') {
-      deliverRecord(record)
-      return
-    }
-    notifyDropped('redaction-failed')
-  }
+  const load = async (): Promise<NeuralRedactor> =>
+    await (typeof source === 'function' ? source() : source)
 
   const redactAndDeliver = async (record: QueuedRecord): Promise<void> => {
-    if (abandoned) {
-      return
-    }
-
-    let redactor: NeuralRedactor
+    let failing: FailureKind = 'load'
     try {
-      redactor = await getRedactor()
-    } catch (error) {
-      failRecord('load', error, record)
-      return
-    }
-    if (abandoned) {
-      return
-    }
-
-    let redacted: QueuedRecord
-    try {
-      // Read in here: a model whose call group returns nothing fails its own
-      // record, not every record queued behind it.
-      const { message, meta } = await withCallGroup(redactor, group =>
-        redactRecord(redactor, record.message, record.meta, group)
-      )
-      redacted = { level: record.level, message, meta, time: record.time }
-    } catch (error) {
-      failRecord('redaction', error, record)
-      return
-    }
-    if (abandoned) {
-      return
-    }
-
-    deliverRecord(redacted)
-  }
-
-  const log = (
-    level: LogLevel,
-    message: string,
-    meta?: Record<string, unknown>,
-    details?: LogDetails
-  ): void => {
-    if (closed) {
-      notifyDropped('closed')
-      return
-    }
-    const time = entryTime(details?.time)
-    const accepted = queue.push(() =>
-      redactAndDeliver({ level, message, meta, time })
-    )
-
-    if (!accepted) {
-      report('queue-full', new Error(queueFullMessage(maxQueue)))
-      notifyDropped('queue-full')
-    }
-  }
-
-  const wrapped = transport as Partial<AdapterTransport>
-
-  return {
-    close: async (closeOptions?: { signal?: AbortSignal }) => {
-      closed = true
-      if (
-        !(await settlesBefore(settleDeliveries(), closeOptions?.signal)) &&
-        !abandoned
-      ) {
-        abandoned = true
-        if (queue.size() > 0) {
-          notifyDropped('closed', queue.size())
-        }
-      }
-      await (closeOptions === undefined
-        ? wrapped.close?.()
-        : wrapped.close?.(closeOptions))
-    },
-    flush: async (flushOptions?: { signal?: AbortSignal }) => {
-      await settlesBefore(queue.drain(), flushOptions?.signal)
-      const flushWrapped = () =>
-        flushOptions === undefined
-          ? wrapped.flush?.()
-          : wrapped.flush?.(flushOptions)
-      if (pendingDeliveries.size === 0) {
-        await flushWrapped()
+      loading ??= load()
+      const redactor = await loading
+      if (abandoned) {
         return
       }
-      const [delivered] = await Promise.all([
-        settlesBefore(waitForDeliveries(), flushOptions?.signal),
-        flushWrapped()
+      failing = 'redaction'
+      // Read in here: a model whose call group returns nothing fails its own
+      // record, not every record queued behind it.
+      const { message, meta } = await (redactor.withCallGroup === undefined
+        ? redactRecord(redactor, record)
+        : redactor.withCallGroup(group =>
+            redactRecord(redactor, record, group)
+          ))
+      if (!abandoned) {
+        deliver({ ...record, message, meta })
+      }
+    } catch (error) {
+      if (abandoned) {
+        return
+      }
+      report(failing, error)
+      if (onFailure === 'forward') {
+        deliver(record)
+      } else {
+        notifyDropped('redaction-failed')
+      }
+    } finally {
+      pending -= 1
+    }
+  }
+
+  return {
+    close: async (...args: [options?: { signal?: AbortSignal }]) => {
+      closed = true
+      const signal = args[0]?.signal
+      const isDone =
+        (await settlesBefore(tail, signal)) &&
+        (await settlesBefore(waitForDeliveries(), signal))
+      if (!(isDone || abandoned)) {
+        abandoned = true
+        if (pending > 0) {
+          notifyDropped('closed', pending)
+        }
+      }
+      await transport.close?.(...args)
+    },
+    flush: async (...args: [options?: { signal?: AbortSignal }]) => {
+      const signal = args[0]?.signal
+      await settlesBefore(tail, signal)
+      const wasDelivering = deliveries.size > 0
+      const [isDelivered] = await Promise.all([
+        settlesBefore(waitForDeliveries(), signal),
+        transport.flush?.(...args)
       ])
-      if (delivered) {
-        await flushWrapped()
+      if (wasDelivering && isDelivered) {
+        await transport.flush?.(...args)
       }
     },
-    log,
+    log: (level, message, meta, details) => {
+      if (closed) {
+        notifyDropped('closed')
+        return
+      }
+      const time = entryTime(details?.time)
+      if (pending >= maxQueue) {
+        report('queue-full', new Error(queueFullMessage(maxQueue)))
+        notifyDropped('queue-full')
+        return
+      }
+      pending += 1
+      tail = tail.then(() => redactAndDeliver({ level, message, meta, time }))
+    },
     minLevel: transport.minLevel
   }
 }
