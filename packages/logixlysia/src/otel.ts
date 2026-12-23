@@ -13,39 +13,25 @@ export interface TraceContextFields {
 const HEX_RADIX = 16
 const MAX_TRACE_FLAGS = 0xff
 
-const flagFields = (
-  traceFlags: unknown
-): Pick<TraceContextFields, 'trace_flags' | 'trace_sampled'> | undefined => {
-  if (
-    typeof traceFlags !== 'number' ||
-    !Number.isInteger(traceFlags) ||
-    traceFlags < 0 ||
-    traceFlags > MAX_TRACE_FLAGS
-  ) {
-    return
-  }
-  return {
-    trace_flags: traceFlags.toString(HEX_RADIX).padStart(2, '0'),
-    trace_sampled: traceFlags % 2 === 1
-  }
-}
-
 const activeSpanFields = () => {
   const api = getOtelApi()
-  if (!api) {
-    return
-  }
-
-  const span = api.trace.getSpan(api.context.active())
+  const span = api?.trace.getSpan(api.context.active())
   if (!span) {
     return
   }
 
   const { traceId, spanId, traceFlags } = span.spanContext()
+  const hasFlags =
+    Number.isInteger(traceFlags) &&
+    traceFlags >= 0 &&
+    traceFlags <= MAX_TRACE_FLAGS
   return {
     span_id: spanId,
     trace_id: traceId,
-    ...flagFields(traceFlags)
+    ...(hasFlags && {
+      trace_flags: traceFlags.toString(HEX_RADIX).padStart(2, '0'),
+      trace_sampled: traceFlags % 2 === 1
+    })
   } satisfies TraceContextFields
 }
 
