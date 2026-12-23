@@ -4,6 +4,7 @@ import { flushLogixlysia, logixlysia } from '../../src/index'
 import type { Options } from '../../src/interfaces'
 
 let dropped = 0
+let flushing = false
 const options: Options = {
   config: {
     disableInternalLogger: true,
@@ -30,14 +31,20 @@ const options: Options = {
 }
 const app = new Elysia()
   .use(logixlysia(options))
-  .get('/:id', async ({ log, params }) => {
+  .get('/:id', async ({ log, params, status }) => {
     await Bun.sleep(Number(params.id.slice(1, -1)) % 11)
+    // Bun 1.3 still serves an open connection after `stop()` has resolved, and
+    // a flush only promises the lines logged before it.
+    if (flushing) {
+      return status(503)
+    }
     log.info(params.id)
     return 'ok'
   })
   .listen({ hostname: '127.0.0.1', port: 0 })
 process.once('SIGTERM', async () => {
   await app.stop()
+  flushing = true
   const timeoutMs = Number(process.env.STOP_MS)
   await flushLogixlysia(options, { close: true, timeoutMs })
   process.stdout.write(`${dropped}\n`, () => process.exit(0))

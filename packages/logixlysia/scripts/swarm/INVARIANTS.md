@@ -53,6 +53,8 @@ BROKEN in one place: when a batch is split on a 413 and one half then fails, `se
 3. After the abort, `close` is started and not waited for.
 4. The timer holds the process open, so the abort always comes.
 
+A flush covers the lines logged before it. BROKEN outside our control on Bun 1.3: the server still answers on an open connection after `app.stop()` resolves, so a request answered after the last flush has no line once the process exits (first seen with `stop.ts` seed 2, once in about 400 runs; Bun 1.4.4 closes the connection).
+
 This assumes that no transport blocks the thread. Without `timeoutMs` there is no bound, as documented.
 
 ### Rotation

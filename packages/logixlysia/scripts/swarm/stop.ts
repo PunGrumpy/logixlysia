@@ -87,7 +87,9 @@ const attempt = async (seed: number): Promise<string[]> => {
     try {
       const response = await fetch(`http://127.0.0.1:${port}/m${id}m`)
       await response.text()
-      answered.push(`m${id}m@m${id}m`, `@m${id}m`)
+      if (response.ok) {
+        answered.push(`m${id}m@m${id}m`, `@m${id}m`)
+      }
     } catch {
       // The server stopped listening first.
     }
