@@ -807,6 +807,8 @@ export const createBatchQueue = (input: {
   let heldUntil = 0
   /** How many `Retry-After` answers have set the hold so far. */
   let holdsBegun = 0
+  /** Whether the last batch to end was lost. */
+  let failing = false
 
   const onHold = (): boolean => performance.now() < heldUntil
   const hasSlot = (): boolean => inFlight.size < maxConcurrentRequests
@@ -865,9 +867,12 @@ export const createBatchQueue = (input: {
     taken >= target &&
     [...inFlight].every(batch => batch.ended || batch.start >= target)
 
-  /** A retry sleep holds the process open only while a `flush()` or `close()` waits. */
+  /** Whether a `flush()` or `close()` waits. */
+  const isAwaited = (): boolean => [...waiters].some(waiter => waiter.explicit)
+
+  /** A retry sleep holds the process open only while one waits. */
   const holdOpenWhileAwaited = (): void => {
-    const awaited = [...waiters].some(waiter => waiter.explicit)
+    const awaited = isAwaited()
     for (const sleeper of sleepers) {
       if (awaited) {
         sleeper.ref?.()
@@ -939,6 +944,7 @@ export const createBatchQueue = (input: {
         return
       }
       batch.ended = true
+      failing = false
       // A request already on the wire when the hold began says nothing
       // about the backend's answer to a request sent after it.
       if (batch.holdsSeen === holdsBegun && onHold()) {
@@ -963,6 +969,7 @@ export const createBatchQueue = (input: {
         return
       }
       batch.ended = true
+      failing = true
       notifyDropped(batch.count, 'send-failed')
       if (cause && waiters.has(cause)) {
         cause.failure ??= { error }
@@ -987,7 +994,13 @@ export const createBatchQueue = (input: {
   }
 
   const startSend = (cause: Waiter | undefined): void => {
-    const entries = buffer.splice(0, maxPerRequest)
+    // A backend that is down gets one batch at a time, so that a request it
+    // fails costs no more, and the other entries wait until it takes one.
+    const most =
+      failing && !isAwaited()
+        ? Math.max(maxBatchSize, DEFAULT_MAX_BATCH_SIZE)
+        : maxPerRequest
+    const entries = buffer.splice(0, Math.min(most, maxPerRequest))
     const batch = {
       controller: new AbortController(),
       count: entries.length,
