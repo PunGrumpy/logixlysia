@@ -29,6 +29,7 @@ describe.skipIf(isElysia2)('the swarm', () => {
   test.each([
     ['swarm/run.ts', 100],
     ['swarm/stop.ts', 8],
+    ['swarm/hostile.ts', 6],
     // It fills a disk with `setrlimit` and reads `/proc`.
     ...(process.platform === 'linux' ? [['lives/run.ts', 32] as const] : [])
   ] as const)(
