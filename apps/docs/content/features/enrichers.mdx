@@ -131,9 +131,9 @@ The response phase runs before the request's final log line on both the success 
 
 ### Response headers
 
-`headers` holds the response headers logixlysia can read once the outcome is known. A header added after that, such as one the server adds as it sends the response, is not in it. When a handler returns a `Response` and also sets `set.headers`, the `Response`'s value wins. `set.headers` only fills in headers the `Response` lacks. `sizeEnricher` reads `responseBytes` from these headers; it does not measure the body.
+`headers` holds the response headers logixlysia can read once the outcome is known, under lower-case names. A header added after that, such as one the server adds as it sends the response, is not in it. With `aot: false`, with the plugin inside `group()` or `guard()`, or in a second module that mounts its own plugin, neither is a cookie set through Elysia's `cookie`. When a handler returns a `Response` and also sets `set.headers`, the `Response`'s value wins. `set.headers` only fills in headers the `Response` lacks. `sizeEnricher` reads `responseBytes` from these headers; it does not measure the body.
 
-`headers['set-cookie']` holds the cookies from both sources, except that a `set.headers` array of cookies is dropped when the `Response` sets its own, as Elysia does. It is a string for one cookie and an array for several, so a custom enricher that reads it must handle both:
+`headers['set-cookie']` holds the cookies from both sources, except that a `set.headers` array of cookies is dropped when the `Response` sets its own, as Elysia 1.4 does. It is a string for one cookie and an array for several, so a custom enricher that reads it must handle both:
 
 ```ts
 const cookieEnricher = {

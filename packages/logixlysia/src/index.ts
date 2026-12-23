@@ -701,41 +701,44 @@ const parentScope = (): 'scoped' => {
 }
 
 /**
- * The response headers an enricher gets to read, merged the way Elysia builds
- * the wire response: a header on a returned `Response` wins, and
- * `set.headers` fills in the ones it lacks. `set-cookie` is the exception:
- * Elysia sends the cookies from both, so an enricher sees every one (a string
- * for a single cookie, an array for several). A response that already went
- * through Elysia's merge carries the `set.headers` cookie, so it is not added
- * twice. A `set.headers` cookie that is an array is split into one cookie
- * each, and Elysia drops it when the Response has a cookie of its own, so
- * the enricher does too. Only built when an enricher will actually read it.
+ * The response headers an enricher gets to read, under lower-case names and
+ * merged the way Elysia builds the wire response: a header on a returned
+ * `Response` wins, and `set.headers` fills in the ones it lacks. `set-cookie`
+ * is the exception: Elysia sends the cookies from both, so an enricher sees
+ * every one (a string for a single cookie, an array for several). Only built
+ * when an enricher will actually read it.
  */
 const readableResponseHeaders = (
-  setHeaders: Record<string, string | number>,
+  setHeaders: object,
   responseHeaders?: Headers
 ): Record<string, unknown> => {
-  const merged: Record<string, unknown> = {}
-  if (responseHeaders) {
-    for (const [key, value] of responseHeaders) {
-      merged[key] = value
-    }
-  }
-  for (const [key, value] of Object.entries(setHeaders)) {
-    if (key !== 'set-cookie' && !responseHeaders?.has(key)) {
-      merged[key] = value
-    }
-  }
+  const merged: Record<string, unknown> = Object.fromEntries(
+    responseHeaders ?? []
+  )
   const cookies = responseHeaders?.getSetCookie() ?? []
-  const setCookie: unknown = setHeaders['set-cookie']
-  if (Array.isArray(setCookie)) {
-    // Elysia turns an array into a `Headers` before it merges, and that merge
-    // keeps the array's cookies only when the Response has none of its own.
-    if (cookies.length === 0) {
-      cookies.push(...setCookie.map(String))
+  const hasOwnCookies = cookies.length > 0
+  try {
+    const written: Iterable<[string, unknown]> =
+      setHeaders instanceof Headers ? setHeaders : Object.entries(setHeaders)
+    for (const [name, value] of written) {
+      const key = name.toLowerCase()
+      if (key === 'set-cookie') {
+        // Next to a cookie of the `Response`, Elysia sends only a string, and
+        // only under the lower-case name.
+        if (!hasOwnCookies || (name === key && typeof value === 'string')) {
+          cookies.push(...[value].flat().map(String))
+        }
+      } else if (!responseHeaders?.has(key)) {
+        // Elysia sends two spellings of a name joined, and next to a `Response`
+        // only the last.
+        merged[key] =
+          !responseHeaders && Object.hasOwn(merged, key)
+            ? `${merged[key]}, ${value}`
+            : value
+      }
     }
-  } else if (setCookie !== undefined && !cookies.includes(String(setCookie))) {
-    cookies.push(String(setCookie))
+  } catch {
+    // A value has no text, so Elysia cannot send it either.
   }
   if (cookies.length > 0) {
     merged['set-cookie'] = cookies.length === 1 ? cookies[0] : cookies
@@ -1072,8 +1075,8 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
    * the request's final log line, so it and any replayed records see the same
    * context. Returns the timing store for that final line.
    *
-   * `setHeaders` is the live `set.headers` and is written to; the merged view
-   * handed to enrichers is read-only, so it must not stand in for it.
+   * The id goes to the headers object the request began with. One a handler
+   * assigned later is only read, because an app may share it between requests.
    */
   const closeRequest = (
     request: Request,
@@ -1096,7 +1099,13 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
         contextStore,
         {
           durationMs: elapsedMs(store.beforeTime),
-          headers: readableResponseHeaders(setHeaders, responseHeaders),
+          headers: readableResponseHeaders(
+            // The wrap sees the final response, `set.headers` merged into it.
+            record.seenByWrap && responseHeaders
+              ? {}
+              : (record.set?.headers ?? setHeaders),
+            responseHeaders
+          ),
           request,
           status
         },

@@ -1,0 +1,255 @@
+import { describe, expect, test } from 'bun:test'
+import type { AnyElysia } from 'elysia'
+import { status } from 'elysia'
+import { logixlysia } from '../../src'
+import type { EnricherLike, EnricherResponseInput } from '../../src/interfaces'
+import { createMemoryTransport } from '../../src/testing'
+import { layouts } from '../_helpers/layouts'
+import { seededRandom } from '../_helpers/seeded'
+
+type Build = (typeof layouts)[number][1]
+type ResponseHeaders = EnricherResponseInput['headers']
+/** What a handler does with `set`, and what it returns. */
+type Answer = (set: { headers: object }) => unknown
+
+const appOf = (
+  build: Build,
+  enrichers: EnricherLike[],
+  routes: (app: AnyElysia) => AnyElysia
+) => {
+  const memory = createMemoryTransport()
+  const app = build({
+    before: bare => bare,
+    plugin: () =>
+      logixlysia({
+        config: { enrichers, transports: [memory], useTransportsOnly: true }
+      }),
+    routes
+  })
+  return { app, memory }
+}
+
+const cookiesOf = (headers: ResponseHeaders): unknown[] =>
+  [headers['set-cookie'] ?? []].flat()
+
+const NAMES = ['x-cache', 'vary', 'etag', 'x-own']
+
+const describeHeaders = (
+  valueOf: (name: string) => unknown,
+  cookies: unknown[]
+): string =>
+  [
+    ...NAMES.map(name => `${name} ${valueOf(name) ?? 'none'}`),
+    `cookies ${cookies.join(' ')}`
+  ].join(', ')
+
+/** Every answer whose enricher read other headers than the client got. */
+const faultsOf = async (
+  build: Build,
+  answers: [string, Answer][]
+): Promise<string[]> => {
+  const enricher = {
+    response: ({ headers }: EnricherResponseInput) => ({
+      read: describeHeaders(name => headers[name], cookiesOf(headers))
+    })
+  }
+  const { app, memory } = appOf(build, [enricher], module =>
+    module.get('/:index', ({ params, set }) =>
+      answers[Number(params.index)]?.[1](set)
+    )
+  )
+  const faults = await Promise.all(
+    answers.map(async ([answer], index) => {
+      const path = `/${index}`
+      const { headers } = await app.handle(
+        new Request(`http://localhost${path}`)
+      )
+      const got = describeHeaders(
+        name => headers.get(name),
+        headers.getSetCookie()
+      )
+      const { context } = await memory.waitFor(record => record.path === path)
+      return context.read === got
+        ? []
+        : [`${answer}: the client got ${got}, and the enricher ${context.read}`]
+    })
+  )
+  return faults.flat()
+}
+
+const writing = (headers: [string, string][], returned: () => unknown) =>
+  ((set): unknown => {
+    for (const [name, value] of headers) {
+      Reflect.set(set.headers, name, value)
+    }
+    return returned()
+  }) satisfies Answer
+
+const assigning = (headers: object, returned: () => unknown) =>
+  (set => {
+    set.headers = headers
+    return returned()
+  }) satisfies Answer
+
+const TWO_SPELLINGS: [string, string][] = [
+  ['vary', 'accept'],
+  ['Vary', 'origin'],
+  ['Set-Cookie', 'a=1'],
+  ['set-cookie', 'b=2']
+]
+const COOKIES: [string, string][] = [
+  ['X-Cache', 'HIT'],
+  ['Set-Cookie', 'a=1'],
+  ['Set-Cookie', 'b=2']
+]
+
+const pinned: [string, Answer][] = [
+  ['two spellings of a name', writing(TWO_SPELLINGS, () => 'ok')],
+  [
+    'two spellings of a name and a Response',
+    writing(TWO_SPELLINGS, () => new Response('ok'))
+  ],
+  [
+    'a Set-Cookie and a Response with a cookie of its own',
+    writing(
+      [['Set-Cookie', 'a=1']],
+      () => new Response('ok', { headers: { 'set-cookie': 'r=1' } })
+    )
+  ],
+  ['a Headers object', assigning(new Headers(COOKIES), () => 'ok')],
+  [
+    'a Headers object and a Response',
+    assigning(new Headers(COOKIES), () => new Response('ok'))
+  ]
+]
+
+/** What a handler can write for each header, spelled in the ways apps do. */
+const WRITES: [string, string][][][] = [
+  [[], [['x-cache', 'HIT']], [['X-Cache', 'HIT']], [['X-CACHE', 'HIT']]],
+  [[], [['vary', 'accept']], [['Vary', 'accept']]],
+  [[], [['ETag', '"1"']]],
+  [
+    [],
+    [['set-cookie', 'a=1']],
+    [['Set-Cookie', 'a=1']],
+    [
+      ['Set-Cookie', 'a=1'],
+      ['set-cookie', 'b=2']
+    ]
+  ]
+]
+
+const OWN_HEADERS: [string, string][] = [
+  ['X-Cache', 'OWN'],
+  ['Set-Cookie', 'r=1'],
+  ['Set-Cookie', 's=2'],
+  ['X-Own', '1']
+]
+
+const seeded = (seed: number): Answer => {
+  const random = seededRandom(seed)
+  const written = WRITES.flatMap(random.pick)
+  const own = OWN_HEADERS.slice(random.upTo(OWN_HEADERS.length + 1))
+  const returned = random.pick([
+    () => 'ok',
+    () => status(418, 'teapot'),
+    () => new Response('ok', { headers: own }),
+    () => {
+      throw new Error('boom')
+    }
+  ])
+  return random.upTo(3) === 0
+    ? assigning(Object.fromEntries(written), returned)
+    : writing(written, returned)
+}
+
+/** Elysia fails to send each of these, so the client gets an error. */
+const WITHOUT_TEXT = [
+  { 'Set-Cookie': Object.create(null) },
+  { 'Set-Cookie': Object.create(null), 'set-cookie': 'a=1' },
+  { Vary: 'accept', vary: Symbol('vary') }
+]
+
+describe('the response headers an enricher reads', () => {
+  test.each(layouts)(
+    'hold an X-Cache and a Set-Cookie, as the enrichers of the docs read them (%s)',
+    async (_layout, build) => {
+      const cacheEnricher = {
+        response: ({ headers }: EnricherResponseInput) => ({
+          cacheHit: headers['x-cache'] === 'HIT'
+        })
+      }
+      const cookieEnricher = {
+        response: ({ headers }: EnricherResponseInput) => ({
+          cookiesSet: cookiesOf(headers).length
+        })
+      }
+      const { app, memory } = appOf(
+        build,
+        [cacheEnricher, cookieEnricher],
+        module =>
+          module.get('/', ({ set }) => {
+            set.headers['X-Cache'] = 'HIT'
+            set.headers['Set-Cookie'] = 'a=1'
+            return 'ok'
+          })
+      )
+
+      const { headers } = await app.handle(new Request('http://localhost/'))
+      await memory.waitFor(() => true)
+
+      expect(headers.get('x-cache')).toBe('HIT')
+      expect(headers.getSetCookie()).toEqual(['a=1'])
+      expect(memory.last()?.context).toMatchObject({
+        cacheHit: true,
+        cookiesSet: 1
+      })
+    }
+  )
+
+  test.each(layouts)(
+    'are the ones the client gets (%s)',
+    async (_layout, build) => {
+      expect(await faultsOf(build, pinned)).toEqual([])
+    }
+  )
+
+  test.each(layouts)(
+    'are the ones the client gets, whatever the handler wrote (seeded, %s)',
+    async (_layout, build) => {
+      const answers = Array.from(
+        { length: 200 },
+        (_, seed): [string, Answer] => [`seed ${seed}`, seeded(seed)]
+      )
+
+      expect(await faultsOf(build, answers)).toEqual([])
+    }
+  )
+
+  test.each(layouts)(
+    'cost no line when a value has no text (%s)',
+    async (_layout, build) => {
+      const enricher = { response: () => ({ read: true }) }
+      const { app, memory } = appOf(build, [enricher], module =>
+        module.get('/:index', ({ params, set }) =>
+          assigning(WITHOUT_TEXT[Number(params.index)] ?? {}, () => 'ok')(set)
+        )
+      )
+
+      const lines = await Promise.all(
+        WITHOUT_TEXT.map(async (_headers, index) => {
+          const path = `/${index}`
+          await Promise.allSettled([
+            app.handle(new Request(`http://localhost${path}`))
+          ])
+          const { context } = await memory.waitFor(
+            record => record.path === path
+          )
+          return context.read
+        })
+      )
+
+      expect(lines).toEqual([true, true, true])
+    }
+  )
+})
