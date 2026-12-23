@@ -28,7 +28,7 @@ const contextOf = async (headers: Record<string, string>) => {
   return JSON.stringify(context)
 }
 
-// Seeds 17 and 31 of `bun run swarm:hostile` first showed the start of a key.
+// Seed 92 of `bun run swarm:hostile` showed the start of a key in `geo.city`.
 describe('a header value that an enricher cuts', () => {
   const places = Array.from({ length: KEY.length }, (_, shown) => shown)
 
