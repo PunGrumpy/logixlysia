@@ -21,7 +21,6 @@ const DEFAULT_HOST = 'https://us.i.posthog.com'
 const DEFAULT_EVENT_NAME = 'logixlysia_log'
 const DEFAULT_DISTINCT_ID = 'logixlysia-server'
 const DEFAULT_SESSION_ID_FIELD = 'context.sessionId'
-const DEFAULT_SERVICE_NAME = 'logixlysia'
 
 interface PostHogConnection {
   apiKey: string
@@ -217,15 +216,10 @@ export const createPostHogLogsTransport = (
         ...(sessionId && { sessionId })
       }
     },
+    envServiceName: envString('OTEL_SERVICE_NAME'),
     headers: { Authorization: `Bearer ${apiKey}` },
     name: 'PostHog',
     options,
-    resourceAttributes: options.resourceAttributes ?? {},
-    serviceName:
-      options.serviceName ??
-      options.resourceAttributes?.['service.name'] ??
-      envString('OTEL_SERVICE_NAME') ??
-      DEFAULT_SERVICE_NAME,
     url: `${host}/i/v1/logs`
   })
 }

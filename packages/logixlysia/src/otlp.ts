@@ -6,11 +6,8 @@ const parseKeyValueList = (raw: string): Record<string, string> => {
   const entries: Record<string, string> = {}
   for (const pair of raw.split(',')) {
     const separator = pair.indexOf('=')
-    if (separator <= 0) {
-      continue
-    }
     const key = pair.slice(0, separator).trim()
-    if (key) {
+    if (separator !== -1 && key) {
       entries[key] = decodeOrKeep(pair.slice(separator + 1).trim())
     }
   }
@@ -103,17 +100,16 @@ const resolveCompression = (
   ]) {
     const raw = envString(variable)
     const value = raw?.trim().toLowerCase()
-    if (!value) {
-      continue
-    }
     if (isCompression(value)) {
       return value
     }
-    // Every OpenTelemetry SDK in the process reads these variables, and the
-    // spec asks for a warning, not a failure, on a value it cannot use.
-    console.warn(
-      `[logixlysia] OTLP: ignoring ${variable}='${raw}'; expected 'gzip' or 'none'`
-    )
+    if (value) {
+      // Every OpenTelemetry SDK in the process reads these variables, and the
+      // spec asks for a warning, not a failure, on a value it cannot use.
+      console.warn(
+        `[logixlysia] OTLP: ignoring ${variable}='${raw}'; expected 'gzip' or 'none'`
+      )
+    }
   }
   return 'none'
 }
@@ -143,17 +139,12 @@ export const createOtlpTransport = (
 
   return createOtlpCore({
     compression: resolveCompression(options.compression),
+    envAttributes,
+    envServiceName: envString('OTEL_SERVICE_NAME') ?? envServiceName,
     headers: mergeHeaders(envHeaders, options.headers ?? {}),
     name: 'OTLP',
     options,
-    resourceAttributes: { ...envAttributes, ...options.resourceAttributes },
     semanticConventions: options.semanticConventions,
-    serviceName:
-      options.serviceName ??
-      options.resourceAttributes?.['service.name'] ??
-      envString('OTEL_SERVICE_NAME') ??
-      envServiceName ??
-      'logixlysia',
     url: resolveLogsUrl(options.endpoint)
   })
 }
