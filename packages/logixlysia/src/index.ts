@@ -60,7 +60,7 @@ import { catchRejection } from './utils/hook'
 import { createErrorReporter } from './utils/report'
 import { parseRequestUrlOnce } from './utils/request-url'
 import { syntheticRequest } from './utils/synthetic-request'
-import { createWsHandlerWrapper, takeLoggedFailure } from './websocket/wrap-ws'
+import { createWsHandlerWrapper, isLoggedFailure } from './websocket/wrap-ws'
 
 /**
  * Empty singleton slots must not use `Record<string, never>`: intersecting that with Elysia's `Context`
@@ -1537,7 +1537,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       if (record.phase === 'closed') {
         // Thrown after the line was written (a route afterHandle, a response
         // schema): a second, error line.
-        if (!takeLoggedFailure(request, error)) {
+        if (!isLoggedFailure(request, error)) {
           logger.handleHttpError(request, error, {
             beforeTime: record.startedAt
           })

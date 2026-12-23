@@ -77,6 +77,50 @@ test.each([true, false])(
   }
 )
 
+test('hooks that fail at the same time write one error line each', async () => {
+  const count = 50
+  const memory = createMemoryTransport()
+  const plugin = logixlysia({
+    config: { transports: [memory], useTransportsOnly: true }
+  })
+  const { promise: query, reject }: PromiseWithResolvers<void> =
+    Promise.withResolvers()
+  let waiting = 0
+  const app = new Elysia({ aot: false })
+    .use(websocketCapability())
+    .use(plugin)
+    .ws(
+      '/chat',
+      plugin.wrapWs('/chat', {
+        message: () => {
+          waiting += 1
+          if (waiting === count) {
+            reject(new Error('no database'))
+          }
+          return query
+        }
+      })
+    )
+    .listen(0)
+  const socket = new WebSocket(`ws://localhost:${app.server?.port}/chat`)
+  const failed = (): number =>
+    memory.records.filter(({ level }) => level === 'ERROR').length
+  try {
+    socket.addEventListener('open', () => {
+      for (let sent = 0; sent < count; sent += 1) {
+        socket.send('ping')
+      }
+    })
+    await memory.waitFor(() => failed() >= count)
+    socket.close()
+    await memory.waitFor(record => record.message === 'WebSocket closed')
+    expect(failed()).toBe(count)
+  } finally {
+    // Bun 1.3 never settles this stop when a socket has just closed.
+    await Promise.race([app.stop(true), Bun.sleep(50)])
+  }
+})
+
 // Elysia 2 always runs the plugin's wrap, whose `onError` writes no second line.
 test.skipIf(isElysia2)(
   'a hook error the path filter keeps off the socket line still gets one',

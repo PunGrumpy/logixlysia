@@ -50,10 +50,19 @@ const HOOK_FAILURE_LABEL: Record<WsHookKind, string> = {
   open: 'WebSocket open hook failed'
 }
 
-/** What the hooks of a socket threw and logged, by its upgrade request. */
-const loggedFailures = new WeakMap<Request, unknown[]>()
-/** Compiled Elysia never asks, so a long-lived socket keeps only the newest. */
-const MAX_LOGGED_FAILURES = 32
+/** What the hooks of one socket threw and logged. */
+interface LoggedFailures {
+  errors: WeakSet<object>
+  /** Thrown values that are not objects, which a WeakSet cannot hold. */
+  primitives: Set<unknown>
+}
+
+const loggedFailures = new WeakMap<Request, LoggedFailures>()
+/** Compiled Elysia never asks, so a long-lived socket must not keep them all. */
+const MAX_PRIMITIVES = 32
+
+const isObject = (value: unknown): value is object =>
+  typeof value === 'object' && value !== null
 
 const upgradeOf = (ws: WebSocketLike): Request | undefined => {
   const upgrade = ws.data?.request ?? ws.request
@@ -65,26 +74,34 @@ const rememberFailure = (ws: WebSocketLike, error: unknown): void => {
   if (upgrade === undefined) {
     return
   }
-  const kept = loggedFailures.get(upgrade) ?? []
-  loggedFailures.set(upgrade, [...kept, error].slice(-MAX_LOGGED_FAILURES))
+  let logged = loggedFailures.get(upgrade)
+  if (logged === undefined) {
+    logged = { errors: new WeakSet(), primitives: new Set() }
+    loggedFailures.set(upgrade, logged)
+  }
+  if (isObject(error)) {
+    logged.errors.add(error)
+    return
+  }
+  if (logged.primitives.size >= MAX_PRIMITIVES) {
+    logged.primitives.clear()
+  }
+  logged.primitives.add(error)
 }
 
 /**
- * Whether a hook's own line carries this failure, answered once for each. With
+ * Whether a hook of this socket logged the failure on a line of its own. With
  * `aot: false` Elysia also hands it to the plugin's `onError` with the upgrade
  * request, long after that was answered.
  */
-export const takeLoggedFailure = (
-  upgrade: Request,
-  error: unknown
-): boolean => {
-  const kept = loggedFailures.get(upgrade)
-  const index = kept?.indexOf(error) ?? -1
-  if (index === -1) {
+export const isLoggedFailure = (upgrade: Request, error: unknown): boolean => {
+  const logged = loggedFailures.get(upgrade)
+  if (logged === undefined) {
     return false
   }
-  kept?.splice(index, 1)
-  return true
+  return isObject(error)
+    ? logged.errors.has(error)
+    : logged.primitives.has(error)
 }
 
 const wsRequestCache = new Map<string, Request>()
