@@ -11,7 +11,11 @@ export const parseRequestUrlOnce = (
     return { pathname: printJobPath(path), search: '' }
   }
   try {
-    const { pathname, search } = new URL(request.url)
+    const { url } = request
+    // An HTTP/1.0 request without a Host header has no origin in its URL.
+    const { pathname, search } = new URL(
+      url.startsWith('/') ? `http://localhost${url}` : url
+    )
     return { pathname, search }
   } catch {
     return {
