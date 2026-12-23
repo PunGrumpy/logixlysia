@@ -17,6 +17,11 @@ export const canReadStack = (error: ErrorFields): boolean =>
 export const readStack = (error: ErrorFields): unknown =>
   canReadStack(error) ? error.stack : undefined
 
+const readText = (read: () => unknown): string => {
+  const value = readOrUnserializable(read)
+  return typeof value === 'string' ? value : ''
+}
+
 /** How the runtime starts the line of a frame. */
 const FRAME_START = '    at '
 
@@ -28,14 +33,9 @@ export const frameLines = (error: unknown): string[] => {
   if (!isRecord(error)) {
     return []
   }
-  const [name = '', message = '', stack = ''] = [
-    () => error.name,
-    () => error.message,
-    () => readStack(error)
-  ].map(read => {
-    const value = readOrUnserializable(read)
-    return typeof value === 'string' ? value : ''
-  })
+  const name = readText(() => error.name)
+  const message = readText(() => error.message)
+  const stack = readText(() => readStack(error))
   const lines = stack.split('\n')
   // A message that quotes this stack was set later, so the stack has another.
   const head = message.includes(stack)
