@@ -51,6 +51,8 @@ const gzipFile = async (
         }
       }
     )
+    // Closed here because a network disk may report a lost write only now.
+    await file.close()
     archived = true
   } finally {
     // The streams close their handles once the pipeline settles, and closing
