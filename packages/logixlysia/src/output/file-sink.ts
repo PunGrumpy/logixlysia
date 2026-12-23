@@ -40,8 +40,15 @@ interface BatchResolver {
   resolve: () => void
 }
 
-interface PendingBatch {
-  lines: string[]
+/**
+ * Lines that wait for the disk, as the bytes it will take. The text of a line
+ * would otherwise outlive a collection for each slow write.
+ */
+interface Block {
+  /** Room for one newline, and then the lines. */
+  bytes: Buffer
+  /** Where each line ends in `bytes`. */
+  ends: number[]
   resolvers: BatchResolver[]
 }
 
@@ -79,27 +86,6 @@ const endsInsideLine = async (
 }
 
 /**
- * Settles a batch whose write failed after `written` bytes of its lines. A
- * full disk takes what fits first, so the lines that are whole in the file
- * are not lost.
- */
-const settleCutShort = (
-  { lines, resolvers }: PendingBatch,
-  written: number,
-  error: unknown
-): void => {
-  let end = 0
-  for (const [index, resolver] of resolvers.entries()) {
-    end += Buffer.byteLength(lines[index] ?? '')
-    if (end <= written) {
-      resolver.resolve()
-    } else {
-      resolver.reject(error)
-    }
-  }
-}
-
-/**
  * `name` with its links followed, also to what is not there yet. Links can form
  * a loop, so it stops after 40 of them, as Linux does.
  */
@@ -133,8 +119,11 @@ class FileSinkImpl implements FileSink {
   /** The file stops inside a line, so the next write starts a new one. */
   private midLine = false
   private latestOptions: FileSinkOptions = {}
-  private pendingBatch: PendingBatch | null = null
-  // Serializes writes per path: every batch, and the rename of a rotation
+  /** Takes the next lines, until the write before it has ended. */
+  private block: Block | null = null
+  /** Two take turns: one fills while the other is written. */
+  private readonly spares: Buffer[] = []
+  // Serializes writes per path: every block, and the rename of a rotation
   // it triggers, is chained onto this so at most one holder of the file
   // handle is doing I/O at a time. Compression and retention of the renamed
   // file run off this chain, in rotation-manager's per-path archive queue.
@@ -151,76 +140,82 @@ class FileSinkImpl implements FileSink {
 
     const { promise, reject, resolve }: PromiseWithResolvers<void> =
       Promise.withResolvers()
-
-    if (this.pendingBatch) {
-      this.pendingBatch.lines.push(line)
-      this.pendingBatch.resolvers.push({ reject, resolve })
-      return promise
-    }
-
-    const batch: PendingBatch = {
-      lines: [line],
-      resolvers: [{ reject, resolve }]
-    }
-    this.pendingBatch = batch
-    this.flushChain = this.flushAfter(this.flushChain, batch)
-
+    // UTF-8 takes at most three bytes for each unit of a string. Bun 1.3 counts
+    // too few in Buffer.byteLength() for a text with half a surrogate pair.
+    const { bytes, ends, resolvers } = this.blockFor(line.length * 3)
+    const start = ends.at(-1) ?? 1
+    ends.push(start + bytes.write(line, start))
+    resolvers.push({ reject, resolve })
     return promise
   }
 
-  private async flushAfter(
-    prior: Promise<void>,
-    batch: PendingBatch
-  ): Promise<void> {
+  /** The open block, or a new one when `size` more bytes may not fit in it. */
+  private blockFor(size: number): Block {
+    if (
+      this.block &&
+      (this.block.ends.at(-1) ?? 1) + size <= this.block.bytes.length
+    ) {
+      return this.block
+    }
+    const bytes =
+      size < MAX_WRITE_BYTES
+        ? (this.spares.pop() ?? Buffer.allocUnsafe(MAX_WRITE_BYTES))
+        : Buffer.allocUnsafe(size + 1)
+    this.block = { bytes, ends: [], resolvers: [] }
+    this.flushChain = this.flushAfter(this.flushChain, this.block)
+    return this.block
+  }
+
+  private async flushAfter(prior: Promise<void>, block: Block): Promise<void> {
     await settle(prior)
-    // Lines that arrived while the previous batch was being written joined
-    // this one; close it now so later lines start the next batch.
-    this.pendingBatch = null
-    await this.flushInParts(batch)
+    // Lines that arrived while the previous block was being written joined
+    // this one; close it now so later lines start the next block.
+    if (this.block === block) {
+      this.block = null
+    }
+    await this.flushInParts(block)
+    if (block.bytes.length === MAX_WRITE_BYTES && this.spares.length < 2) {
+      this.spares.push(block.bytes)
+    }
   }
 
-  // A batch holds everything logged while the previous write was in flight,
-  // which on a slow disk can be a long backlog. Writing it in parts keeps the
-  // size check after each write rotating where one write per line would.
-  private async flushInParts(batch: PendingBatch, start = 0): Promise<void> {
+  // A block holds what was logged while the previous write was in flight.
+  // Writing it in parts keeps the size check after each write rotating where
+  // one write per line would.
+  private async flushInParts(block: Block, start = 0): Promise<void> {
     // The size of a file this process continues is known only once it is
-    // open. If opening fails, flushBatch opens again and rejects the lines.
+    // open. If opening fails, flushPart opens again and rejects the lines.
     await settle(this.ensureOpen(this.latestOptions))
-    const end = this.endOfNextWrite(batch.lines, start)
-    await this.flushBatch({
-      lines: batch.lines.slice(start, end),
-      resolvers: batch.resolvers.slice(start, end)
-    })
-    if (end < batch.lines.length) {
-      await this.flushInParts(batch, end)
+    const end = this.endOfNextWrite(block.ends, start)
+    await this.flushPart(block, start, end)
+    if (end < block.ends.length) {
+      await this.flushInParts(block, end)
     }
   }
 
-  // Ends a write at the line that carries the file past maxSize, and before
-  // the line that would take it past MAX_WRITE_BYTES. Always at least one.
-  private endOfNextWrite(lines: string[], start: number): number {
+  // Ends a write at the line that carries the file past maxSize.
+  private endOfNextWrite(ends: number[], start: number): number {
     const { maxSize } = this.latestOptions.logRotation ?? {}
-    const room =
-      maxSize === undefined
-        ? Number.POSITIVE_INFINITY
-        : parseSize(maxSize) - this.bytesWritten
-    let bytes = this.midLine ? 1 : 0
-    for (let index = start; index < lines.length; index += 1) {
-      bytes += Buffer.byteLength(lines[index] ?? '')
-      if (bytes > MAX_WRITE_BYTES && index > start) {
-        return index
-      }
-      if (bytes > room) {
-        return index + 1
-      }
+    if (maxSize === undefined) {
+      return ends.length
     }
-    return lines.length
+    const room = parseSize(maxSize) - this.bytesWritten - Number(this.midLine)
+    const last = (ends[start - 1] ?? 1) + room
+    let end = start + 1
+    while (end < ends.length && (ends[end - 1] ?? 0) <= last) {
+      end += 1
+    }
+    return end
   }
 
-  private async flushBatch(batch: PendingBatch): Promise<void> {
+  private async flushPart(
+    { bytes, ends, resolvers }: Block,
+    start: number,
+    end: number
+  ): Promise<void> {
     const options = this.latestOptions
-    let lead = ''
-    let writtenBefore: number | undefined
+    let from = ends[start - 1] ?? 1
+    let taken = from
 
     try {
       await this.ensureOpen(options)
@@ -231,17 +226,26 @@ class FileSinkImpl implements FileSink {
       }
       await this.ensureOpen(options)
       const handle = this.handle as FileHandle
-      lead = this.midLine ? '\n' : ''
-      writtenBefore = this.bytesWritten
-      const buffer = Buffer.from(lead + batch.lines.join(''))
-      await writeWhole(handle, buffer, (bytes, end) => {
-        this.bytesWritten += bytes
-        this.midLine = buffer[end - 1] !== NEWLINE
+      if (this.midLine) {
+        // The lines before this one have left, so their last byte is free.
+        from -= 1
+        bytes[from] = NEWLINE
+      }
+      const part = bytes.subarray(from, ends[end - 1])
+      await writeWhole(handle, part, (count, at) => {
+        this.bytesWritten += count
+        taken = from + at
+        this.midLine = part[at - 1] !== NEWLINE
       })
       this.midLine = false
     } catch (error) {
-      const written = this.bytesWritten - (writtenBefore ?? this.bytesWritten)
-      settleCutShort(batch, written - lead.length, error)
+      // A full disk takes what fits first, so the lines that are whole in the
+      // file are not lost.
+      for (let index = start; index < end; index += 1) {
+        if ((ends[index] ?? 0) > taken) {
+          resolvers[index]?.reject(error)
+        }
+      }
     }
 
     // After a failed write too. A file that was cut short past maxSize takes no
@@ -249,8 +253,8 @@ class FileSinkImpl implements FileSink {
     await this.maybeRotate(options, 'size')
 
     // Does nothing to the lines that a failed write has settled.
-    for (const resolver of batch.resolvers) {
-      resolver.resolve()
+    for (let index = start; index < end; index += 1) {
+      resolvers[index]?.resolve()
     }
   }
 
@@ -380,7 +384,7 @@ class FileSinkImpl implements FileSink {
     await archivesSettled(this.filePath)
     // A write issued while the handle was closing is queued behind that step
     // and reopens the file, so the sink stays registered for the next close.
-    const idle = this.flushChain === step && this.pendingBatch === null
+    const idle = this.flushChain === step && this.block === null
     if (idle) {
       for (const [key, sink] of sinks) {
         if (sink === this) {

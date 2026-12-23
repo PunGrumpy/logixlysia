@@ -1,5 +1,10 @@
 import { getStatusCode } from '../helpers/status'
-import type { LogLevel, Options, StoreData } from '../interfaces'
+import type {
+  LogLevel,
+  Options,
+  SinkErrorContext,
+  StoreData
+} from '../interfaces'
 import type { PrecomputedLogParts } from '../logger/create-logger'
 import type { LoggedRequest } from '../utils/redact'
 import { createErrorReporter, reportFormatError } from '../utils/report'
@@ -61,35 +66,55 @@ const formatTextLine = (
   return `${head}${message ? ` ${sanitizeLogText(message)}` : ''}${resolveContext(data.context)}\n`
 }
 
-export const logToFile = async (input: LogToFileInput): Promise<void> => {
-  const { filePath, level, request, data, options, precomputed } = input
-  const { config } = options
-  const useTransportsOnly = config?.useTransportsOnly === true
-  const disableFileLogging = config?.disableFileLogging === true
-  if (useTransportsOnly || disableFileLogging) {
-    return
-  }
+const formatLine = ({
+  data,
+  level,
+  options,
+  precomputed,
+  request
+}: LogToFileInput): string =>
+  options.config?.fileFormat === 'json'
+    ? `${formatJsonLine(level, data, request, precomputed, options)}\n`
+    : formatTextLine(level, data, request, precomputed, options.config)
 
-  const onRotationError = (error: unknown): void =>
-    reportRotationError(error, config?.onError)
-
-  let report = reportFormatError
+const reportFailedWrite = async (
+  written: Promise<void>,
+  onError: ((context: SinkErrorContext) => void) | undefined
+): Promise<void> => {
   try {
-    const line =
-      config?.fileFormat === 'json'
-        ? `${formatJsonLine(level, data, request, precomputed, options)}\n`
-        : formatTextLine(level, data, request, precomputed, config)
-    report = reportFileError
-    await getFileSink(filePath).write(line, {
+    await written
+  } catch (error) {
+    reportFileError(error, onError)
+    throw error
+  }
+}
+
+/**
+ * Not an async function: one holds what it was called with until it ends, and
+ * a slow disk would then keep every record that waits for it.
+ */
+export const logToFile = (input: LogToFileInput): Promise<void> => {
+  const { config } = input.options
+  if (config?.useTransportsOnly || config?.disableFileLogging) {
+    return Promise.resolve()
+  }
+  const onError = config?.onError
+  let line: string
+  try {
+    line = formatLine(input)
+  } catch (error) {
+    reportFormatError(error, onError)
+    return Promise.reject(error)
+  }
+  return reportFailedWrite(
+    getFileSink(input.filePath).write(line, {
       logDirMode: config?.logDirMode,
       logFileMode: config?.logFileMode,
       logRotation: config?.logRotation,
-      onRotationError
-    })
-  } catch (error) {
-    report(error, config?.onError)
-    throw error
-  }
+      onRotationError: error => reportRotationError(error, onError)
+    }),
+    onError
+  )
 }
 
 /** A network disk may report a lost write only when its file is closed. */
