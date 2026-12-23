@@ -121,22 +121,12 @@ export interface RedactingTransport extends Transport {
     ((options?: { signal?: AbortSignal }) => Promise<void>)
 }
 
-type Limiter = <T>(task: () => Promise<T>) => Promise<T>
-
 interface QueuedRecord {
   level: LogLevel
   message: string
   meta?: Record<string, unknown>
   /** When the record was logged, fixed when it was queued. */
   time: Date
-}
-
-interface WalkContext {
-  callOptions: NeuralCallOptions
-  limit: Limiter
-  maxDepth: number
-  redactor: NeuralRedactor
-  seen: ReadonlySet<object>
 }
 
 const resolveRedactor = (
@@ -159,28 +149,32 @@ const loadRedactorOnce = (
   }
 }
 
-const createLimiter = (max: number): Limiter => {
-  const waiting: (() => void)[] = []
-  let running = 0
+type Redact = (text: string) => Promise<string>
 
-  return async task => {
-    if (running >= max) {
+/** Sends the texts of one record to the model, a few at a time. */
+const createRedact = (
+  redactor: NeuralRedactor,
+  options: NeuralCallOptions
+): Redact => {
+  const waiting: (() => void)[] = []
+  let calls = 0
+  return async text => {
+    if (text.length === 0) {
+      return text
+    }
+    calls += 1
+    if (calls > MAX_CONCURRENT_CALLS) {
       const { promise, resolve }: PromiseWithResolvers<void> =
         Promise.withResolvers()
       waiting.push(resolve)
       await promise
-    } else {
-      running += 1
     }
     try {
-      return await task()
+      const { redactedText } = await redactor.redaction(text, options)
+      return redactedText
     } finally {
-      const wake = waiting.shift()
-      if (wake === undefined) {
-        running -= 1
-      } else {
-        wake()
-      }
+      calls -= 1
+      waiting.shift()?.()
     }
   }
 }
@@ -195,52 +189,11 @@ const withCallGroup = <T>(
   return redactor.withCallGroup(group => body(group))
 }
 
-const redactText = async (
-  text: string,
-  { callOptions, limit, redactor }: WalkContext
-): Promise<string> => {
-  if (text.length === 0) {
-    return text
-  }
-  const { redactedText } = await limit(() =>
-    redactor.redaction(text, callOptions)
-  )
-  return redactedText
-}
+/** Redacts one value of an object. `jsonOf` is the object whose `toJSON` returned it. */
+type Walk = (value: unknown, key: string, jsonOf?: object) => Promise<unknown>
 
-interface ErrorField {
-  enumerable: boolean
-  key: string
-  value: unknown
-}
-
-interface ErrorSnapshot {
-  code?: number
-  fields: ErrorField[]
-  message: unknown
-  name: unknown
-  prototype: object | null
-}
-
-/** Where a value sits: the key `toJSON` is called with, and whether to call it. */
-interface Slot {
-  callToJson: boolean
-  key: string
-}
-
-/**
- * An object as JSON.stringify reads it. `as-is` is delivered by reference,
- * and `serialized` is what `toJSON` returned or the primitive inside a
- * wrapper object.
- */
-type Shape =
-  | { error: ErrorSnapshot; kind: 'error' }
-  | { fields: [string, unknown][]; kind: 'fields' }
-  | { items: unknown[]; kind: 'items' }
-  | { kind: 'as-is' }
-  | { kind: 'serialized'; value: unknown }
-
-type ToJson = (this: object, key: string) => unknown
+/** Makes the redacted copy of an object that has been read. */
+type MakeCopy = (walk: Walk) => unknown
 
 // The tag names the wrapper and the prototype's valueOf checks it is one, as
 // JSON.stringify unboxes by internal slot rather than by `instanceof`.
@@ -251,32 +204,81 @@ const BOXED_VALUE_OF = new Map<string, (this: object) => unknown>([
   ['[object String]', String.prototype.valueOf]
 ])
 
-const readError = (error: Error): ErrorSnapshot => {
-  const record = error as unknown as Record<string, unknown>
-  return {
-    code: error instanceof DOMException ? error.code : undefined,
-    fields: (canReadStack(error)
-      ? Object.getOwnPropertyNames(error)
-      : ['cause', 'errors', ...Object.keys(error)]
-    ).map(key => ({
-      enumerable: Object.prototype.propertyIsEnumerable.call(error, key),
-      key,
-      value: record[key]
-    })),
-    message: error.message,
-    name: error.name,
-    prototype: Object.getPrototypeOf(error) as object | null
+const copyError = (original: Error): MakeCopy => {
+  const code = original instanceof DOMException ? original.code : undefined
+  const own = canReadStack(original)
+    ? Object.getOwnPropertyNames(original)
+    : ['cause', 'errors', ...Object.keys(original)]
+  const fields = own.map(key => ({
+    enumerable: Object.prototype.propertyIsEnumerable.call(original, key),
+    key,
+    value: Reflect.get(original, key) as unknown
+  }))
+  const { message, name } = original
+  const copy = Object.create(
+    Object.getPrototypeOf(original) as object | null
+  ) as object
+  // Defined, not assigned: DOMException's name and message are getter-only
+  // accessors on the prototype, and assigning through them throws.
+  const define = (key: string, value: unknown, enumerable = false): void => {
+    Object.defineProperty(copy, key, {
+      configurable: true,
+      enumerable,
+      value,
+      writable: true
+    })
+  }
+  return async walk => {
+    const values = await Promise.all(
+      fields.map(({ key, value }) =>
+        key === 'name' ? value : walk(value, key)
+      )
+    )
+    // Same keys, order and enumerability as the original, so a transport
+    // serializes the copy exactly as it would the original.
+    for (const [index, { enumerable, key }] of fields.entries()) {
+      define(key, values[index], enumerable)
+    }
+    if (!own.includes('name')) {
+      define('name', name)
+    }
+    if (!own.includes('message')) {
+      define('message', await walk(message, 'message'))
+    }
+    if (code !== undefined) {
+      // The copy has no DOMException internal slot for the `code` getter.
+      define('code', code)
+    }
+    return copy
   }
 }
 
+const copyRecord =
+  (fields: [string, unknown][]) =>
+  async (walk: Walk): Promise<Record<string, unknown>> => {
+    const walked = await Promise.all(
+      fields.map(async ([key, value]) => [key, await walk(value, key)] as const)
+    )
+    // JSON.stringify does not call a toJSON found on what toJSON returned or
+    // among a Map's entries. Left on the copy, the transport would call it.
+    return Object.fromEntries(
+      walked.filter(
+        ([key, value]) => !(key === 'toJSON' && typeof value === 'function')
+      )
+    )
+  }
+
 /**
- * Reads `value` in one synchronous step, so a getter, a Proxy trap or a Map
- * key that throws is caught before any model call. JSON.stringify would
- * throw on the same read.
+ * Reads `value` as JSON.stringify does, in one synchronous step, so a getter,
+ * a Proxy trap or a Map key that throws is caught before any model call.
  */
-const readShape = (value: object, { callToJson, key }: Slot): Shape => {
+const readObject = (
+  value: object,
+  key: string,
+  callToJson: boolean
+): MakeCopy => {
   if (value instanceof Error) {
-    return { error: readError(value), kind: 'error' }
+    return copyError(value)
   }
   if (callToJson) {
     // Before toJSON, since a Buffer has one. The model reads only strings,
@@ -286,176 +288,63 @@ const readShape = (value: object, { callToJson, key }: Slot): Shape => {
       value instanceof ArrayBuffer ||
       ArrayBuffer.isView(value)
     ) {
-      return { kind: 'as-is' }
+      return () => value
     }
     const { toJSON } = value as { toJSON?: unknown }
     if (typeof toJSON === 'function') {
-      return { kind: 'serialized', value: (toJSON as ToJson).call(value, key) }
+      const json: unknown = toJSON.call(value, key)
+      return walk => walk(json, key, value)
     }
   }
   const unbox = BOXED_VALUE_OF.get(Object.prototype.toString.call(value))
-  if (unbox !== undefined) {
-    return { kind: 'serialized', value: unbox.call(value) }
+  if (unbox) {
+    const primitive = unbox.call(value)
+    return walk => walk(primitive, key)
   }
   if (value instanceof Map) {
-    return {
-      fields: Array.from(value, ([entryKey, entry]: [unknown, unknown]) => [
+    return copyRecord(
+      Array.from(value, ([entryKey, entry]: [unknown, unknown]) => [
         String(entryKey),
         entry
-      ]),
-      kind: 'fields'
-    }
+      ])
+    )
   }
   if (value instanceof Set || Array.isArray(value)) {
-    return { items: [...(value as Iterable<unknown>)], kind: 'items' }
+    const items = [...(value as Iterable<unknown>)]
+    return walk =>
+      Promise.all(items.map((item, index) => walk(item, String(index))))
   }
-  return { fields: Object.entries(value), kind: 'fields' }
+  return copyRecord(Object.entries(value))
 }
 
-const walker = {
-  error: async (
-    snapshot: ErrorSnapshot,
-    context: WalkContext,
-    depth: number
-  ): Promise<Error> => {
-    const clone = Object.create(snapshot.prototype) as Error &
-      Record<string, unknown>
-    // Defined, not assigned: DOMException's name and message are getter-only
-    // accessors on the prototype, and assigning through them throws.
-    const define = (key: string, value: unknown, enumerable: boolean): void => {
-      Object.defineProperty(clone, key, {
-        configurable: true,
-        enumerable,
-        value,
-        writable: true
-      })
-    }
-    const values = await Promise.all(
-      snapshot.fields.map(({ key, value }) =>
-        key === 'name'
-          ? value
-          : walker.value(value, context, depth + 1, {
-              callToJson: true,
-              key
-            })
-      )
-    )
-    // Same keys, order and enumerability as the original, so a transport
-    // serializes the copy exactly as it would the original.
-    for (const [index, { enumerable, key }] of snapshot.fields.entries()) {
-      define(key, values[index], enumerable)
-    }
-    if (!Object.hasOwn(clone, 'name')) {
-      define('name', snapshot.name, false)
-    }
-    if (!Object.hasOwn(clone, 'message')) {
-      define(
-        'message',
-        await walker.value(snapshot.message, context, depth + 1, {
-          callToJson: true,
-          key: 'message'
-        }),
-        false
-      )
-    }
-    if (snapshot.code !== undefined) {
-      // The clone has no DOMException internal slot for the `code` getter.
-      define('code', snapshot.code, false)
-    }
-    return clone
-  },
-
-  fields: async (
-    fields: [string, unknown][],
-    context: WalkContext,
-    depth: number
-  ): Promise<Record<string, unknown>> => {
-    const entries = await Promise.all(
-      fields.map(
-        async ([key, value]) =>
-          [
-            key,
-            await walker.value(value, context, depth + 1, {
-              callToJson: true,
-              key
-            })
-          ] as const
-      )
-    )
-    // JSON.stringify does not call a toJSON found on what toJSON returned or
-    // among a Map's entries. Left on the copy, the transport would call it.
-    return Object.fromEntries(
-      entries.filter(
-        ([key, value]) => !(key === 'toJSON' && typeof value === 'function')
-      )
-    )
-  },
-
-  object: async (
-    value: object,
-    context: WalkContext,
-    depth: number,
-    slot: Slot
-  ): Promise<unknown> => {
-    if (context.seen.has(value)) {
-      return CIRCULAR_TEXT
-    }
-    let shape: Shape
-    try {
-      shape = readShape(value, slot)
-    } catch {
-      return UNSERIALIZABLE_TEXT
-    }
-    if (shape.kind === 'as-is') {
-      return value
-    }
-
-    const childContext: WalkContext = {
-      ...context,
-      seen: new Set(context.seen).add(value)
-    }
-    if (shape.kind === 'serialized') {
+/** A copy of `meta` with the strings in it redacted, down to `maxDepth` levels. */
+const redactMeta = (
+  meta: Record<string, unknown>,
+  redact: Redact,
+  maxDepth: number
+): Promise<Record<string, unknown>> => {
+  const walkInside =
+    (parents: ReadonlySet<object>, depth: number): Walk =>
+    async (value, key, jsonOf) => {
+      if (typeof value === 'string') {
+        return await redact(value)
+      }
+      if (value === null || typeof value !== 'object' || depth >= maxDepth) {
+        return value
+      }
       // A toJSON that returns its own object is walked as that object.
-      return await walker.value(
-        shape.value,
-        shape.value === value ? context : childContext,
-        depth + 1,
-        { callToJson: false, key: slot.key }
-      )
+      if (parents.has(value) && value !== jsonOf) {
+        return CIRCULAR_TEXT
+      }
+      let makeCopy: MakeCopy
+      try {
+        makeCopy = readObject(value, key, jsonOf === undefined)
+      } catch {
+        return UNSERIALIZABLE_TEXT
+      }
+      return await makeCopy(walkInside(new Set(parents).add(value), depth + 1))
     }
-    if (shape.kind === 'error') {
-      return await walker.error(shape.error, childContext, depth)
-    }
-    if (shape.kind === 'items') {
-      return await Promise.all(
-        shape.items.map((item, index) =>
-          walker.value(item, childContext, depth + 1, {
-            callToJson: true,
-            key: String(index)
-          })
-        )
-      )
-    }
-    return await walker.fields(shape.fields, childContext, depth)
-  },
-
-  value: (
-    value: unknown,
-    context: WalkContext,
-    depth: number,
-    slot: Slot
-  ): Promise<unknown> => {
-    if (typeof value === 'string') {
-      return redactText(value, context)
-    }
-    if (value === null || typeof value !== 'object') {
-      return Promise.resolve(value)
-    }
-    if (depth >= context.maxDepth) {
-      return Promise.resolve(value)
-    }
-    return walker.object(value, context, depth, slot)
-  }
+  return copyRecord(Object.entries(meta))(walkInside(new Set([meta]), 1))
 }
 
 interface Queue {
@@ -673,18 +562,12 @@ export const withRedaction = (
     meta: Record<string, unknown> | undefined,
     group?: string
   ): Promise<{ message: string; meta?: Record<string, unknown> }> => {
-    const context: WalkContext = {
-      callOptions: { group, labels, minimumConfidence },
-      limit: createLimiter(MAX_CONCURRENT_CALLS),
-      maxDepth,
-      redactor,
-      seen: new Set(meta === undefined ? [] : [meta])
-    }
+    const redact = createRedact(redactor, { group, labels, minimumConfidence })
     return {
-      message: await redactText(message, context),
+      message: await redact(message),
       meta:
         includeMeta && meta !== undefined
-          ? await walker.fields(Object.entries(meta), context, 0)
+          ? await redactMeta(meta, redact, maxDepth)
           : meta
     }
   }
