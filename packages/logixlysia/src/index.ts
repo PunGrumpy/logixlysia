@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { types } from 'node:util'
 import { Elysia } from 'elysia'
 import { resolveOptions, validateTimeoutMs } from './config/resolve-options'
 import {
@@ -1646,6 +1647,18 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
         return
       }
       record.returned = handled
+      const sent = asStatusResponse(handled)?.response
+      // Only a real generator: Elysia sends some iterators written by hand as
+      // JSON. The wrapper goes into the result the app returned, because a
+      // value returned from here makes Elysia 2 skip the app's later hooks.
+      if (types.isGeneratorObject(sent) && !Object.isFrozen(handled)) {
+        Reflect.set(
+          handled as object,
+          'response',
+          wrapStream(request, record, sent)
+        )
+        return
+      }
       const wrapped = wrapStream(request, record, handled)
       if (wrapped !== undefined) {
         return wrapped

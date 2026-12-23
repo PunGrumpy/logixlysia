@@ -29,14 +29,13 @@ const BODIES: Record<string, (id: string) => unknown> = {
     yield sse('2')
     say(id)
   },
+  statusBody: id => status(201, asyncBody(id)),
   syncBody: function* syncBody(id) {
     yield 'data: 1\n\n'
     say(id)
     yield 'data: 2\n\n'
     say(id)
-  },
-  // Elysia 2 has no hook path: its wrap runs for groups too.
-  ...(isElysia2 ? {} : { statusBody: id => status(201, asyncBody(id)) })
+  }
 }
 
 const logTo = (transport: MemoryTransport) =>
