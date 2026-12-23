@@ -594,16 +594,11 @@ const passesMod97 = (iban: string): boolean => {
   return BigInt(digits.join('')) % 97n === 1n
 }
 
-const ibanSpans = (text: string): Span[] => {
-  const spans: Span[] = []
-  for (const { groups, index } of matchesOf(text, IBAN_REGEX)) {
+const ibanSpans = (text: string): Span[] =>
+  matchesOf(text, IBAN_REGEX).flatMap(({ groups, index }): Span[] => {
     const { iban = '' } = groups ?? {}
-    if (index >= (spans.at(-1)?.[1] ?? 0) && passesMod97(iban)) {
-      spans.push([index, index + iban.length])
-    }
-  }
-  return spans
-}
+    return passesMod97(iban) ? [[index, index + iban.length]] : []
+  })
 
 /**
  * About one digit string in ten passes the Luhn check, so a number counts as a
@@ -723,14 +718,13 @@ const JWT_REGEX = new RegExp(
 )
 
 const HTTP_TOKEN_CHAR = String.raw`[\w\-.~+/]`
-const HTTP_TOKEN_MIN_LENGTH = 8
 /**
  * A token of at least 8 characters, or one that holds a marker: the rules
  * before this one mask a key, an email, an address or a card inside a token
  * and leave the rest of it.
  */
 const HTTP_CREDENTIAL_REGEX = new RegExp(
-  String.raw`\b(?<scheme>[Bb]earer|[Bb]asic)\s+(?<token>(?:${HTTP_TOKEN_CHAR}*(?:${MARKER_SOURCE}${HTTP_TOKEN_CHAR}*)+|${HTTP_TOKEN_CHAR}{${HTTP_TOKEN_MIN_LENGTH},})=*)`,
+  String.raw`\b(?<scheme>[Bb]earer|[Bb]asic)\s+(?<token>(?:${HTTP_TOKEN_CHAR}*(?:${MARKER_SOURCE}${HTTP_TOKEN_CHAR}*)+|${HTTP_TOKEN_CHAR}{8,})=*)`,
   'gu'
 )
 const TRAILING_SCHEME_REGEX = /\b(?:[Bb]earer|[Bb]asic)$/u
@@ -760,12 +754,7 @@ const redactHttpCredentials = (text: string): string => {
       end -= token.length - secret.length
       HTTP_CREDENTIAL_REGEX.lastIndex = end
     }
-    // The length is the whole token's: one that is short only because a scheme
-    // was cut off its end is still a credential.
-    if (
-      token.length >= HTTP_TOKEN_MIN_LENGTH &&
-      CREDENTIAL_REGEX.test(secret)
-    ) {
+    if (CREDENTIAL_REGEX.test(secret)) {
       result += `${text.slice(copiedTo, match.index)}${scheme} ${REDACTED_TEXT}`
       copiedTo = end
     }
@@ -829,13 +818,7 @@ const decodeEscapes = (text: string): string =>
 const isSensitiveQueryName = (
   name: string,
   keys?: readonly string[]
-): boolean => {
-  const spaced = name.replaceAll('+', ' ')
-  return isSensitiveKey(
-    spaced.includes('%') ? decodeEscapes(spaced) : spaced,
-    keys
-  )
-}
+): boolean => isSensitiveKey(decodeEscapes(name.replaceAll('+', ' ')), keys)
 
 /**
  * `name=` after `?`, `&`, `;` or `#`, so a path parameter
@@ -863,8 +846,8 @@ const QUERY_VALUE_REGEX = /[^\s&;#"<>]*/uy
  * of its token. It can hold `&`, so it ends at the next `;`, `/` or `#`.
  */
 const PATH_PARAMETER_VALUE_REGEX = /[^\s;/#"<>]*/uy
-/** Each token of a text, and the part of it before any `?` or `#`. */
-const TOKEN_REGEX = /(?=\S)(?<path>[^\s?#]*)\S*/gu
+/** What starts a token of a text, or ends the path in it. */
+const PATH_BOUND_REGEX = /[\s?#]/gu
 
 /** Whether `mark` and `name` make a query name: a URL that starts the text, a hash route or a URL after a `;` does not. */
 const isQueryName = (mark: string, name: string, isForm: boolean): boolean => {
@@ -885,15 +868,15 @@ const queryValueSpans = (
 ): Span[] => {
   const spans: Span[] = []
   let maskedTo = 0
-  let pathAt: ReturnType<typeof spanFinder> | undefined
+  let readTo = 0
+  let isPath = true
+  /** Asked with rising positions only, so each part of the text is read once. */
   const isInPath = (index: number): boolean => {
-    pathAt ??= spanFinder(
-      matchesOf(text, TOKEN_REGEX).map(token => [
-        token.index,
-        token.index + (token.groups?.path ?? '').length
-      ])
-    )
-    return pathAt(index) !== undefined
+    const bounds = matchesOf(text.slice(readTo, index), PATH_BOUND_REGEX)
+    const [bound] = bounds.at(-1) ?? []
+    isPath = bound === undefined ? isPath : bound !== '?' && bound !== '#'
+    readTo = index
+    return isPath
   }
   for (const { 0: match, groups, index } of matchesOf(text, QUERY_NAME_REGEX)) {
     const { mark = '', name = '' } = groups ?? {}
@@ -997,22 +980,16 @@ const quotedValueEnd = (
 }
 
 const jsonValueSpans = (text: string, keys?: readonly string[]): Span[] => {
-  const spans: Span[] = []
-  ERROR_JSON_REGEX.lastIndex = 0
-  let match = ERROR_JSON_REGEX.exec(text)
-  while (match !== null) {
+  let maskedTo = 0
+  return matchesOf(text, ERROR_JSON_REGEX).flatMap((match): Span[] => {
     const { name = '', slashes = '' } = match.groups ?? {}
-    if (isSensitiveKey(name, keys)) {
-      const start = ERROR_JSON_REGEX.lastIndex
-      const end = quotedValueEnd(text, start, '"', slashes.length)
-      if (end > start) {
-        spans.push([start, end])
-      }
-      ERROR_JSON_REGEX.lastIndex = end
+    if (match.index < maskedTo || !isSensitiveKey(name, keys)) {
+      return []
     }
-    match = ERROR_JSON_REGEX.exec(text)
-  }
-  return spans
+    const start = match.index + match[0].length
+    maskedTo = quotedValueEnd(text, start, '"', slashes.length)
+    return maskedTo > start ? [[start, maskedTo]] : []
+  })
 }
 
 /**
@@ -1038,7 +1015,7 @@ const closingQuoteCheck = (
       const [mark] = match
       if (mark === '\n' || mark === '\r') {
         open.clear()
-      } else if (!(mark.endsWith('\\') || open.delete(mark))) {
+      } else if (!open.delete(mark)) {
         open.add(mark)
       }
       match = QUOTE_MARK_REGEX.exec(text)
