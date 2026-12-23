@@ -37,6 +37,7 @@ const gzipFile = async (
   const source = await fs.open(sourcePath, 'r')
   let target: FileHandle | undefined
   let archived = false
+  let writeError: unknown
   try {
     const file = await fs.open(archivePath, 'w', fileMode)
     target = file
@@ -47,13 +48,21 @@ const gzipFile = async (
       createGzip(),
       async (chunks: AsyncIterable<Buffer>) => {
         for await (const chunk of chunks) {
-          await writeWhole(file, chunk)
+          try {
+            await writeWhole(file, chunk)
+          } catch (error) {
+            writeError = error
+            throw error
+          }
         }
       }
     )
     // Closed here because a network disk may report a lost write only now.
     await file.close()
     archived = true
+  } catch (error) {
+    // Bun 1.3 rejects with the AbortError that stopped the other streams.
+    throw writeError ?? error
   } finally {
     // The streams close their handles once the pipeline settles, and closing
     // a closed handle does nothing. A stream that was never built, or that
