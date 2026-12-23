@@ -991,8 +991,8 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       contextStore.pinContext(request, { requestId: choice.id })
       // Set at the start as well as at close: a short-circuited request
       // never reaches the later hooks, and the wrap runs after the Response
-      // exists.
-      setHeaders[choice.header] = choice.id
+      // exists. An app can freeze its headers, and an assignment would throw.
+      Reflect.set(setHeaders, choice.header, choice.id)
     }
 
     if (enrichers && !isExcluded(request)) {
@@ -1049,7 +1049,11 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
         | string
         | undefined
       if (id) {
-        setHeaders[requestIdHeaderKey(setHeaders, requestIdConfig)] = id
+        Reflect.set(
+          setHeaders,
+          requestIdHeaderKey(setHeaders, requestIdConfig),
+          id
+        )
       }
     }
 
