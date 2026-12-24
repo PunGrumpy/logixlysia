@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { createHttpTransport } from '../../src/adapters/shared'
 import type { HttpTransportInput, LogEntry } from '../../src/adapters/shared'
+import { createOtlpTransport } from '../../src/otlp'
 import { createSentryTransport } from '../../src/sentry'
 import { sleep } from '../_helpers/sleep'
 import { everyAdapter } from './every-adapter'
@@ -119,6 +120,53 @@ test('credentials in the URL work without a headers option', async () => {
   })
   expect(headers?.authorization).toBe(
     `Basic ${Buffer.from('user:fake').toString('base64')}`
+  )
+})
+
+// `fetch` takes each of these.
+describe.each([
+  ['a Headers', () => new Headers({ 'X-Key': 'fake' }), 'fake'],
+  ['a list of pairs', () => [['X-Key', 'fake']], 'fake'],
+  [
+    'a list with a name twice',
+    () => [
+      ['X-Key', 'fake'],
+      ['x-key', 'spare']
+    ],
+    'fake, spare'
+  ],
+  ['a Map', () => new Map([['X-Key', 'fake']]), 'fake']
+])('headers given as %s', (_, make, value) => {
+  const headers = make() as never
+
+  test('go out with a request of your own', async () => {
+    const { headers: sent } = await send([{ status: 200 }], { headers })
+    expect(new Headers(sent).get('x-key')).toBe(value)
+  })
+
+  test('go out with an OTLP request', async () => {
+    const stub = stubFetch([{ status: 200 }])
+    try {
+      const transport = createOtlpTransport({
+        endpoint: 'https://otlp.example',
+        headers
+      })
+      transport.log('INFO', 'one')
+      await transport.flush()
+      expect(new Headers(stub.calls[0]?.headers).get('x-key')).toBe(value)
+    } finally {
+      stub.restore()
+    }
+  })
+})
+
+test('a header in a list that cannot be sent is named, without its value', () => {
+  const headers = [['X-Key', 'fake\nsecret']] as never
+
+  expect(() =>
+    createOtlpTransport({ endpoint: 'https://otlp.example', headers })
+  ).toThrow(
+    /^\[logixlysia\] OTLP transport: header 'X-Key' has a value that is not valid(?!.*secret)/su
   )
 })
 

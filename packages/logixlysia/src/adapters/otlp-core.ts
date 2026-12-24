@@ -4,6 +4,7 @@ import {
   defaultBody,
   flattenMeta,
   getPath,
+  headerPairs,
   idValue,
   jsonItems,
   OTEL_SEVERITY,
@@ -137,7 +138,7 @@ export const mergeHeaders = (
   ...layers: Record<string, string>[]
 ): Record<string, string> => {
   const headers = new Map<string, [string, string]>()
-  for (const [name, value] of layers.flatMap(layer => Object.entries(layer))) {
+  for (const [name, value] of layers.flatMap(layer => headerPairs(layer))) {
     headers.set(name.toLowerCase(), [name, value])
   }
   return Object.fromEntries(headers.values())

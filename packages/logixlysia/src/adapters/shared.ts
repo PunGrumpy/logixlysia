@@ -1301,6 +1301,23 @@ const isSendableHeader = (name: string, value: string): boolean => {
   }
 }
 
+/** A JavaScript caller can give what `fetch` also takes, or nothing. */
+export const headerPairs = (
+  headers: Record<string, string>
+): [string, string][] => {
+  const given = headers ?? {}
+  if (!(Symbol.iterator in given)) {
+    return Object.entries(given)
+  }
+  const pairs = [...(given as unknown as Headers)]
+  try {
+    // Joins the values of a name that comes twice.
+    return [...new Headers(pairs)]
+  } catch {
+    return pairs
+  }
+}
+
 /**
  * The headers of every request. Node's `fetch` rejects a URL that carries
  * credentials, so they travel as Basic auth unless the adapter set its own.
@@ -1310,8 +1327,7 @@ const requestHeaders = (
   { password, username }: URL,
   gzipped: boolean
 ): Record<string, string> => {
-  // A JavaScript caller may leave headers out, which sends none.
-  const headers = new Map(Object.entries(given ?? {}))
+  const headers = new Map(headerPairs(given))
   const find = (wanted: string): string | undefined =>
     [...headers.keys()].find(name => name.toLowerCase() === wanted)
   if ((username || password) && find('authorization') === undefined) {
