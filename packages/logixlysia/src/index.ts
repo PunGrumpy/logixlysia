@@ -576,6 +576,10 @@ const headersToMap = (
     : returned.headers
 }
 
+/** For a later read: Bun takes the length out of a response as it sends it. */
+const keptHeaders = (headers: Headers | undefined): Headers | undefined =>
+  headers && new Headers(headers)
+
 /**
  * Before 1.4, JavaScript that reads a `type: 'direct'` stream, which is also
  * the body of `new Response(asyncGenerator)`, can take Bun down: a stream that
@@ -1323,13 +1327,14 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     }
     const { set } = record
     if (set && canBeOfAnother(record)) {
-      answersSeen.set(set, { headers: responseHeaders, status: givenStatus })
+      const headers = keptHeaders(responseHeaders)
+      answersSeen.set(set, { headers, status: givenStatus })
       if (!lineOwners.has(set)) {
         // Elysia skipped the hooks from which another instance takes the line,
         // all but the last.
         record.finishLate = () => {
           claimLine(record, set)
-          finishRequest(request, record, givenStatus, responseHeaders)
+          finishRequest(request, record, givenStatus, headers)
         }
         const finishAfterHooks = async (): Promise<void> => {
           await afterResponseHooks()
@@ -1393,8 +1398,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
   const keepAnswer = (record: RequestRecord, response: unknown): void => {
     record.streamStatus = responseStatus(response, missingStatus)
     if (enrichers?.response.length && response instanceof Response) {
-      // Bun takes the headers out of a response as it sends it.
-      record.streamHeaders = new Headers(response.headers)
+      record.streamHeaders = keptHeaders(response.headers)
     }
   }
 
@@ -1524,7 +1528,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       const handled = await pending
       scopeBody(request, handled)
       status = resolveHandledStatus(set.status, handled)
-      headers = headersToMap(handled, set.headers)
+      headers = keptHeaders(headersToMap(handled, set.headers))
     } catch (error) {
       failure = error
     }

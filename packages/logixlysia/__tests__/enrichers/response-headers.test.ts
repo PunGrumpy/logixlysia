@@ -1,11 +1,13 @@
 import { describe, expect, test } from 'bun:test'
+import { Elysia, sse, status } from 'elysia'
 import type { AnyElysia } from 'elysia'
-import { sse, status } from 'elysia'
 import { logixlysia } from '../../src'
 import type { EnricherLike, EnricherResponseInput } from '../../src/interfaces'
 import { createMemoryTransport } from '../../src/testing'
 import { layouts } from '../_helpers/layouts'
 import { seededRandom } from '../_helpers/seeded'
+import { sleep } from '../_helpers/sleep'
+import { waitFor } from '../_helpers/wait-for'
 
 type Build = (typeof layouts)[number][1]
 type ResponseHeaders = EnricherResponseInput['headers']
@@ -208,6 +210,25 @@ const wrapped = layouts.filter(([layout]) =>
   ['nested module', 'root', 'two plugins'].includes(layout)
 )
 
+const HEADERS = {
+  'content-length': '5',
+  'content-type': 'text/plain',
+  'x-cache': 'HIT'
+}
+
+const sized = () => new Response('hello', { headers: HEADERS })
+
+const sizedLater = async () => {
+  await sleep(1)
+  return sized()
+}
+
+const slowly = async function* slowly() {
+  yield 'hel'
+  await sleep(5)
+  yield 'lo'
+}
+
 /** Elysia fails to send each of these, so the client gets an error. */
 const WITHOUT_TEXT = [
   { 'Set-Cookie': Object.create(null) },
@@ -318,6 +339,60 @@ describe('the response headers an enricher reads', () => {
           'x-request-id': expect.any(String)
         })
       }
+    }
+  )
+
+  // Bun takes the headers out of a `Response` as it sends it.
+  test.each([
+    ...layouts,
+    [
+      'a route next to two modules',
+      ({ plugin, routes }) =>
+        routes(
+          new Elysia()
+            .use(new Elysia().use(plugin()).get('/a', () => 'a'))
+            .use(new Elysia().use(plugin()).get('/b', () => 'b'))
+        )
+    ] satisfies (typeof layouts)[number]
+  ])(
+    'are still there when the line is written after the answer went out (%s)',
+    async (_layout, build) => {
+      const enricher = {
+        response: ({ headers }: EnricherResponseInput) => ({
+          read: `${headers['content-length']} ${headers['x-cache']}`
+        })
+      }
+      const { app, memory } = appOf(build, [enricher], module =>
+        module
+          .get('/now', () => sized())
+          // Elysia does not see that this one has to be awaited.
+          .get('/later', ({ query }) => (query.none ? 'none' : sizedLater()))
+          .get('/stream', ({ set }) => {
+            Object.assign(set.headers, HEADERS)
+            return slowly()
+          })
+      )
+      app.listen(0)
+
+      const paths = Array.from({ length: 8 }, () => [
+        '/now',
+        '/later',
+        '/stream'
+      ]).flat()
+      await Promise.all(
+        paths.map(async path => {
+          const answer = await fetch(new URL(path, app.server?.url))
+          expect(await answer.text()).toBe('hello')
+        })
+      )
+      await waitFor(() => memory.records.length >= paths.length)
+      await app.stop(true)
+
+      expect(
+        memory.records
+          .map(({ context, path }) => `${path} ${context?.read}`)
+          .toSorted()
+      ).toEqual(paths.map(path => `${path} 5 HIT`).toSorted())
     }
   )
 
