@@ -103,4 +103,14 @@ describe('what JSON writes of a masked value', () => {
     const bytes = { array: new Uint8Array([1, 2]), buffer: Buffer.from('hi') }
     expect(redact(bytes)).toBe(bytes)
   })
+
+  // Listing the items took half a second for each of these.
+  test('leaves an upload as it is without listing its bytes', () => {
+    const upload = { body: new Uint8Array(1_000_000) }
+    const startedAt = performance.now()
+    for (let round = 0; round < 5; round += 1) {
+      expect(redact(upload)).toBe(upload)
+    }
+    expect(performance.now() - startedAt).toBeLessThan(500)
+  })
 })

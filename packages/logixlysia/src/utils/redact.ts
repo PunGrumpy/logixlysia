@@ -1421,7 +1421,13 @@ const readToJson = (value: object): unknown =>
 const callToJson = (value: object): unknown =>
   readOrUnserializable(() => (value as { toJSON: () => unknown }).toJSON())
 
-/** Whether `value` is a typed array that JSON writes as numbers. A field of its own would come after its items. */
+const MAX_LISTED_ITEMS = 1024
+
+/**
+ * Whether `value` is a typed array that JSON writes as numbers. A field of its
+ * own would come after its items. Bun 1.3 takes half a second to list those of
+ * a megabyte, so a long one is not searched.
+ */
 const holdsOnlyBytes = (value: object): boolean => {
   if (!ArrayBuffer.isView(value)) {
     return false
@@ -1429,6 +1435,9 @@ const holdsOnlyBytes = (value: object): boolean => {
   const toJSON = readToJson(value)
   if (toJSON !== undefined) {
     return toJSON === Buffer.prototype.toJSON
+  }
+  if ((value as Uint8Array).length > MAX_LISTED_ITEMS) {
+    return true
   }
   const last = Object.keys(value).at(-1)
   return last === undefined || String(Number(last)) === last
@@ -1451,7 +1460,7 @@ const unboxString = (value: object): string | undefined => {
     value: length,
     writable
   } = Object.getOwnPropertyDescriptor(value, 'length') ?? { writable: true }
-  if (configurable || enumerable || writable) {
+  if (configurable || enumerable || writable || !Number.isSafeInteger(length)) {
     return undefined
   }
   try {
@@ -1836,7 +1845,7 @@ class Walk {
         define(
           key,
           this.#field(key, readKey(original, key), place),
-          Object.prototype.propertyIsEnumerable.call(original, key)
+          isEnumerable(original, key)
         )
       }
     }
@@ -1853,6 +1862,14 @@ const namesOf = (
     return list(value)
   } catch {
     return []
+  }
+}
+
+const isEnumerable = (value: object, key: string): boolean => {
+  try {
+    return Object.prototype.propertyIsEnumerable.call(value, key)
+  } catch {
+    return false
   }
 }
 
