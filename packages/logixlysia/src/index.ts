@@ -969,11 +969,8 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     options.config?.flushTimeoutMs ?? DEFAULT_FLUSH_TIMEOUT_MS
   const flushWithinDeadline = async (): Promise<void> => {
     const deadline = startDeadline(flushTimeoutMs)
-    try {
-      await flushAll(options, deadline.signal)
-    } finally {
-      deadline.dispose()
-    }
+    await flushAll(options, deadline.signal)
+    deadline.dispose()
   }
   const handOver = (waitUntil: WaitUntil, work: () => Promise<void>): void => {
     try {
@@ -991,11 +988,8 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     const flush = { generation, running: true }
     handOver(waitUntil, () =>
       handOffFlushes.run(flush, async () => {
-        try {
-          await flushWithinDeadline()
-        } finally {
-          flush.running = false
-        }
+        await flushWithinDeadline()
+        flush.running = false
       })
     )
   }
@@ -1009,15 +1003,15 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
    */
   const handOffLateFlush = (record: RequestRecord): void => {
     const parent = handOffFlushes.getStore()
+    const generation = (parent?.generation ?? -1) + 1
     if (
       !record.finalFlushHandedOff ||
       record.lateFlushQueued ||
-      parent?.running === true ||
-      (parent?.generation ?? -1) >= LAST_LATE_FLUSH_GENERATION
+      parent?.running ||
+      generation > LAST_LATE_FLUSH_GENERATION
     ) {
       return
     }
-    const generation = parent === undefined ? 0 : parent.generation + 1
     record.lateFlushQueued = true
     queueMicrotask(() => {
       record.lateFlushQueued = false

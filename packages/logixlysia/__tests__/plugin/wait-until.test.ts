@@ -9,9 +9,11 @@ import type {
   Transport
 } from '../../src/interfaces'
 import { spyConsole } from '../_helpers/console'
+import { layouts } from '../_helpers/layouts'
 import { neverSettles } from '../_helpers/never-settles'
 import { sleep } from '../_helpers/sleep'
 import { waitFor } from '../_helpers/wait-for'
+import { watchTimers } from '../adapters/helpers'
 
 const encoder = new TextEncoder()
 
@@ -141,6 +143,39 @@ describe('waitUntil', () => {
     await Promise.all(promises)
   })
 
+  // Elysia runs no hook that opens such a request in a later module.
+  test.each(layouts)(
+    'is called once for a body that does not parse, %s',
+    async (_layout, build) => {
+      const { sent, transport } = batchingTransport()
+      const promises: Promise<void>[] = []
+      const app = build({
+        before: elysia => elysia,
+        plugin: () =>
+          logixlysia({
+            config: {
+              ...baseConfig,
+              transports: [transport],
+              waitUntil: promise => promises.push(promise)
+            }
+          }),
+        routes: elysia => elysia.post('/', ({ body }) => body)
+      })
+      await app.handle(
+        new Request('http://localhost/', {
+          body: '{',
+          headers: { 'content-type': 'application/json' },
+          method: 'POST'
+        })
+      )
+      await waitFor(() => promises.length > 0)
+      await sleep(5)
+      expect(promises).toHaveLength(1)
+      await promises[0]
+      expect(sent).toHaveLength(1)
+    }
+  )
+
   test('is called after a job', async () => {
     const gate: PromiseWithResolvers<void> = Promise.withResolvers()
     const { sent, transport } = batchingTransport(gate.promise)
@@ -236,6 +271,33 @@ describe('waitUntil', () => {
       expect(spies.error).not.toHaveBeenCalled()
     } finally {
       restore()
+    }
+  })
+
+  // The timer of a deadline holds the process.
+  test('a flush that settles in time leaves no timer behind', async () => {
+    const flushTimeoutMs = 60_000
+    const { transport } = batchingTransport()
+    const promises: Promise<void>[] = []
+    const clock = watchTimers(flushTimeoutMs)
+    try {
+      const app = new Elysia()
+        .use(
+          logixlysia({
+            config: {
+              ...baseConfig,
+              flushTimeoutMs,
+              transports: [transport],
+              waitUntil: promise => promises.push(promise)
+            }
+          })
+        )
+        .get('/x', () => 'ok')
+      await app.handle(new Request('http://localhost/x'))
+      await promises[0]
+      expect(clock.timers.map(({ cleared }) => cleared)).toEqual([true])
+    } finally {
+      clock.restore()
     }
   })
 
