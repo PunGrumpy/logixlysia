@@ -93,6 +93,24 @@ describe('logixlysia/otlp', () => {
     }
   })
 
+  test('gives each level its number in the OpenTelemetry log model', async () => {
+    const stub = stubFetch()
+    try {
+      const transport = createOtlpTransport({ endpoint: 'http://collector' })
+      for (const level of ['DEBUG', 'INFO', 'WARNING', 'ERROR'] as const) {
+        transport.log(level, level)
+      }
+      await transport.flush()
+      const payload = JSON.parse(stub.calls[0]?.body ?? '{}') as OtlpPayload
+      const records = payload.resourceLogs[0]?.scopeLogs[0]?.logRecords
+      expect(records?.map(record => record.severityNumber)).toEqual([
+        5, 9, 13, 17
+      ])
+    } finally {
+      stub.restore()
+    }
+  })
+
   test('sends OTLP logs and parses headers from the environment', async () => {
     const restoreEnv = stubEnv({
       ...CLEAR_ENV,

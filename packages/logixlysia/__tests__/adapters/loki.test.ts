@@ -620,6 +620,16 @@ describe('a 400 that lists the lines Loki dropped', () => {
     expect(outcome.dropped).toEqual([[{ count: 2, reason: 'send-failed' }]])
   })
 
+  test.each([
+    [500, 'HTTP 500'],
+    [260, 'HTTP 260']
+  ])('the same body with status %d fails the batch', async (status, detail) => {
+    const outcome = await pushAnswered(2, { body: TOO_LONG, status })
+
+    expect(outcome.failure).toBe(`[logixlysia] Loki transport: ${detail}`)
+    expect(outcome.dropped).toEqual([[{ count: 2, reason: 'send-failed' }]])
+  })
+
   test('a custom HTTP transport named Loki still fails on a 400', async () => {
     const stub = stubFetch([{ body: TOO_LONG, status: 400 }])
     try {
