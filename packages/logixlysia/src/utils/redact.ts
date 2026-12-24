@@ -665,13 +665,38 @@ const CARD_REGEX = new RegExp(
 const CARD_MIN_DIGITS = 13
 const CARD_MAX_DIGITS = 19
 
-const passesLuhn = (digits: string): boolean => {
+/**
+ * Where the longest card that starts with the group at `first` ends, or 0. The
+ * Luhn check doubles every second digit from the right, so there are two sums:
+ * of the digits so far, and of the same digits when another one follows.
+ */
+const cardEnd = (groups: readonly RegExpExecArray[], first: number): number => {
+  let digits = ''
+  let end = 0
   let sum = 0
-  for (let place = 1; place <= digits.length; place += 1) {
-    const digit = Number(digits.at(-place)) * (place % 2 === 0 ? 2 : 1)
-    sum += digit > 9 ? digit - 9 : digit
+  let sumBeforeNext = 0
+  for (const { 0: group, index } of groups.slice(
+    first,
+    first + CARD_MAX_DIGITS
+  )) {
+    digits += group
+    if (digits.length > CARD_MAX_DIGITS) {
+      break
+    }
+    for (const char of group) {
+      const digit = Number(char)
+      const doubled = digit > 4 ? digit * 2 - 9 : digit * 2
+      ;[sum, sumBeforeNext] = [sumBeforeNext + digit, sum + doubled]
+    }
+    if (
+      digits.length >= CARD_MIN_DIGITS &&
+      sum % 10 === 0 &&
+      CARD_REGEX.test(digits)
+    ) {
+      end = index + group.length
+    }
   }
-  return sum % 10 === 0
+  return end
 }
 
 /**
@@ -710,25 +735,9 @@ const cardSpans = (source: string): readonly Span[] => {
     if (DIGIT_IN_WORD_REGEX.test(text.slice(runEnd - 1, runEnd + 1))) {
       groups.pop()
     }
-    for (const [first, { index: start }] of groups.entries()) {
-      let digits = ''
-      let end = 0
-      for (const { 0: group, index } of groups.slice(
-        first,
-        first + CARD_MAX_DIGITS
-      )) {
-        digits += group
-        if (digits.length > CARD_MAX_DIGITS) {
-          break
-        }
-        if (
-          digits.length >= CARD_MIN_DIGITS &&
-          CARD_REGEX.test(digits) &&
-          passesLuhn(digits)
-        ) {
-          end = index + group.length
-        }
-      }
+    for (const [first, { 0: group, index: start }] of groups.entries()) {
+      // No network has a number that starts with 0 or 1.
+      const end = group < '2' ? 0 : cardEnd(groups, first)
       if (end > 0) {
         spans.push([offset + start, offset + end])
       }
