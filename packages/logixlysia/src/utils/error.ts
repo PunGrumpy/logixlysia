@@ -12,6 +12,7 @@ import { toText } from './sanitize'
 import { readStack } from './stack'
 import { STATUS_TEXT } from './status-text'
 import {
+  readFields,
   readKey,
   readOrUnserializable,
   UNSERIALIZABLE_TEXT
@@ -374,9 +375,7 @@ const normalizeReadable = (
   const message = parseError(error)
   if (isPlain || isStructuredError(error)) {
     const record = isPlain
-      ? Object.fromEntries(
-          Object.keys(error).map(key => [key, readKey(error, key)])
-        )
+      ? readFields(error)
       : copyStructuredErrorFields(error)
     record.message = message
     // A raw cause would defeat the depth cap and any cycle in the chain.

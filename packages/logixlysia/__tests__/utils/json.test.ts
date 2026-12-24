@@ -185,6 +185,29 @@ describe('stringifyForLog', () => {
     }
   }
 
+  test.each(['body', 'message', 'name', 'cause'])(
+    'replaces only the %s of an Error when its getter throws',
+    field => {
+      const error = Object.assign(new TypeError('declined'), { code: 'E1' })
+      const read = {
+        ...error,
+        cause: 'bank',
+        message: 'declined',
+        name: 'TypeError'
+      }
+      error.cause = 'bank'
+      Object.defineProperty(error, field, {
+        enumerable: true,
+        get() {
+          throw new Error('gone')
+        }
+      })
+      expect(JSON.parse(stringifyForLog({ order: { error } }))).toEqual({
+        order: { error: { ...read, [field]: '[Unserializable]' } }
+      })
+    }
+  )
+
   test('replaces only the child whose toJSON throws', () => {
     expect(stringifyForLog({ bad, ok: 1 })).toBe(
       '{"bad":"[Unserializable]","ok":1}'

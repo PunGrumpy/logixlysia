@@ -23,3 +23,7 @@ export const readKey = (
     return unread
   }
 }
+
+/** The enumerable fields of `value`, each read on its own. */
+export const readFields = (value: object): Record<string, unknown> =>
+  Object.fromEntries(Object.keys(value).map(key => [key, readKey(value, key)]))

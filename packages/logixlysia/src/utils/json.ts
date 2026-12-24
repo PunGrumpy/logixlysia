@@ -1,7 +1,7 @@
-import { copyFields } from './stack'
 import {
   CIRCULAR_TEXT,
   DEPTH_TEXT,
+  readFields,
   readKey,
   UNSERIALIZABLE_TEXT
 } from './unserializable'
@@ -65,12 +65,13 @@ export const firstItems = (items: unknown, budget: ItemBudget): unknown => {
 const toJsonShape = (value: object, budget: ItemBudget): object => {
   if (value instanceof Error) {
     const shape: Record<string, unknown> = {
-      ...copyFields(value),
-      message: value.message,
-      name: value.name
+      ...readFields(value),
+      message: readKey(value, 'message'),
+      name: readKey(value, 'name')
     }
-    if (value.cause !== undefined) {
-      shape.cause = value.cause
+    const cause = readKey(value, 'cause')
+    if (cause !== undefined) {
+      shape.cause = cause
     }
     const errors = aggregatedErrors(value)
     if (errors !== undefined) {
