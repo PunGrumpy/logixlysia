@@ -25,6 +25,8 @@ export interface FileSinkOptions {
   logDirMode?: number
   logFileMode?: number
   logRotation?: LogRotationConfig
+  /** A network disk may report a lost write only when its file is closed. */
+  onCloseError?: (error: unknown) => void
   onRotationError?: (error: unknown) => void
 }
 
@@ -115,7 +117,7 @@ export class FileSink {
   private rotationFailed = false
   /** The file stops inside a line, so the next write starts a new one. */
   private midLine = false
-  private latestOptions: FileSinkOptions = {}
+  latestOptions: FileSinkOptions = {}
   /** Takes the next lines, until the write before it has ended. */
   private block: Block | null = null
   /** Two take turns: one fills while the other is written. */
@@ -397,10 +399,10 @@ export const flushAllFileSinks = async (): Promise<void> => {
   )
 }
 
-export const closeAllFileSinks = async (
-  onError?: (error: unknown) => void
-): Promise<void> => {
+export const closeAllFileSinks = async (): Promise<void> => {
   await Promise.all(
-    [...new Set(sinks.values())].map(sink => settle(sink.close(), onError))
+    [...new Set(sinks.values())].map(sink =>
+      settle(sink.close(), error => sink.latestOptions.onCloseError?.(error))
+    )
   )
 }

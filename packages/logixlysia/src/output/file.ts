@@ -1,9 +1,9 @@
 import { getStatusCode } from '../helpers/status'
-import type { Options, SinkErrorContext } from '../interfaces'
+import type { SinkErrorContext } from '../interfaces'
 import { isRecord } from '../utils/is-record'
 import { createErrorReporter, reportFormatError } from '../utils/report'
 import { sanitizeLogText } from '../utils/sanitize'
-import { closeAllFileSinks, getFileSink } from './file-sink'
+import { getFileSink } from './file-sink'
 import type { LogToTransportsInput } from './index'
 import { formatJsonLine } from './json-line'
 
@@ -80,12 +80,9 @@ export const logToFile = (input: LogToFileInput): Promise<void> => {
       logDirMode: config?.logDirMode,
       logFileMode: config?.logFileMode,
       logRotation: config?.logRotation,
+      onCloseError: error => reportFileError(error, onError),
       onRotationError: error => reportRotationError(error, onError)
     }),
     onError
   )
 }
-
-/** A network disk may report a lost write only when its file is closed. */
-export const closeLogFiles = (options: Options): Promise<void> =>
-  closeAllFileSinks(reason => reportFileError(reason, options.config?.onError))

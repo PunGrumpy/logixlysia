@@ -47,7 +47,7 @@ import {
 } from './middleware/request-id'
 import type { ResolvedRequestIdConfig } from './middleware/request-id'
 import { closeTransports } from './output'
-import { closeLogFiles } from './output/file'
+import { closeAllFileSinks } from './output/file-sink'
 import {
   afterResponseHooks,
   flushAll,
@@ -1908,7 +1908,7 @@ const flushAndClose = async (
 ): Promise<void> => {
   await flushAll(options)
   if (close) {
-    await Promise.allSettled([closeTransports(options), closeLogFiles(options)])
+    await Promise.allSettled([closeTransports(options), closeAllFileSinks()])
   }
 }
 

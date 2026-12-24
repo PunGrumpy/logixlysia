@@ -2,8 +2,7 @@ import type { Options } from '../interfaces'
 import { runHook } from '../utils/hook'
 import { printFailure } from '../utils/report'
 import { settlesBefore } from '../utils/settles-before'
-import { closeLogFiles } from './file'
-import { flushAllFileSinks } from './file-sink'
+import { closeAllFileSinks, flushAllFileSinks } from './file-sink'
 import { closeTransports, flushTransports } from './index'
 
 /**
@@ -80,7 +79,7 @@ export const shutdownWithin = async (
   if (close) {
     await Promise.allSettled([
       closeTransports(options, deadline.signal),
-      settlesBefore(closeLogFiles(options), deadline.signal)
+      settlesBefore(closeAllFileSinks(), deadline.signal)
     ])
   }
   deadline.dispose()
