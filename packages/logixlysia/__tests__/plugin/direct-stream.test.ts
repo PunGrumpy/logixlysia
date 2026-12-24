@@ -148,7 +148,11 @@ const serverScript = (
       app => new URL('/app/', listen(new Elysia().mount('/app', app.fetch))),
       ask
     ],
-    'Bun.serve()': [app => Bun.serve({ fetch: app.fetch, port: 0 }).url, ask]
+    'Bun.serve()': [app => Bun.serve({ fetch: app.fetch, port: 0 }).url, ask],
+    'Bun.serve(), no host': [
+      app => Bun.serve({ fetch: app.fetch, port: 0 }).url,
+      askWithoutHost
+    ]
   }
   const answerOf = async ([serve, send], build) => {
     const url = serve(
@@ -224,7 +228,8 @@ describe('a Response over a stream only Bun can read', () => {
         'listen()',
         'listen(), no host',
         'mount()',
-        'Bun.serve()'
+        'Bun.serve()',
+        'Bun.serve(), no host'
       ])
       for (const { bare, lines, logged, name } of served) {
         expect({ lines, logged, name }).toEqual({

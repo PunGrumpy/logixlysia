@@ -412,8 +412,6 @@ interface RequestRecord {
   returnedStored?: boolean
   scopeOpen: boolean
   seenByWrap: boolean
-  /** Elysia 1.4 also names it for a request it did not receive. */
-  server?: { requestIP?: (request: Request) => unknown } | null
   set?: ResponseSet
   /** The `set.headers` the scope opened with, the request id in it. */
   setHeaders?: ResponseSet['headers']
@@ -573,12 +571,20 @@ const NoSink = function NoSink(): never {
   throw DIRECT_STREAM
 }
 
+/** What the plugin asks the server that its app started. */
+interface StartedServer {
+  requestIP?: (request: Request) => unknown
+}
+
 /**
  * Whether a server received `request`. A client of HTTP/1.0 can leave `host`
- * out, and an app that did not start its server may not know it.
+ * out. The URL is then only a path, which `new Request()` refuses, unless the
+ * client sent a whole one.
  */
-const isServed = (request: Request, { server }: RequestRecord): boolean =>
-  request.headers.has('host') || Boolean(server?.requestIP?.(request))
+const isServed = (request: Request, server: StartedServer | null): boolean =>
+  request.headers.has('host') ||
+  request.url.startsWith('/') ||
+  Boolean(server?.requestIP?.(request))
 
 /**
  * A reader for `body`, or `undefined` when it is left to Bun, untouched. Only
@@ -589,9 +595,9 @@ const isServed = (request: Request, { server }: RequestRecord): boolean =>
 const readerOf = (
   body: ReadableStream<Uint8Array>,
   request: Request,
-  record: RequestRecord
+  server: StartedServer | null
 ): ReadableStreamDefaultReader<Uint8Array> | undefined => {
-  if (!BREAKS_DIRECT_STREAMS || !isServed(request, record)) {
+  if (!BREAKS_DIRECT_STREAMS || !isServed(request, server)) {
     return body.getReader()
   }
   const { ArrayBufferSink } = Bun
@@ -933,6 +939,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
   // Elysia 1.x resolves to nothing when a `beforeHandle` returns `null`. Bun
   // sends a 204 for that, and in development mode a page with a 200.
   let missingStatus = DEFAULT_STATUS
+  let startedServer: StartedServer | null = null
   const enrichers = resolveEnrichers(options.config?.enrichers)
   const onSinkError = options.config?.onError
   const reportWaitUntilFailure = (error: unknown): void =>
@@ -1141,6 +1148,14 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     if (enrichers && !isExcludedRequest(sinks, request)) {
       applyRequestEnrichers(enrichers, contextStore, request, onSinkError)
     }
+  }
+
+  const openLogger = (
+    request: Request,
+    set: ResponseSet
+  ): RequestScopedLogger => {
+    openRequestScope(request, openDispatch(request, set), set)
+    return getRequestScopedLogger(request)
   }
 
   /**
@@ -1486,8 +1501,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       process.versions.bun &&
       record.requestId &&
       returned instanceof Response &&
-      givenHeaders(returned).has('transfer-encoding') &&
-      isServed(request, record)
+      givenHeaders(returned).has('transfer-encoding')
     ) {
       // The server sets this header itself. With it, and with the id in
       // `set.headers`, Elysia reads the body as text and hides its failure,
@@ -1647,7 +1661,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     try {
       reader = request.signal.aborted
         ? undefined
-        : readerOf(source, request, record)
+        : readerOf(source, request, startedServer)
     } catch (error) {
       // A file is opened here. When that fails nothing can read the stream any
       // more, so the request fails with it and the server answers 500.
@@ -1770,12 +1784,9 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
         })
         .as('global')
     )
-    .derive(({ request, set }) => {
-      const record = openDispatch(request, set)
-      openRequestScope(request, record, set)
-      return { log: getRequestScopedLogger(request) }
-    })
+    .derive(({ request, set }) => ({ log: openLogger(request, set) }))
     .onStart(({ server }): void => {
+      startedServer = server
       trackUpgrades(server)
       if (server?.development === false) {
         missingStatus = NO_CONTENT_STATUS
@@ -1785,9 +1796,8 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     .onStop(async () => {
       await shutdownWithin(options, flushTimeoutMs, { close: false })
     })
-    .onRequest(({ request, server, set, store }) => {
+    .onRequest(({ request, set, store }) => {
       const record = openDispatch(request, set)
-      record.server = server
       store.beforeTime = record.startedAt
       openRequestScope(request, record, set)
 
@@ -1825,6 +1835,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       // Not inside `status()`: Elysia sends some of these as JSON.
       if (body === handled) {
         const own = ownIterator(body)
+        record.returned = own
         followBody(request, record, own)
         return own
       }
