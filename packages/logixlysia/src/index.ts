@@ -380,13 +380,47 @@ const dropTransferEncoding = (
   { headers }: ResponseSet,
   returned: unknown
 ): void => {
+  const answer = asStatusResponse(returned)?.response ?? returned
   if (
     process.versions.bun &&
-    returned instanceof Response &&
+    answer instanceof Response &&
     (headers instanceof Headers || Object.keys(headers ?? {}).length > 0) &&
-    givenHeaders(returned).has('transfer-encoding')
+    givenHeaders(answer).has('transfer-encoding')
   ) {
-    returned.headers.delete('transfer-encoding')
+    answer.headers.delete('transfer-encoding')
+  }
+}
+
+/** Readies what a handler returned for Elysia and for the wrap. */
+const readyAnswer = (
+  { requestId, shared }: RequestRecord,
+  set: ResponseSet,
+  returned: unknown
+): void => {
+  if (requestId) {
+    dropTransferEncoding(set, returned)
+  }
+  if (shared.wraps > 0) {
+    shared.returned = returned
+    shared.returnedStored = isStoredEvents(returned, set.headers)
+  }
+}
+
+/** For a promise that Elysia hands on. It reads what that gave after this. */
+const readyLater = async (
+  record: RequestRecord,
+  set: ResponseSet,
+  pending: Promise<unknown>
+): Promise<void> => {
+  const { shared } = record
+  try {
+    const returned = await pending
+    // A later hook can have answered before the promise settled.
+    if (shared.wraps === 0 || shared.returned === pending) {
+      readyAnswer(record, set, returned)
+    }
+  } catch {
+    // Elysia answers for a handler that failed.
   }
 }
 
@@ -1895,12 +1929,9 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       const handled = responseValue ?? response
       const record = openRecord(request)
       keepRequestIdHeader(record, set)
-      if (record.requestId) {
-        dropTransferEncoding(set, handled)
-      }
-      if (record.shared.wraps > 0) {
-        record.shared.returned = handled
-        record.shared.returnedStored = isStoredEvents(handled, set.headers)
+      readyAnswer(record, set, handled)
+      if (handled instanceof Promise) {
+        readyLater(record, set, handled)
       }
       if (!record.seenByWrap) {
         finishReturned(request, record, set, handled)

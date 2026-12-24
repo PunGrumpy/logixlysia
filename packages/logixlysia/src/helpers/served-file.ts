@@ -75,9 +75,7 @@ export const givenHeaders = (response: Response): Headers =>
 const fileOf = (
   returned: unknown
 ): (Blob & { readonly name?: string }) | undefined => {
-  // Elysia leaves some promises unawaited. `peek` reads one without waiting.
-  const value = returned instanceof Promise ? Bun.peek(returned) : returned
-  const answer = asStatusResponse(value)?.response ?? value
+  const answer = asStatusResponse(returned)?.response ?? returned
   const file =
     (answer as object | null)?.constructor?.name === 'ElysiaFile'
       ? (answer as { value?: unknown }).value

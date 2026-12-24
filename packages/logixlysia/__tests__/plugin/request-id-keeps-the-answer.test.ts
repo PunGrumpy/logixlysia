@@ -288,21 +288,26 @@ describe('with a request id the client gets the answer of the app', () => {
             route === '/before-handle' ? await proxied() : undefined
           )
           .get('/before-handle', () => '')
+          // Elysia does not see that this one gives a promise.
+          .get('/branch', ({ query }) => (query.none ? 'none' : proxied()))
           .get('/handler', proxied)
+          .get('/status', async () => status(200, await proxied()))
           .mount('/mounted', proxied)
     }).listen(0)
     try {
       const answers = await Promise.all(
-        ['/handler', '/before-handle', '/mounted'].map(async route => {
-          const response = await fetch(new URL(route, app.server?.url), {
-            headers: { 'x-request-id': 'r1' }
-          })
-          return {
-            body: await response.bytes(),
-            id: response.headers.get('x-request-id'),
-            type: response.headers.get('content-type')
+        ['/handler', '/before-handle', '/branch', '/status', '/mounted'].map(
+          async route => {
+            const response = await fetch(new URL(route, app.server?.url), {
+              headers: { 'x-request-id': 'r1' }
+            })
+            return {
+              body: await response.bytes(),
+              id: response.headers.get('x-request-id'),
+              type: response.headers.get('content-type')
+            }
           }
-        })
+        )
       )
       expect(answers).toEqual(
         answers.map(() => ({ body: IMAGE, id: 'r1', type: 'image/png' }))
