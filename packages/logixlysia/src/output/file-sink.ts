@@ -214,14 +214,11 @@ export class FileSink {
     const options = this.latestOptions
     let from = ends[start - 1] ?? 1
     let taken = from
+    let failure: unknown
 
     try {
       await this.ensureOpen(options)
       await this.maybeRotate(options, 'interval')
-      if (this.midLine) {
-        // Something cut this file short, so past maxSize it may take no more.
-        await this.maybeRotate(options, 'size')
-      }
       await this.ensureOpen(options)
       const handle = this.handle as FileHandle
       if (this.midLine) {
@@ -237,22 +234,32 @@ export class FileSink {
       })
       this.midLine = false
     } catch (error) {
-      // A full disk takes what fits first, so the lines that are whole in the
-      // file are not lost.
-      for (let index = start; index < end; index += 1) {
-        if ((ends[index] ?? 0) > taken) {
-          written[index]?.reject(error)
-        }
-      }
+      failure = error
+      await settle(this.countRefused((ends[end - 1] ?? 0) - taken))
     }
 
     // After a failed write too. A file that was cut short past maxSize takes no
     // more lines, so waiting for a write that works would never rotate it.
     await this.maybeRotate(options, 'size')
 
-    // Does nothing to the lines that a failed write has settled.
+    // A full disk takes what fits first, so the lines that are whole in the
+    // file are not lost.
     for (let index = start; index < end; index += 1) {
-      written[index]?.resolve()
+      if ((ends[index] ?? 0) > taken) {
+        written[index]?.reject(failure)
+      } else {
+        written[index]?.resolve()
+      }
+    }
+  }
+
+  // A failed rotation starts the count over, and a file at its limit takes
+  // nothing that would raise it again. So the size is read from the file, and
+  // what it refused is added, as after a write that works.
+  private async countRefused(bytes: number): Promise<void> {
+    if (this.handle) {
+      const { size } = await this.handle.stat()
+      this.bytesWritten = size + bytes
     }
   }
 

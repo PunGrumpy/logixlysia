@@ -1,4 +1,5 @@
-import { expect, test } from 'bun:test'
+import { expect, spyOn, test } from 'bun:test'
+import { promises as fs } from 'node:fs'
 import type { FileHandle } from 'node:fs/promises'
 import { open, readdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
@@ -19,7 +20,7 @@ interface Plan {
   /** Whether the lines arrive at once or each after the one before it. */
   burst: boolean
   /** The size of each line, its newline included. */
-  lines: number[]
+  lines: readonly number[]
   /** No file can grow past this many bytes. It is more than `maxSize`. */
   limit: number
   maxSize: number
@@ -60,7 +61,7 @@ const withFileSizeLimit = async <T>(
 /** The lines that fit when a file is left as soon as it is past `maxSize`. */
 const linesThatFit = ({ before, limit, lines, maxSize }: Plan): number[] => {
   let midLine = before !== '' && !before.endsWith('\n')
-  let size = midLine && before.length > maxSize ? 0 : before.length
+  let size = before.length
   const fit: number[] = []
   for (const [index, line] of lines.entries()) {
     size += line + (midLine && size > 0 ? 1 : 0)
@@ -82,7 +83,12 @@ const writeAll = async (
   for await (const [index, size] of lines.entries()) {
     const line = lineOf(index, size)
     const written = Promise.allSettled([
-      sink.write(line, { logRotation: { maxSize } })
+      sink.write(line, {
+        logRotation: { maxSize },
+        onRotationError: () => {
+          // A failed rotation costs no line.
+        }
+      })
     ])
     writes.push(written)
     if (!burst) {
@@ -143,18 +149,32 @@ const planOf = (seed: number): Plan => {
 const later = Array.from({ length: 20 }, () => 51)
 
 test.each([
-  { before: '', case: 'a line passes maxSize', first: [20_001] },
-  { before: '#'.repeat(8192), case: 'an earlier process did', first: [] }
+  { before: '', case: 'a line passes maxSize', lines: [20_001, ...later] },
+  { before: '#'.repeat(8192), case: 'an earlier process did', lines: later }
 ])(
-  'every later line is written once the disk cut the file short past maxSize: $case',
-  async ({ before, first }) => {
-    const lines = [...first, ...later]
+  'only the line that meets the limit is lost once $case',
+  async ({ before, lines }) => {
     const plan = { before, burst: false, limit: 8192, lines, maxSize: 5120 }
     const { onDisk, resolved } = await outcomeOf(plan)
-    expect(resolved).toHaveLength(later.length)
+    expect(resolved).toEqual([...lines.keys()].slice(1))
     expect(onDisk).toEqual(resolved)
   }
 )
+
+test('a rotation that fails once is tried again when the file takes no more', async () => {
+  const lines = [6000, 6000, ...later]
+  const plan = { before: '', burst: false, limit: 8192, lines, maxSize: 5120 }
+  const rename = spyOn(fs, 'rename').mockRejectedValueOnce(new Error('EPERM'))
+  try {
+    const { onDisk, resolved } = await outcomeOf(plan)
+    // The first line is past maxSize, and the second finds no room behind it.
+    expect(rename).toHaveBeenCalledTimes(2)
+    expect(resolved).toEqual([...lines.keys()].filter(index => index !== 1))
+    expect(onDisk).toEqual(resolved)
+  } finally {
+    rename.mockRestore()
+  }
+})
 
 test('a limit on the file size costs only the lines that do not fit', async () => {
   const wrong: unknown[] = []
