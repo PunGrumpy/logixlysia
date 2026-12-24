@@ -481,17 +481,27 @@ const OPTION_TYPES = Object.entries({
 }).map(([path, expected]) => {
   const keys = path.split('.')
   const name = `${keys[0]} config —${keys.length > 1 ? ` ${path}` : ''}`
-  return { keys, name, rule: ofType(expected) }
+  return { keys, name, path, rule: ofType(expected) }
 })
 
+/** `isProd && { … }` gives `false`, which for these can only mean off. */
+const OFF_WHEN_FALSE = new Set([
+  'logRotation',
+  'sampling',
+  'sampling.head',
+  'sampling.tail'
+])
+
 const validateOptionTypes = (config: LogixlysiaConfig): void => {
-  for (const { keys, name, rule } of OPTION_TYPES) {
+  for (const { keys, name, path, rule } of OPTION_TYPES) {
     let value: unknown = config
     for (const key of keys) {
       value = (value as Record<string, unknown> | null | undefined)?.[key]
     }
     // `sampling.tail: null` counts as unset. A `null` that may not fails later.
-    check(name, value ?? undefined, rule, TypeError)
+    const isUnset =
+      value === null || (value === false && OFF_WHEN_FALSE.has(path))
+    check(name, isUnset ? undefined : value, rule, TypeError)
   }
 }
 

@@ -68,6 +68,14 @@ const NESTED_RULES = {
   'sampling.tail': 'sampling config — sampling.tail must be an object'
 }
 
+/** Options whose `false` can only mean off. */
+const OFF_WHEN_FALSE = [
+  'logRotation',
+  'sampling',
+  'sampling.head',
+  'sampling.tail'
+]
+
 const VALUES: [type: string, value: unknown][] = [
   ['array', []],
   ['array', ['/health']],
@@ -137,7 +145,11 @@ describe('option types checked when the plugin is created', () => {
   test.each(Object.entries(NESTED_RULES))(
     'rejects every %s of another type',
     (path, rule) => {
-      const wrong = VALUES.filter(([type]) => !rule.includes(type))
+      const isOff = (value: unknown): boolean =>
+        value === false && OFF_WHEN_FALSE.includes(path)
+      const wrong = VALUES.filter(
+        ([type, value]) => !(rule.includes(type) || isOff(value))
+      )
       for (const [type, value] of wrong) {
         expectTypeError(
           optionsWith(path, value),
@@ -165,6 +177,21 @@ describe('option types checked when the plugin is created', () => {
     'sampling.tail'
   ])('treats %s: null as unset', path => {
     expect(() => logixlysia(optionsWith(path, null))).not.toThrow()
+  })
+
+  // What `isProd && { … }` gives outside production.
+  test.each(OFF_WHEN_FALSE)('treats %s: false as off', async path => {
+    const { restore, spies } = spyConsole(['info'])
+    try {
+      const app = new Elysia()
+        .use(logixlysia(optionsWith(path, false)))
+        .get('/', () => 'ok')
+      const response = await app.handle(new Request('http://localhost/'))
+      expect(await response.text()).toBe('ok')
+      expect(spies.info).toHaveBeenCalledTimes(1)
+    } finally {
+      restore()
+    }
   })
 
   test.each([
