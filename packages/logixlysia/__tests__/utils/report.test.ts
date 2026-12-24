@@ -170,6 +170,9 @@ describe('a failure report without onError', () => {
       const script = `
       import { createErrorReporter } from './src/utils/report'
       const named = () => Object.assign(new Error('declined'), { name: Symbol('card') })
+      class Declined extends Error {
+        get cause() { return named() }
+      }
       const failures = [
         named(),
         new Error('outer', { cause: new Error('middle', { cause: named() }) }),
@@ -179,7 +182,16 @@ describe('a failure report without onError', () => {
         { rows: [1, named()] },
         [named()],
         new Map([['row', named()]]),
-        new Set([named()])
+        new Set([named()]),
+        Object.assign(new Error('declined'), { [Symbol('row')]: named() }),
+        Object.defineProperty(new Error('outer', { cause: named() }), 'lazy', {
+          enumerable: true,
+          get() { throw new Error('gone') }
+        }),
+        new Declined('outer'),
+        Object.defineProperty(new AggregateError([], 'outer'), 'errors', {
+          get: () => [named()]
+        })
       ]
       // The first look at such an error throws, and the second ends the process.
       for (const failure of [...failures, ...failures]) {
@@ -190,11 +202,31 @@ describe('a failure report without onError', () => {
 
       expect(proc.exitCode).toBe(0)
       expect(proc.stderr.match(/transport failed: .*declined/gu)).toHaveLength(
-        18
+        26
       )
     },
     CHILD_PROCESS_TIMEOUT_MS
   )
+
+  test('a getter in a failure is not run', () => {
+    const reads: string[] = []
+    const failure = Object.defineProperties(new Error('write failed'), {
+      row: {
+        enumerable: true,
+        value: Object.create({
+          get cause() {
+            return reads.push('cause')
+          },
+          get errors() {
+            return reads.push('errors')
+          }
+        })
+      },
+      sentBody: { enumerable: true, get: () => reads.push('sentBody') }
+    })
+    expect(describeFailure(failure)).toContain('sentBody: [Getter]')
+    expect(reads).toEqual([])
+  })
 
   test('errors that name each other are looked at once', () => {
     const batch = new AggregateError([], '2,000 rows were refused')

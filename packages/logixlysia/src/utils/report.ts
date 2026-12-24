@@ -1,10 +1,10 @@
 import { inspect } from 'node:util'
 import type { SinkErrorContext } from '../interfaces'
 import { runHook } from './hook'
-import { stringifyForLog } from './json'
+import { aggregatedErrors, stringifyForLog } from './json'
 import { sanitizeLogText } from './sanitize'
-import { canReadStack, copyFields } from './stack'
-import { readOrUnserializable } from './unserializable'
+import { canReadStack } from './stack'
+import { readKey, readOrUnserializable } from './unserializable'
 
 const REPORT_INTERVAL_MS = 5000
 /** Further in than the tree under a log line. */
@@ -25,7 +25,7 @@ const membersOf = (value: object): unknown[] => {
   return members
 }
 
-/** What `inspect` prints under `value`. */
+/** What `inspect` prints under `value`. It runs no getter but those of an error. */
 const valuesUnder = (value: object): unknown[] => {
   if (Array.isArray(value)) {
     return value.slice(0, MAX_VALUES)
@@ -33,13 +33,14 @@ const valuesUnder = (value: object): unknown[] => {
   if (ArrayBuffer.isView(value)) {
     return []
   }
-  const { cause, errors } = value as AggregateError
-  return [
-    cause,
-    errors,
-    ...membersOf(value),
-    ...Object.values(copyFields(value))
-  ]
+  const fields = Reflect.ownKeys(value).map(
+    key => Object.getOwnPropertyDescriptor(value, key)?.value
+  )
+  const held =
+    value instanceof Error
+      ? [readKey(value, 'cause'), aggregatedErrors(value)]
+      : []
+  return [...membersOf(value), ...fields, ...held]
 }
 
 /** Whether `inspect` can read the stack of every error it finds in `failure`. */
