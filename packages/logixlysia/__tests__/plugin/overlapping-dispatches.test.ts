@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test'
+import { describe, expect, spyOn, test } from 'bun:test'
 import { setImmediate } from 'node:timers/promises'
 import { Elysia } from 'elysia'
 import type { AnyElysia } from 'elysia'
@@ -48,10 +48,6 @@ const isTold = ([name]: Layout): boolean =>
 const isWrapped = (layout: Layout): boolean =>
   isElysia2 || (isTold(layout) && !layout[0].includes('aot: false'))
 
-/** On Elysia 2 the store has the logger of the module, and the app's writes. */
-const isStored = ([name]: Layout): boolean =>
-  !isElysia2 || name !== 'nested module'
-
 /** Every line of a request waits for its end, and each of them is kept. */
 const SAMPLING = { head: { INFO: 0 }, tail: { status: 200 } }
 
@@ -81,10 +77,7 @@ const planOf = (seed: number) => {
     hook: pick(['onRequest', 'derive'] as const),
     layout,
     order: pick(['at once', 'in turn', 'one by one'] as const),
-    sampling: pick([
-      layout[0] === 'modules with aot: false' ? undefined : SAMPLING,
-      undefined
-    ]),
+    sampling: pick([SAMPLING, undefined]),
     sends: 2 + upTo(3),
     useAsyncLocalStorage: pick([true, false]),
     visits: Array.from({ length: 12 }, () => ({
@@ -344,8 +337,7 @@ const handInTwoApps = async (seed: number) => {
     (isWrapped(inner) || from === 'the handler') && pick([true, false])
   const sends = 1 + upTo(3)
   // Without a wrap, nothing tells which of several visits a line belongs to.
-  const isClear =
-    isStored(inner) && (isWrapped(inner) || isWrapped(outer) || sends === 1)
+  const isClear = isWrapped(inner) || isWrapped(outer) || sends === 1
   const memory = createMemoryTransport()
   const one = logixlysia(optionsOf(memory))
   const plugin = () => (isOnePlugin ? one : logixlysia(optionsOf(memory)))
@@ -540,88 +532,217 @@ describe.each(layouts)(
   }
 )
 
-describe.each(layouts.filter(isStored))(
-  'the logger of the store, %s',
-  (name, build) => {
-    test('writes for the visit it is called in', async () => {
-      const memory = createMemoryTransport()
-      const elsewhere = new Request('http://localhost/elsewhere')
-      let visits = 0
-      const app: AnyElysia = build({
-        before: outer => outer,
-        plugin: () => logixlysia(optionsOf(memory)),
-        routes: routed =>
-          routed.get('/', async ({ log, request, store }) => {
-            visits += 1
-            const visit = visits
-            log.mergeContext({ visit })
-            if (visit === 1) {
-              await app.handle(request)
-            }
-            store.logger.info(request, 'works', { visit })
-            store.logger.info(elsewhere, 'works', { visit: 'none' })
+describe.each(layouts)('the logger of the store, %s', (name, build) => {
+  test('writes for the visit it is called in', async () => {
+    const memory = createMemoryTransport()
+    const elsewhere = new Request('http://localhost/elsewhere')
+    let visits = 0
+    const app: AnyElysia = build({
+      before: outer => outer,
+      plugin: () => logixlysia(optionsOf(memory)),
+      routes: routed =>
+        routed.get('/', async ({ log, request, store }) => {
+          visits += 1
+          const visit = visits
+          log.mergeContext({ visit })
+          if (visit === 1) {
+            await app.handle(request)
+          }
+          store.logger.info(request, 'works', { visit })
+          store.logger.info(elsewhere, 'works', { visit: 'none' })
+        })
+    })
+
+    await app.handle(new Request('http://localhost/'))
+    await laterTurns()
+
+    const { records } = memory
+    expect(linesOf(memory, true)).toEqual(
+      [
+        ...records
+          .filter(({ message }) => message !== 'works')
+          .map(({ context, requestId }) =>
+            nameOf(context?.visit, undefined, requestId)
+          ),
+        nameOf('none'),
+        nameOf('none')
+      ].toSorted()
+    )
+    expect(records).toHaveLength(6)
+  })
+
+  test('writes for the last visit once it is over', async () => {
+    const memory = createMemoryTransport()
+    const stored: { logger?: Logger } = {}
+    const app = build({
+      before: outer => outer,
+      plugin: () => logixlysia(optionsOf(memory)),
+      routes: routed =>
+        routed
+          .get('/logger', ({ store }) => {
+            stored.logger = store.logger
           })
-      })
+          .get('/', () => 'ok')
+    })
+    await app.handle(new Request('http://localhost/logger'))
+    await laterTurns()
+    memory.clear()
+    const request = new Request('http://localhost/')
+    stored.logger?.mergeContext(request, { visit: 'first' })
 
-      await app.handle(new Request('http://localhost/'))
+    const ids = await Array.fromAsync(['first', 'second'], async () => {
+      const { headers } = await app.handle(request)
       await laterTurns()
-
-      const { records } = memory
-      expect(linesOf(memory, true)).toEqual(
-        [
-          ...records
-            .filter(({ message }) => message !== 'works')
-            .map(({ context, requestId }) =>
-              nameOf(context?.visit, undefined, requestId)
-            ),
-          nameOf('none'),
-          nameOf('none')
-        ].toSorted()
-      )
-      expect(records).toHaveLength(6)
+      stored.logger?.info(request, 'works')
+      return headers.get('x-request-id')
     })
 
-    test('writes for the last visit once it is over', async () => {
-      const memory = createMemoryTransport()
-      const stored: { logger?: Logger } = {}
-      const app = build({
-        before: outer => outer,
-        plugin: () => logixlysia(optionsOf(memory)),
-        routes: routed =>
-          routed
-            .get('/logger', ({ store }) => {
-              stored.logger = store.logger
-            })
-            .get('/', () => 'ok')
-      })
-      await app.handle(new Request('http://localhost/logger'))
-      await laterTurns()
-      memory.clear()
-      const request = new Request('http://localhost/')
-      stored.logger?.mergeContext(request, { visit: 'first' })
+    // The store has the logger of the first instance on Elysia 1.x and of the
+    // last one on Elysia 2. A line has the context of the one that writes it.
+    const isOwn = isElysia2
+      ? name !== 'nested module'
+      : !name.includes('modules')
+    expect(linesOf(memory, false)).toEqual(
+      [
+        nameOf(isOwn ? 'first' : undefined, 200, ids[0]),
+        nameOf(undefined, 200, ids[1])
+      ].toSorted()
+    )
+    expect(linesOf(memory, true)).toEqual(
+      [
+        nameOf('first', undefined, ids[0]),
+        nameOf(undefined, undefined, ids[1])
+      ].toSorted()
+    )
+  })
+})
 
-      const ids = await Array.fromAsync(['first', 'second'], async () => {
-        const { headers } = await app.handle(request)
-        await laterTurns()
-        stored.logger?.info(request, 'works')
-        return headers.get('x-request-id')
-      })
+/** On Elysia 2 the store has the logger of the module that comes last. */
+const buildModules = (
+  first: Options,
+  second: Options,
+  routes: (module: AnyElysia, plugin: AnyElysia) => AnyElysia,
+  others: (module: AnyElysia) => AnyElysia = module => module
+): AnyElysia =>
+  new Elysia()
+    .use(others(new Elysia().use(logixlysia(first))))
+    .use(routes(new Elysia(), logixlysia(second)))
 
-      // The context a second module's line has is that of its own instance.
-      const isOwn = !name.includes('modules') || isElysia2
-      expect(linesOf(memory, false)).toEqual(
-        [
-          nameOf(isOwn ? 'first' : undefined, 200, ids[0]),
-          nameOf(undefined, 200, ids[1])
-        ].toSorted()
-      )
-      expect(linesOf(memory, true)).toEqual(
-        [
-          nameOf('first', undefined, ids[0]),
-          nameOf(undefined, undefined, ids[1])
-        ].toSorted()
-      )
+test('a line before the plugin of a module belongs to the same request', async () => {
+  const memory = createMemoryTransport()
+  let enriched = 0
+  // The first roll of the dice keeps all lines of the request.
+  const random = spyOn(Math, 'random')
+    .mockReturnValue(0.9)
+    .mockReturnValueOnce(0.1)
+  const app = buildModules(
+    optionsOf(createMemoryTransport(), { requestId: false }),
+    optionsOf(memory, {
+      enrichers: [
+        () => {
+          enriched += 1
+          return {}
+        }
+      ],
+      sampling: { head: { INFO: 50 } }
+    }),
+    (module, plugin) =>
+      module
+        .derive(({ request, store }) => {
+          store.logger.info(request, 'early')
+        })
+        .use(plugin)
+        .get('/', () => 'ok')
+  )
+
+  const { headers } = await app.handle(new Request('http://localhost/'))
+  await laterTurns()
+  random.mockRestore()
+
+  const id = headers.get('x-request-id')
+  expect(id).toBeString()
+  expect(memory.last()?.requestId).toBe(id as string)
+  expect(enriched).toBe(1)
+})
+
+test('a line through another module gives its request no id', async () => {
+  const app = buildModules(
+    optionsOf(createMemoryTransport(), { requestId: false }),
+    optionsOf(createMemoryTransport()),
+    (module, plugin) => module.use(plugin),
+    module =>
+      module.get('/', ({ request, store }) => {
+        store.logger.info(request, 'works')
+        return 'ok'
+      })
+  )
+
+  const { headers } = await app.handle(new Request('http://localhost/'))
+
+  expect(headers.get('x-request-id')).toBeNull()
+})
+
+test('a body that fails keeps what it logged through another module', async () => {
+  const memory = createMemoryTransport()
+  const plugin = () =>
+    logixlysia(
+      optionsOf(memory, {
+        sampling: { head: { INFO: 0 }, tail: { status: 500 } },
+        useAsyncLocalStorage: true
+      })
+    )
+  const app = new Elysia()
+    .use(new Elysia().use(plugin()).get('/sibling', () => 'ok'))
+    .use(
+      new Elysia().use(plugin()).get('/', () => {
+        const logger = useLogger()
+        const body = new ReadableStream({
+          pull: async controller => {
+            // The line of the module is written by then.
+            await turns(5)
+            logger.info('works')
+            controller.error(new Error('late'))
+          }
+        })
+        return new Response(body, {
+          headers: { 'content-type': 'text/event-stream' }
+        })
+      })
+    )
+
+  const response = await app.handle(new Request('http://localhost/'))
+  await expect(response.text()).rejects.toThrow('late')
+  await laterTurns()
+
+  expect(linesOf(memory, true)).toHaveLength(1)
+})
+
+test.each([true, false])(
+  'a promise that rejects unawaited keeps what its handler logged through another module (aot: %p)',
+  async aot => {
+    const memory = createMemoryTransport()
+    const options = optionsOf(memory, {
+      sampling: {
+        head: { INFO: 0 },
+        tail: { keep: ({ error }) => error instanceof Error }
+      }
     })
+    const app = new Elysia({ aot })
+      .use(new Elysia().use(logixlysia(options)).get('/sibling', () => 'ok'))
+      .use(
+        new Elysia().use(logixlysia(options)).get('/', ({ request, store }) => {
+          store.logger.info(request, 'works')
+          const later = Bun.sleep(0).then(() => {
+            throw new Error('late')
+          })
+          return later
+        })
+      )
+
+    await app.handle(new Request('http://localhost/'))
+    await laterTurns()
+
+    expect(linesOf(memory, true)).toHaveLength(1)
   }
 )
 

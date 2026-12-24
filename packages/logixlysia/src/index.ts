@@ -422,6 +422,12 @@ const handOffFlushes = new AsyncLocalStorage<{
 const LAST_LATE_FLUSH_GENERATION = 1
 
 interface RequestRecord extends InstanceRecord {
+  /** Ends it from the instance that writes the line. */
+  readonly finish: (
+    request: Request,
+    record: RequestRecord,
+    status: number
+  ) => void
   error?: unknown
   /**
    * The flush that delivers the final line. `waiting` is with `waitUntil` and
@@ -445,6 +451,26 @@ interface RequestRecord extends InstanceRecord {
   streamPulled: boolean
   streamStatus?: number
   waitUntil?: WaitUntil
+}
+
+const recordsOf = ({ records }: SharedRequest): RequestRecord[] =>
+  Object.values(records) as RequestRecord[]
+
+/**
+ * Ends a dispatch for the other instances that have no wrap to do so. They hold
+ * the lines that the app wrote through them for tail sampling.
+ */
+const finishOthers = (
+  request: Request,
+  { error, shared }: RequestRecord,
+  status: number
+): void => {
+  for (const other of recordsOf(shared)) {
+    if (other.phase === 'open' && !other.seenByWrap) {
+      other.error ??= error
+      other.finish(request, other, status)
+    }
+  }
 }
 
 const rememberRoute = ({ shared }: RequestRecord, route: unknown): void => {
@@ -947,6 +973,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     const record: RequestRecord = {
       error: undefined,
       finalFlush: 'due',
+      finish: finishRequest,
       hasOwnLines: false,
       lateFlushQueued: false,
       log: undefined,
@@ -1096,7 +1123,12 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     }
 
     const record = dispatch ?? currentRecord(request)
-    const timing = { beforeTime: record.shared.startedAt, dispatch: record }
+    const { shared } = record
+    if (!record.scopeOpen && shared.set) {
+      // Elysia 2 has the logger of the last instance in the store.
+      openRequestScope(request, record, shared.set, true)
+    }
+    const timing = { beforeTime: shared.startedAt, dispatch: record }
     const outcome = baseLogger.log(
       level,
       request,
@@ -1188,31 +1220,34 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
 
   /**
    * Opened once per request: from `onRequest`, from `runJob`, or, for a later
-   * instance whose `onRequest` Elysia drops, from its derive. A request that is
-   * answered before that derive runs opens it for its line, too late to send
-   * the client an id.
+   * instance whose `onRequest` Elysia drops, from its derive. A line can come
+   * without any of them, or before. `isForLine` then opens it with the id that
+   * another instance has chosen, if any, and gives the client none.
    */
   const openRequestScope = (
     request: Request,
     record: RequestRecord,
     set: ResponseSet,
-    isAnswered = false
+    isForLine = false
   ): void => {
-    if (record.scopeOpen) {
+    const isFirst = !record.scopeOpen
+    if (!isFirst && (record.requestId || !requestIdConfig)) {
       return
     }
-    record.scopeOpen = true
-    if (!record.seenByWrap && record.shared.set) {
-      flushedAfterHooks.add(options)
-      // From JavaScript this can be `false`, which keeps every default.
-      if (isObject(rawOptions)) {
-        flushedAfterHooks.add(rawOptions)
+    if (isFirst) {
+      record.scopeOpen = true
+      if (!record.seenByWrap && record.shared.set) {
+        flushedAfterHooks.add(options)
+        // From JavaScript this can be `false`, which keeps every default.
+        if (isObject(rawOptions)) {
+          flushedAfterHooks.add(rawOptions)
+        }
       }
+      logger.beginRequest(request, record)
     }
-    logger.beginRequest(request, record)
     const choice =
       requestIdConfig &&
-      (isAnswered
+      (isForLine
         ? findRequestId(record.shared, requestIdConfig)
         : chooseRequestId(request, record.shared, requestIdConfig))
     if (choice) {
@@ -1220,7 +1255,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       choice.isStamped ||= record.seenByWrap && !request.headers.has('upgrade')
       record.requestId = choice
       contextStore.pinContext(record, { requestId: choice.id })
-      if (!isAnswered) {
+      if (!isForLine) {
         // Set at the start: a short-circuited request never reaches the later
         // hooks, and the wrap runs after the Response exists.
         addRequestIdHeader(set, choice)
@@ -1228,7 +1263,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     }
     record.setHeaders = set.headers
 
-    if (enrichers && !isExcludedRequest(sinks, request)) {
+    if (isFirst && enrichers && !isExcludedRequest(sinks, request)) {
       applyRequestEnrichers(
         enrichers,
         contextStore,
@@ -1375,6 +1410,9 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     const status = shared.isUpgraded ? SWITCHING_PROTOCOLS_STATUS : givenStatus
     record.phase = 'closed'
     shared.isOver = true
+    if (shared.owner === instance) {
+      finishOthers(request, record, status)
+    }
     const { error: thrown } = record
     record.error = undefined
     const answered = threwAnswer(thrown)
@@ -1383,7 +1421,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       try {
         logger.finalizeRequest(
           request,
-          { beforeTime: shared.startedAt },
+          { beforeTime: shared.startedAt, dispatch: record },
           status,
           error
         )
@@ -1929,7 +1967,11 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       const record = recordOf(request, set, store)
       rememberRoute(record, route)
       const isRepeated = record.error === error
-      record.error = error
+      // Another instance can hold lines whose fate depends on it, and Elysia
+      // does not run its hook.
+      for (const each of recordsOf(record.shared)) {
+        each.error = error
+      }
       keepRequestIdHeader(record, set)
       if (record.seenByWrap) {
         claimAmongWraps(record)

@@ -204,7 +204,7 @@ export interface PluginLogger extends Logger {
   /** Returns the number of buffered records the tail verdict replayed. */
   finalizeRequest: (
     request: RequestInfo,
-    store: StoreData,
+    store: StoreData & { dispatch?: InstanceRecord },
     status: number,
     error?: unknown
   ) => number

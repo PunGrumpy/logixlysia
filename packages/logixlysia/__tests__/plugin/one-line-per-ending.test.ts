@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, test } from 'bun:test'
 import { Elysia, status } from 'elysia'
 import type { AnyElysia } from 'elysia'
-import { flushLogixlysia, logixlysia } from '../../src'
+import { flushLogixlysia, logixlysia, useLogger } from '../../src'
+import type { Options, SamplingConfig } from '../../src'
 import { createMemoryTransport } from '../../src/testing'
 import { isElysia2 } from '../_helpers/elysia'
 import { laterTurns } from '../_helpers/later-turns'
@@ -257,20 +258,22 @@ describe.each(PLACES)('an instance in %s', (first, placeFirst) => {
       const other = createMemoryTransport()
       // Elysia 2.0.0-beta.32 drops the plugin of an app whose module has one.
       const isMerged = which === 'second' && second === 'the app after it'
-      const plugin = (transport: typeof own) =>
-        logixlysia({
-          config: {
-            requestId: true,
-            transports: [transport],
-            useTransportsOnly: true
-          }
-        })
-      const fillOther: Fill = module =>
-        module.use(plugin(other)).get('/other', () => 'ok')
       const appWith = (
         routes: (typeof OWN_ENDINGS)[number][1],
-        between: Fill = app => app
+        between: Fill = app => app,
+        config: Options['config'] = {}
       ) => {
+        const plugin = (transport: typeof own) =>
+          logixlysia({
+            config: {
+              requestId: true,
+              transports: [transport],
+              useTransportsOnly: true,
+              ...config
+            }
+          })
+        const fillOther: Fill = module =>
+          module.use(plugin(other)).get('/other', () => 'ok')
         const fillOwn: Fill = module => routes(module, plugin(own))
         const [one, two] =
           which === 'first' ? [fillOwn, fillOther] : [fillOther, fillOwn]
@@ -338,6 +341,45 @@ describe.each(PLACES)('an instance in %s', (first, placeFirst) => {
           [...own.records, ...other.records].map(({ requestId }) => requestId)
         ).toStrictEqual([headers.get('x-request-id') as string])
       })
+
+      const kept: [string, number, NonNullable<SamplingConfig['tail']>][] = [
+        ['a request that tail sampling keeps', 3, { status: 200 }],
+        ['a request that tail sampling drops', 0, { status: 500 }]
+      ]
+      if (!(isMerged && isElysia2)) {
+        kept.push([
+          'an error that tail sampling keeps',
+          3,
+          { keep: ({ error }) => error instanceof Error }
+        ])
+      }
+      test.each(kept)(
+        '%s has %d lines of its handler, through any logger',
+        async (kind, count, tail) => {
+          const { headers } = await appWith(
+            (module, plugged) =>
+              module.use(plugged).get('/', ({ log, request, store }) => {
+                log.info('own')
+                store.logger.info(request, 'own')
+                useLogger().info('own')
+                return kind.startsWith('an error') ? fail() : 'ok'
+              }),
+            undefined,
+            {
+              sampling: { head: { INFO: 0 }, tail },
+              useAsyncLocalStorage: true
+            }
+          ).handle(new Request('http://localhost/'))
+          await laterTurns()
+
+          const id = headers.get('x-request-id') as string
+          expect(
+            [...own.records, ...other.records]
+              .filter(({ message }) => message === 'own')
+              .map(({ requestId }) => requestId)
+          ).toStrictEqual(Array.from({ length: count }, () => id))
+        }
+      )
 
       test('has its line when handle() resolves', async () => {
         await appWith((module, plugged) =>
