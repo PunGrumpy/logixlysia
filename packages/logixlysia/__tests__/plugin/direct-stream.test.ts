@@ -128,7 +128,7 @@ const serverScript = (
     return [response.status, type, await response.text()]
   }
   // fetch() always sends a host. A client of HTTP/1.0 can leave it out.
-  const askWithoutHost = url => {
+  const askWithoutHost = targetOf => url => {
     const { promise, resolve } = Promise.withResolvers()
     const client = connect(url.port, url.hostname)
     let text = ''
@@ -137,13 +137,16 @@ const serverScript = (
     client.on('close', () =>
       resolve(text.replace(/(?:date|x-request-id): .*\\r\\n/gi, ''))
     )
-    client.write('GET ' + url.pathname + ' HTTP/1.0\\r\\n\\r\\n')
+    client.write('GET ' + targetOf(url) + ' HTTP/1.0\\r\\n\\r\\n')
     return promise
   }
+  const askPath = askWithoutHost(url => url.pathname)
+  const askWholeUrl = askWithoutHost(url => url.href)
   const listen = app => app.listen(0).server.url
   const WAYS = {
     'listen()': [listen, ask],
-    'listen(), no host': [listen, askWithoutHost],
+    'listen(), no host': [listen, askPath],
+    'listen(), no host but a whole URL': [listen, askWholeUrl],
     'mount()': [
       app => new URL('/app/', listen(new Elysia().mount('/app', app.fetch))),
       ask
@@ -151,7 +154,7 @@ const serverScript = (
     'Bun.serve()': [app => Bun.serve({ fetch: app.fetch, port: 0 }).url, ask],
     'Bun.serve(), no host': [
       app => Bun.serve({ fetch: app.fetch, port: 0 }).url,
-      askWithoutHost
+      askPath
     ]
   }
   const answerOf = async ([serve, send], build) => {
@@ -227,6 +230,7 @@ describe('a Response over a stream only Bun can read', () => {
       expect(names).toEqual([
         'listen()',
         'listen(), no host',
+        'listen(), no host but a whole URL',
         'mount()',
         'Bun.serve()',
         'Bun.serve(), no host'
