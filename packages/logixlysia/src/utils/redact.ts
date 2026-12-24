@@ -413,9 +413,9 @@ const patternSpans = (
   masked: string,
   runs: readonly Span[],
   pattern: RegExp
-): Span[] => {
+): readonly Span[] => {
   if (masked.search(pattern) === -1) {
-    return []
+    return NOTHING
   }
   let next = 0
   // How far `text` is ahead of `masked` after the runs before `next`.
@@ -442,9 +442,10 @@ const patternSpans = (
 /**
  * `text` with its `keys` and every match of `patterns` masked. Each pattern is
  * matched on the text where what is masked so far is a marker, so a match can
- * start beside one, and on the text as logged, where a match can take in a key
- * and the text beside it (an access key id and its secret). No pattern is
- * matched on its own markers, which would write a marker inside a marker.
+ * start beside one. In a text with a key it is also matched on the text as
+ * logged, where a match can take in the key and the text beside it (an access
+ * key id and its secret). No pattern is matched on its own markers, which would
+ * write a marker inside a marker.
  */
 const maskPatterns = (
   text: string,
@@ -455,11 +456,10 @@ const maskPatterns = (
   let masked = maskSpans(text, runs)
   for (const pattern of patterns) {
     const found = patternSpans(masked, runs, pattern)
-    if (runs.length > 0) {
-      found.push(...patternSpans(text, [], pattern))
-    }
-    if (found.length > 0) {
-      runs = mergeSpans([...runs, ...found])
+    const beside =
+      keys.length > 0 ? patternSpans(text, NOTHING, pattern) : NOTHING
+    if (found.length + beside.length > 0) {
+      runs = mergeSpans([...runs, ...found, ...beside])
       masked = maskSpans(text, runs)
     }
   }
