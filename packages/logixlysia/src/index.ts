@@ -19,7 +19,12 @@ import {
 } from './context/storage'
 import { startServer } from './extensions'
 import { platformWaitUntil } from './helpers/platform-wait-until'
-import { fileAnswer, holdsStoredBody, withoutPath } from './helpers/served-file'
+import {
+  bodyOf,
+  fileAnswer,
+  holdsStoredBody,
+  withoutPath
+} from './helpers/served-file'
 import {
   getStatusCode,
   asStatusResponse,
@@ -66,6 +71,7 @@ import { createErrorReporter, reportFormatError } from './utils/report'
 import { parseRequestUrlOnce } from './utils/request-url'
 import { settle } from './utils/settle'
 import { syntheticRequest } from './utils/synthetic-request'
+import { readKey } from './utils/unserializable'
 import { createWsHandlerWrapper, isLoggedFailure } from './websocket/wrap-ws'
 
 /**
@@ -198,6 +204,7 @@ interface ChosenRequestId {
  */
 interface ResponseSet {
   headers: Record<string, string | number>
+  status?: number | string
 }
 
 /**
@@ -291,43 +298,73 @@ const addRequestIdHeader = (
   )
 }
 
+/** What Elysia makes a `Response` of, for one request alone. */
+const PLAIN_ANSWERS = new Set<unknown>([Array, Object])
+
+/**
+ * Whether Elysia made `response` from the plain value or the stream a handler
+ * returned. A later hook can answer with a `Response` of its own. One without a
+ * body hardly ever has the status of `set`, nor the type that Elysia gives.
+ */
+const isMadeAnew = (
+  { returned, set }: RequestRecord,
+  response: Response
+): boolean =>
+  (returned instanceof ReadableStream ||
+    isIterator(returned) ||
+    ((typeof returned === 'string' ||
+      (isObject(returned) &&
+        PLAIN_ANSWERS.has(readKey(returned, 'constructor')))) &&
+      response.headers.has('content-type'))) &&
+  response.status === resolveHandledStatus(set?.status)
+
 /**
  * Puts the request id on the response when `set.headers` hides it. With a header
  * in there Elysia builds each `Response` of the app anew. The new one has no
  * content type if the app gave none, forgets where a part of a file ends, and
  * has a proxied body read as text. The value is the one in `set.headers`, which
- * a handler can have changed or removed. An app can send one `Response` many
- * times: `stamped` holds the ones that have the id of an earlier request.
+ * a handler can have changed or removed.
+ *
+ * An app can answer every request with one `Response`. An id written into it
+ * would go out with every later answer that Elysia builds from it, so one
+ * without a body is copied. A body can be sent once, so any other `Response`
+ * gets the id itself, and `stamped` holds the ones that did.
  */
 const withRequestIdHeader = (
-  { requestId, setHeaders }: RequestRecord,
+  record: RequestRecord,
   response: unknown,
-  stamped: WeakSet<Response>
+  stamped: WeakSet<object>
 ): unknown => {
+  const { requestId, setHeaders } = record
   const id = requestId && setHeaders?.[requestId.header]
   if (!requestId || id === undefined || !(response instanceof Response)) {
     return response
   }
   const { header } = requestId
+  const stamp = (answer: Response): Response => {
+    answer.headers.set(header, `${id}`)
+    return answer
+  }
   try {
-    if (!stamped.has(response)) {
-      if (!response.headers.has(header)) {
-        response.headers.set(header, `${id}`)
-        stamped.add(response)
-      }
-      // Bun takes the headers of a `Response` as it sends it. Another app can
-      // have sent this one, and what is set on it then goes nowhere.
-      if (new Response(null, response).headers.has(header)) {
+    if (stamped.has(response)) {
+      return stamp(response.clone())
+    }
+    // What Elysia builds from a stamped one has the id of an earlier request.
+    if (!stamped.has(record.returned as object)) {
+      if (response.headers.has(header)) {
         return response
       }
+      if (!isMadeAnew(record, response) && bodyOf(response) === 'none') {
+        return stamp(new Response(null, response))
+      }
     }
+    stamped.add(stamp(response))
+    return response
   } catch {
     // On Node the headers of a `fetch()` response cannot be changed.
   }
   try {
-    const copy = new Response(response.body, response)
-    copy.headers.set(header, `${id}`)
-    return copy
+    return stamp(new Response(response.body, response))
   } catch {
     return response
   }

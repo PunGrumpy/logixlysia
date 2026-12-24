@@ -38,6 +38,25 @@ export const holdsStoredBody = (response: Response): boolean => {
   }
 }
 
+/**
+ * What a response sends. Bun 1.4 gives an empty text a stream that is closed
+ * from the start, and once `body` was read it sends it only once.
+ */
+export const bodyOf = (response: Response): 'none' | 'stored' | 'stream' => {
+  if (holdsStoredBody(response)) {
+    return 'stored'
+  }
+  const { body } = response
+  if (body === null) {
+    return 'none'
+  }
+  try {
+    return Bun.inspect(body).includes("state: 'closed'") ? 'none' : 'stream'
+  } catch {
+    return 'stream'
+  }
+}
+
 /** A returned `Bun.file()`, `file()` or `status(code, file)`. */
 const fileOf = (
   returned: unknown

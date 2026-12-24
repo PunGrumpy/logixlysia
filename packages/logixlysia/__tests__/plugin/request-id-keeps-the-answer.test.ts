@@ -6,7 +6,9 @@ import type { AnyElysia } from 'elysia'
 import { logixlysia } from '../../src'
 import { createMemoryTransport } from '../../src/testing'
 import { spyConsole } from '../_helpers/console'
+import { isElysia2 } from '../_helpers/elysia'
 import { layouts } from '../_helpers/layouts'
+import { seededRandom } from '../_helpers/seeded'
 import { createTempDir, removeTempDir } from '../_helpers/tmp'
 
 let dir = ''
@@ -33,6 +35,9 @@ const upstream = Bun.serve({
 })
 
 const proxied = () => fetch(upstream.url)
+
+// Elysia 2 answers a HEAD to a `.get()` route with 404.
+const METHODS = isElysia2 ? ['GET'] : ['GET', 'HEAD']
 
 const streamOf = (text: string): ReadableStream => new Blob([text]).stream()
 
@@ -89,6 +94,29 @@ const PLACES: Record<string, (app: AnyElysia) => AnyElysia> = {
   handler: app => app.get('/*', answer),
   mapResponse: app => app.mapResponse(answer as never).get('/*', () => ''),
   onRequest: app => app.onRequest(answer as never).get('/*', () => '')
+}
+
+const isCrossOrigin = (request: Request) => request.headers.has('origin')
+
+/** The places where an app can answer with a `Response` it keeps. */
+const SENDERS: Record<
+  string,
+  (app: AnyElysia, response: Response) => AnyElysia
+> = {
+  afterHandle: (app, response) =>
+    app.onAfterHandle(() => response).get('/', () => ''),
+  beforeHandle: (app, response) =>
+    app.onBeforeHandle(() => response).get('/', () => ''),
+  handler: (app, response) => app.get('/', () => response),
+  mapResponse: (app, response) =>
+    app.mapResponse(() => response).get('/', () => ''),
+  onError: (app, response) =>
+    app
+      .onError(() => response)
+      .get('/', () => {
+        throw new Error('answered by the hook')
+      }),
+  onRequest: (app, response) => app.onRequest(() => response).get('/', () => '')
 }
 
 /** Elysia runs these through the wrap of the plugin, which sees the answer. */
@@ -239,6 +267,97 @@ describe('with a request id the client gets the answer of the app', () => {
       } finally {
         await app.stop(true)
       }
+    })
+
+    test.each(
+      wrapped.flatMap(([layout, build]) =>
+        Object.entries(SENDERS).flatMap(([place, routes]) =>
+          [302, 200].map(sent => [place, sent, layout, build, routes] as const)
+        )
+      )
+    )(
+      'from %s with status %d, for a HEAD and next to another header too, %s',
+      async (place, sent, _layout, build, routes) => {
+        // A text can be used up, and `Response.redirect()` has one in Bun 1.3.
+        const redirect = new Response(null, {
+          headers: { location: '/login' },
+          status: sent
+        })
+        const { pick } = seededRandom(1)
+        const app = build({
+          before: outer =>
+            outer.onRequest(({ request, set }) => {
+              if (isCrossOrigin(request)) {
+                set.headers['access-control-allow-origin'] = '*'
+              }
+            }),
+          plugin: createPlugin().plugin,
+          routes: routed => routes(routed, redirect)
+        }).listen(0) as AnyElysia
+        try {
+          const answers = await Array.fromAsync(
+            Array.from({ length: 20 }, (_, index) => `r${index}`),
+            async id => {
+              const { headers, status: code } = await fetch(
+                app.server?.url ?? '',
+                {
+                  headers: {
+                    ...pick([undefined, { origin: 'http://localhost' }]),
+                    'x-request-id': id
+                  },
+                  method: pick(METHODS),
+                  redirect: 'manual'
+                }
+              )
+              return {
+                code,
+                id: headers.get('x-request-id'),
+                location: headers.get('location')
+              }
+            }
+          )
+          // Elysia turns the 200 of an error hook into the status it has set.
+          const code = place === 'onError' && sent === 200 ? 500 : sent
+          expect(answers).toEqual(
+            answers.map((_, index) => ({
+              code,
+              id: `r${index}`,
+              location: '/login'
+            }))
+          )
+        } finally {
+          await app.stop(true)
+        }
+      }
+    )
+
+    test('from a handler, then from a hook next to another header', async () => {
+      const kept = new Response(null, {
+        headers: { 'content-type': 'text/html' }
+      })
+      const app = new Elysia()
+        .onRequest(({ request, set }) => {
+          if (isCrossOrigin(request)) {
+            set.headers['access-control-allow-origin'] = '*'
+          }
+        })
+        .use(createPlugin().plugin())
+        .mapResponse(({ request }) =>
+          isCrossOrigin(request) ? kept : undefined
+        )
+        .get('/', ({ request }) => (isCrossOrigin(request) ? 'text' : kept))
+      const answers = await Array.fromAsync(ids, async (id, index) => {
+        const { headers } = await app.handle(
+          new Request('http://localhost/', {
+            headers: {
+              'x-request-id': id,
+              ...(index > 0 && { origin: 'http://localhost' })
+            }
+          })
+        )
+        return headers.get('x-request-id')
+      })
+      expect(answers).toEqual(ids)
     })
 
     test.each([
