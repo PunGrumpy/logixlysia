@@ -207,7 +207,7 @@ Console output tree under the line that ends in `Could not save order`. Each cau
   └─   at src/db.ts:14:9
 ```
 
-The console follows the chain up to three causes, stops at a cause it has already shown, and prints a string or object cause as its text or JSON. With `autoRedact` on, a cause message is redacted like the top message.
+The console follows the chain up to three causes, leaves out a cause that leads back to an error above it, and prints a string or object cause as its text or JSON. With `autoRedact` on, a cause message is redacted like the top message.
 
 Transports receive the cause as `meta.error.cause`, with the `name` and `message` of the original error.
 

@@ -454,7 +454,7 @@ const MAX_CAUSE_LEVELS = 3
 
 const isErrorLike = (
   value: unknown
-): value is { message: string; name?: unknown } =>
+): value is Record<string, unknown> & { message: string } =>
   isObject(value) &&
   typeof value.message === 'string' &&
   (value instanceof Error ||
@@ -472,39 +472,42 @@ const heldErrors = (error: unknown, budget: ItemBudget): unknown[] => {
   return errors === undefined ? [] : [errors].flat()
 }
 
+/** Tells one by what is printed of it: a record holds a copy of each cause. */
+const shownAs = (error: unknown): unknown =>
+  isErrorLike(error) && !(error instanceof Error)
+    ? ['name', 'message', 'stack'].map(key => String(error[key])).join('\n')
+    : error
+
 const addCauseRows = (
   rows: TreeRow[],
   error: unknown,
-  level = 0,
-  seen = new Set<unknown>([error]),
+  above: readonly unknown[] = [],
   budget = errorBudget()
 ): void => {
+  const level = above.length
   if (level >= MAX_CAUSE_LEVELS) {
     return
   }
+  const shown = [...above, shownAs(error)]
   const ownCause = isObject(error) ? error.cause : undefined
   const causes = heldErrors(error, budget)
   const indent = '  '.repeat(level)
   const label = `${indent}Caused by:`
   for (const cause of ownCause === undefined ? causes : [...causes, ownCause]) {
-    if (seen.has(cause)) {
-      continue
-    }
-    // Two equal strings are two failures; only an object can loop back.
-    if (isRecord(cause)) {
-      seen.add(cause)
-    }
     if (!isErrorLike(cause)) {
       rows.push([label, treeText(cause), ' '])
       continue
     }
-    const name = typeof cause.name === 'string' ? cause.name : 'Error'
-    rows.push([label, sanitizeLogText(`${name}: ${cause.message}`), ' '])
-    const at = thrownAt(cause)
-    if (at !== undefined) {
-      rows.push([`${indent}  at`, at, ' '])
+    // One that leads back to an error above it can still have a cause of its own.
+    if (!shown.includes(shownAs(cause))) {
+      const name = typeof cause.name === 'string' ? cause.name : 'Error'
+      rows.push([label, sanitizeLogText(`${name}: ${cause.message}`), ' '])
+      const at = thrownAt(cause)
+      if (at !== undefined) {
+        rows.push([`${indent}  at`, at, ' '])
+      }
     }
-    addCauseRows(rows, cause, level + 1, seen, budget)
+    addCauseRows(rows, cause, shown, budget)
   }
 }
 
