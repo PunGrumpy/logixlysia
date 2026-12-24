@@ -325,6 +325,23 @@ test.each([
   }
 )
 
+test.each([
+  ['frozen', Object.freeze],
+  ['sealed', Object.seal],
+  ['not extensible', Object.preventExtensions]
+])('a generator that is %s is handed on as it is', (_name, close) => {
+  const { transport, wrapWs } = setup()
+  const replies: object = close(oneReply())
+  const hooks = wrapWs('/chat', {
+    message(_ws, _message) {
+      return replies
+    }
+  })
+
+  expect(hooks.message({ id: 'ws-1' }, 'hi')).toBe(replies)
+  expect(linesFrom(transport)).toEqual([['INFO', 'WebSocket message']])
+})
+
 test('a close hook whose generator is never pulled still logs once and clears the context', () => {
   const { contextStore, transport, wrapWs } = setup()
   const raw = {}

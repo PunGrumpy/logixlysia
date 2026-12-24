@@ -124,12 +124,14 @@ const payloadTypeOf = (message: unknown): string => {
 
 // Only a generator exactly as a `function*` of this realm made it is watched:
 // properties of its own, or on its function's `prototype`, can change how it
-// iterates, and Elysia calls both `next()` and the iterator method.
+// iterates, and Elysia calls both `next()` and the iterator method. Watching
+// gives it methods, which a frozen one refuses.
 const isPlainGenerator = (value: unknown): value is Generator => {
   try {
     return (
       types.isGeneratorObject(value) &&
       value instanceof Object &&
+      Object.isExtensible(value) &&
       typeof value.next === 'function' &&
       [value, Object.getPrototypeOf(value)].every(
         it => Reflect.ownKeys(it).length === 0
