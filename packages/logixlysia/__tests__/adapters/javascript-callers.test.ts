@@ -1,7 +1,9 @@
 import { describe, expect, test } from 'bun:test'
 import { createHttpTransport } from '../../src/adapters/shared'
 import type { HttpTransportInput, LogEntry } from '../../src/adapters/shared'
+import { createSentryTransport } from '../../src/sentry'
 import { sleep } from '../_helpers/sleep'
+import { everyAdapter } from './every-adapter'
 import { stubFetch } from './helpers'
 import type { StubResponse } from './helpers'
 
@@ -118,4 +120,29 @@ test('credentials in the URL work without a headers option', async () => {
   expect(headers?.authorization).toBe(
     `Basic ${Buffer.from('user:fake').toString('base64')}`
   )
+})
+
+test('every adapter sends an error logged with null instead of fields', async () => {
+  const stub = stubFetch([{ status: 200 }])
+  try {
+    const adapters = {
+      ...everyAdapter(),
+      sentryIssues: createSentryTransport({
+        dsn: 'https://fake@sentry.example/1',
+        issues: true
+      })
+    }
+    for (const transport of Object.values(adapters)) {
+      transport.log('ERROR', 'boom', null as never)
+    }
+    await Promise.all(
+      Object.values(adapters).map(transport => transport.flush())
+    )
+    expect(stub.calls).toHaveLength(Object.keys(adapters).length)
+    for (const { body } of stub.calls) {
+      expect(body).toContain('boom')
+    }
+  } finally {
+    stub.restore()
+  }
 })

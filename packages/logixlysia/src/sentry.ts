@@ -112,10 +112,10 @@ const parseStack = (error: unknown) => {
 
 const opensIssue = (
   level: LogLevel,
-  meta: Record<string, unknown> = {}
+  meta: Record<string, unknown> | undefined
 ): boolean =>
   level === 'ERROR' &&
-  isPlainObject(meta.error) &&
+  isPlainObject(meta?.error) &&
   (errorStatus(meta) ?? 500) >= 500
 
 // Settles only once every queue has, so a failed event send cannot end a
