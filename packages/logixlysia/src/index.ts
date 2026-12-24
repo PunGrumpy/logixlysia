@@ -491,15 +491,17 @@ const isLive = (
  * end of the request. A JSON or HTML response never matches, nor does a file
  * or text sent under one of these types. Their `body` is never read, so the
  * runtime still sends them as it does today. An encoded body is left alone
- * because re-wrapping it can hand the client decoded bytes.
+ * because re-wrapping it can hand the client decoded bytes. With `mayIterate`
+ * a stream of any type counts, as Elysia may be reading an iterator for it.
  */
 const liveStreamBody = (
-  response: Response
+  response: Response,
+  mayIterate: boolean
 ): ReadableStream<Uint8Array> | undefined => {
   const { headers } = response
   if (
     headers.has('content-encoding') ||
-    !isLive(headers) ||
+    !(mayIterate || isLive(headers)) ||
     holdsStoredBody(response)
   ) {
     return
@@ -507,6 +509,13 @@ const liveStreamBody = (
   const { body } = response
   return body && !body.locked ? body : undefined
 }
+
+/**
+ * Whether `response` is surely what Elysia streams from an iterator. A later
+ * hook can have read its first value and then answered with something else.
+ */
+const isIterated = (response: unknown): boolean =>
+  !(response instanceof Response) || response.headers.has('transfer-encoding')
 
 /**
  * Whether a handler returned a `Response` over a file or bytes that goes out as
@@ -1687,16 +1696,15 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
         // waiting for its end would leave the request without a line. Bun 1.3
         // does the same once the client has left.
         const sendsBody = request.method !== 'HEAD'
-        if (
-          sendsBody &&
+        // A recorded error means Elysia failed to build the stream after its
+        // first pull and answered with an error response instead.
+        const isPulled =
           record.phase === 'streaming' &&
           record.streamPulled &&
           record.error === undefined &&
           !request.signal.aborted
-        ) {
+        if (sendsBody && isPulled && isIterated(response)) {
           // The body is still being produced; the stream wrapper finishes it.
-          // A recorded error means Elysia failed to build the stream after
-          // its first pull and answered with an error response instead.
           record.streamStatus = responseStatus(response, missingStatus)
           return response
         }
@@ -1707,7 +1715,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
           response instanceof Response &&
           !record.returnedStored
         ) {
-          const live = liveStreamBody(response)
+          const live = liveStreamBody(response, isPulled)
           if (live) {
             return finishWhenBodyEnds(request, record, response, live)
           }

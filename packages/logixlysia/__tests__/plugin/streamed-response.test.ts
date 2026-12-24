@@ -240,6 +240,38 @@ describe('a returned streamed response', () => {
     expect(recordAt(transport, 0).meta.context?.streamed).toBe(true)
   })
 
+  test('a generator that a hook sends in a stream of its own is logged when it fails', async () => {
+    const { options, transport } = createCaptureTransport()
+    const app = new Elysia()
+      .use(logixlysia(options))
+      .onAfterHandle(({ response, responseValue }) => {
+        const source = (responseValue ?? response) as Generator<string>
+        return new Response(
+          new ReadableStream({
+            pull: async controller => {
+              // Elysia 2 shows the hooks an async one.
+              const { value } = await source.next()
+              controller.enqueue(encoder.encode(value))
+            }
+          })
+        )
+      })
+      .get('/s', function* generate() {
+        yield 'a'
+        throw new Error('mid')
+      })
+
+    const response = await app.handle(get('/s'))
+    expect(transport).not.toHaveBeenCalled()
+    await expect(response.text()).rejects.toThrow('mid')
+    await waitFor(() => transport.mock.calls.length >= 1)
+
+    expect(transport).toHaveBeenCalledTimes(1)
+    const { level, meta } = recordAt(transport, 0)
+    expect(level).toBe('ERROR')
+    expect(meta.error?.message).toBe('mid')
+  })
+
   test('an encoded event stream is logged at once', async () => {
     const { options, transport } = createCaptureTransport()
     const app = new Elysia().use(logixlysia(options)).get(

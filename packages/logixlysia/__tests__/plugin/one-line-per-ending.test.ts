@@ -25,6 +25,15 @@ const ENDINGS: Record<string, (app: AnyElysia) => AnyElysia> = {
   'a beforeHandle that answers': app =>
     app.onBeforeHandle(() => status(400)).get('/', () => 'late'),
   'a missing route': app => app,
+  'a hook that reads one value of a generator and answers': app =>
+    app
+      .onAfterHandle(async ({ response, responseValue }) => {
+        await ((responseValue ?? response) as Generator).next()
+        return 'instead'
+      })
+      .get('/', function* generate() {
+        yield 'one'
+      }),
   'a derive that answers': app =>
     app.derive(() => status(403) as never).get('/', () => 'late'),
   'a thrown Response': app =>
@@ -57,6 +66,14 @@ const HIDDEN = new Set([
   // Elysia 2.0.0-beta.32 only. The others show it.
   ...(isElysia2 ? ['sibling modules: an error with toResponse()'] : [])
 ])
+
+const streamOf = (text: string): ReadableStream<Uint8Array> =>
+  new ReadableStream({
+    pull: controller => {
+      controller.enqueue(new TextEncoder().encode(text))
+      controller.close()
+    }
+  })
 
 const createLogged = (
   build: (typeof layouts)[number][1],
@@ -95,6 +112,34 @@ describe.each(layouts)('%s', (layout, build) => {
           : response.status
       ])
       expect(statuses()).toEqual(flushed)
+    }
+  )
+
+  // Nothing ends a generator that was read and then left.
+  test.each([
+    ['a stream', {}],
+    ['an event stream', { 'content-type': 'text/event-stream' }]
+  ])(
+    'a hook that reads one value of a generator and answers with %s has its one line',
+    async (_, headers) => {
+      const { app, statuses } = createLogged(build, routed =>
+        routed
+          .onAfterHandle(async ({ response, responseValue }) => {
+            await ((responseValue ?? response) as Generator).next()
+            return new Response(streamOf('instead'), { headers })
+          })
+          .get('/', function* generate() {
+            yield 'one'
+            yield 'two'
+          })
+      )
+
+      const response = await app.handle(new Request('http://localhost/'))
+      const body = await response.text()
+      await Bun.sleep(5)
+
+      expect(body).toBe('instead')
+      expect(statuses()).toEqual([200])
     }
   )
 
