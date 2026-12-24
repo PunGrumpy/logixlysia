@@ -407,20 +407,16 @@ const keySpans = (text: string): readonly Span[] => {
 }
 
 /**
- * The matches of `pattern` in `masked`, which is `text` with each of `runs`
- * written as one marker, as spans of `text`. A match that takes in part of a
- * marker takes in the whole run.
+ * `spans` of a text in which each of `runs` is written as one marker, as spans
+ * of the text without markers. A span that takes in part of a marker takes in
+ * the whole run.
  */
-const patternSpans = (
-  masked: string,
-  runs: readonly Span[],
-  pattern: RegExp
+const spansUnder = (
+  spans: readonly Span[],
+  runs: readonly Span[]
 ): readonly Span[] => {
-  if (masked.search(pattern) === -1) {
-    return NOTHING
-  }
   let next = 0
-  // How far `text` is ahead of `masked` after the runs before `next`.
+  // How far the text without markers is ahead after the runs before `next`.
   let ahead = 0
   const textSpan = (at: number): Span => {
     for (; next < runs.length; next += 1) {
@@ -433,13 +429,19 @@ const patternSpans = (
     }
     return [at + ahead, at + ahead + 1]
   }
-  return [...masked.matchAll(pattern)]
-    .filter(([match]) => match !== '')
-    .map(({ 0: match, index }): Span => {
-      const [start] = textSpan(index)
-      return [start, textSpan(index + match.length - 1)[1]]
-    })
+  return mergeSpans(spans).map(([start, end]): Span => {
+    const [from] = textSpan(start)
+    return [from, textSpan(end - 1)[1]]
+  })
 }
+
+const patternSpans = (text: string, pattern: RegExp): readonly Span[] =>
+  text.search(pattern) === -1
+    ? NOTHING
+    : Array.from(text.matchAll(pattern), ({ 0: match, index }): Span => [
+        index,
+        index + match.length
+      ]).filter(([start, end]) => end > start)
 
 /**
  * `text` with its `keys` and every match of `patterns` masked. Each pattern is
@@ -457,9 +459,8 @@ const maskPatterns = (
   let runs = mergeSpans(keys)
   let masked = maskSpans(text, runs)
   for (const pattern of patterns) {
-    const found = patternSpans(masked, runs, pattern)
-    const beside =
-      keys.length > 0 ? patternSpans(text, NOTHING, pattern) : NOTHING
+    const found = spansUnder(patternSpans(masked, pattern), runs)
+    const beside = keys.length > 0 ? patternSpans(text, pattern) : NOTHING
     if (found.length + beside.length > 0) {
       runs = mergeSpans([...runs, ...found, ...beside])
       masked = maskSpans(text, runs)
@@ -764,6 +765,8 @@ const tokenSpans = (text: string): readonly Span[] =>
  * make a card number, and masking those alone would leave the rest of it.
  */
 const SHAPE_RULES = [ipv4Spans, ipv6Spans, ibanSpans, cardSpans, tokenSpans]
+const shapeSpans = (text: string): readonly Span[] =>
+  SHAPE_RULES.flatMap(spansIn => spansIn(text))
 
 const HTTP_TOKEN_CHAR = String.raw`[\w\-.~+/]`
 /**
@@ -835,16 +838,17 @@ const redactByShape = (text: string, patterns?: readonly RegExp[]): string => {
   }
   const emails = result.includes('@') ? emailSpans(result) : NOTHING
   if (emails.length > 0) {
-    // An address can take one end of a number or a token that touches it, and
-    // no rule knows the rest of one, so all of them read the same text here.
-    const source = result
-    result = maskSpans(source, [
+    // An address can take one end of a number or a token that touches it, or
+    // hide where one starts, so the text is read with the addresses and without.
+    result = maskSpans(result, [
       ...emails,
-      ...SHAPE_RULES.flatMap(spansIn => spansIn(source))
+      ...shapeSpans(result),
+      ...spansUnder(shapeSpans(maskSpans(result, emails)), emails)
     ])
-  }
-  for (const spansIn of SHAPE_RULES) {
-    result = maskSpans(result, spansIn(result))
+  } else {
+    for (const spansIn of SHAPE_RULES) {
+      result = maskSpans(result, spansIn(result))
+    }
   }
   return result.includes('earer') || result.includes('asic')
     ? redactHttpCredentials(result)

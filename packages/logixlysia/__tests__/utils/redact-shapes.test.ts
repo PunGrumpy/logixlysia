@@ -45,6 +45,16 @@ describe('a secret with no space between it and an address', () => {
     expect(shown).toEqual([])
   })
 
+  // The end of each is a card number or an address too.
+  test.each(['608-4046050732410', '67 59853224146532', '0.0.1.0::'])(
+    'is masked whole after one: %s',
+    secret => {
+      expect(redactString(`ann@example.com${secret}`)).toBe(
+        '[REDACTED][REDACTED]'
+      )
+    }
+  )
+
   test('is masked as the domain too', () => {
     expect(redactString(`log ann@${SIGNED_TOKEN} out`)).toBe(
       'log [REDACTED] out'
