@@ -1,6 +1,7 @@
 import type { LogLevel, Transport } from './interfaces'
 import { entryTime } from './utils/entry-time'
 import { catchRejection, runHook } from './utils/hook'
+import { unboxPrimitive } from './utils/json'
 import { createThrottle, printFailure } from './utils/report'
 import { settlesBefore } from './utils/settles-before'
 import { canReadStack } from './utils/stack'
@@ -177,23 +178,6 @@ type Walk = (value: unknown, key: string, jsonOf?: object) => Promise<Walked>
 /** Makes the redacted copy of an object that has been read. */
 type MakeCopy = (walk: Walk) => Promise<Walked> | Walked
 
-// The tag names the wrapper and the prototype's valueOf checks it is one, as
-// JSON.stringify unboxes by internal slot rather than by `instanceof`.
-const BOXED_VALUE_OF = new Map<string, (this: object) => unknown>([
-  ['[object BigInt]', BigInt.prototype.valueOf],
-  ['[object Boolean]', Boolean.prototype.valueOf],
-  ['[object Number]', Number.prototype.valueOf],
-  [
-    '[object String]',
-    function unboxString() {
-      // Throws for an object that only has the tag. The text comes from
-      // `toString`, with which a subclass can hide the inner one.
-      String.prototype.valueOf.call(this)
-      return String(this)
-    }
-  ]
-])
-
 const copyError = (original: Error): MakeCopy => {
   const code = original instanceof DOMException ? original.code : undefined
   const own = canReadStack(original)
@@ -289,9 +273,8 @@ const readObject = (
       return walk => walk(json, key, value)
     }
   }
-  const unbox = BOXED_VALUE_OF.get(Object.prototype.toString.call(value))
-  if (unbox) {
-    const primitive = unbox.call(value)
+  const primitive = unboxPrimitive(value)
+  if (primitive !== undefined) {
     return walk => walk(primitive, key)
   }
   if (value instanceof Map) {

@@ -1700,6 +1700,14 @@ describe('unboxes primitive wrappers as JSON does', () => {
     expect(meta).toEqual({ big: 12n, count: 3, flag: false })
     expect(stringifyForLog(meta)).toBe('{"big":"12","flag":false,"count":3}')
   })
+
+  test('reads an object that only has the tag of a wrapper by its fields', async () => {
+    const meta = await deliveredMeta({
+      value: { name: 'Anna Müller', [Symbol.toStringTag]: 'String' }
+    })
+
+    expect(meta.value).toEqual({ name: '[GIVEN_NAME_1]' })
+  })
 })
 
 describe('calls toJSON as JSON.stringify does', () => {

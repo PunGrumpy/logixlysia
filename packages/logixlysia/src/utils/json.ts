@@ -184,10 +184,7 @@ export const unboxPrimitive = (value: object): unknown => {
   if (typeof primitive === 'string') {
     return String(value)
   }
-  if (typeof primitive === 'number') {
-    return Number(value)
-  }
-  return typeof primitive === 'bigint' ? primitive.toString() : primitive
+  return typeof primitive === 'number' ? Number(value) : primitive
 }
 
 /**
@@ -226,7 +223,7 @@ const stringifyWithReplacer = (value: unknown, isolate: boolean): string => {
         try {
           const primitive = unboxPrimitive(current)
           if (primitive !== undefined) {
-            return primitive
+            return typeof primitive === 'bigint' ? `${primitive}` : primitive
           }
           const shape = toJsonShape(current, budget)
           plain = isolate ? readChildren(shape) : shape
