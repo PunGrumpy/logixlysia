@@ -72,7 +72,7 @@ describe('logixlysia plugin - several instances', () => {
     await app.handle(new Request('http://localhost/b/x'))
     await waitFor(() => hasLines(a.transport, 1) && hasLines(b.transport, 1))
 
-    expect(metas(a.transport).map(meta => meta.request?.url)).toEqual([
+    expect(metas(a.transport).map(meta => meta.request?.url)).toStrictEqual([
       'http://localhost/a/x'
     ])
     const [line] = metas(b.transport)
@@ -144,9 +144,9 @@ describe('logixlysia plugin - several instances', () => {
     await waitFor(() => hasLines(inner.transport, 1))
 
     expect(response.headers.get('x-request-id')).toBe('id-inner')
-    expect(metas(inner.transport).map(meta => meta.context?.requestId)).toEqual(
-      ['id-inner']
-    )
+    expect(
+      metas(inner.transport).map(meta => meta.context?.requestId)
+    ).toStrictEqual(['id-inner'])
   })
 })
 
@@ -309,10 +309,9 @@ describe('logixlysia plugin - several instances, request scope', () => {
     const requestId = response.headers.get('x-request-id')
     expect(requestId).toBeString()
     expect(requestId).not.toContain(',')
-    expect(metas(b.transport).map(meta => meta.context?.requestId)).toEqual([
-      requestId,
-      requestId
-    ])
+    expect(
+      metas(b.transport).map(meta => meta.context?.requestId)
+    ).toStrictEqual([requestId, requestId])
   })
 
   test('instances that use two request id headers in turn log the id of their own', async () => {
@@ -341,7 +340,7 @@ describe('logixlysia plugin - several instances, request scope', () => {
       captures.map(({ transport }) =>
         metas(transport).map(meta => meta.context?.requestId)
       )
-    ).toEqual(sent.map(id => [id]))
+    ).toStrictEqual(sent.map(id => [id]))
   })
 
   test('a later instance logs a request its own resolve answers with a status', async () => {

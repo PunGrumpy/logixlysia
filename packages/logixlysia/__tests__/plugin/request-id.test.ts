@@ -427,7 +427,7 @@ describe('request ID plugin integration', () => {
       const response = await app.handle(clientRequest('/s'))
 
       expect(response.headers.get('X-Request-Id')).toBe('client-abc')
-      expect(records.map(r => r.meta?.context?.requestId)).toEqual([
+      expect(records.map(r => r.meta?.context?.requestId)).toStrictEqual([
         'client-abc',
         'client-abc',
         'client-abc'

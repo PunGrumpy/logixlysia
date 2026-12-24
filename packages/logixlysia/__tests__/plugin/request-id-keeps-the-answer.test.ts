@@ -221,7 +221,7 @@ describe('with a request id the client gets the answer of the app', () => {
       await memory.waitFor(() => memory.records.length === expected.length)
       expect(
         memory.records.map(({ requestId }) => requestId).toSorted()
-      ).toEqual(expected.map(({ index }) => `r${index}`).toSorted())
+      ).toStrictEqual(expected.map(({ index }) => `r${index}`).toSorted())
     } finally {
       await Promise.all([bare.stop(true), logged.stop(true)])
     }

@@ -213,7 +213,7 @@ describe('a Request dispatched again after it finished', () => {
       record => record.message === '' && record.status === 200
     )
     expect(lines).toHaveLength(2)
-    expect(lines.map(line => line.requestId)).toEqual([
+    expect(lines.map(line => line.requestId)).toStrictEqual([
       'generated-1',
       'generated-2'
     ])
