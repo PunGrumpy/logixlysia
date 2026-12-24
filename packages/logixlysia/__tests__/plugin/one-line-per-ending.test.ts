@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test'
+import { beforeEach, describe, expect, test } from 'bun:test'
 import { Elysia, status } from 'elysia'
 import type { AnyElysia } from 'elysia'
 import { flushLogixlysia, logixlysia } from '../../src'
@@ -169,6 +169,121 @@ describe.each(layouts)('%s', (layout, build) => {
     await Bun.sleep(5)
 
     expect(statuses()).toHaveLength(3)
+  })
+})
+
+type Fill = (module: AnyElysia) => AnyElysia
+
+/** Where an instance can sit. Elysia runs other hooks of it in each. */
+const PLACES: [string, (app: AnyElysia, fill: Fill) => AnyElysia][] = [
+  ['a module', (app, fill) => app.use(fill(new Elysia()))],
+  ['group()', (app, fill) => app.group('', fill as never)],
+  ['guard()', (app, fill) => app.guard({}, fill as never)]
+]
+
+/** Each takes the plugin of the module, which its hooks can go before. */
+const OWN_ENDINGS: [
+  string,
+  (module: AnyElysia, plugin: AnyElysia) => AnyElysia
+][] = [
+  [
+    'a derive before the plugin that answers',
+    (module, plugin) =>
+      module
+        .derive(() => status(401) as never)
+        .use(plugin)
+        .get('/', () => 'late')
+  ],
+  ...Object.entries(ENDINGS)
+    .filter(([ending]) => !OUTSIDE.has(ending))
+    .map(([ending, routes]): (typeof OWN_ENDINGS)[number] => [
+      ending,
+      (module, plugin) => routes(module.use(plugin))
+    ])
+]
+
+describe.each(PLACES)('an instance in %s', (first, placeFirst) => {
+  describe.each(PLACES)('and another in %s', (second, placeSecond) => {
+    /** Where the plugin has its line from hooks alone in the tests above. */
+    const hookLayout = (which: string): string | undefined => {
+      if (first !== 'a module' && second !== 'a module') {
+        return 'group'
+      }
+      return which === 'second' && first === 'a module'
+        ? 'sibling modules'
+        : undefined
+    }
+    test('a request that a hook before both answers has one line', async () => {
+      const memory = createMemoryTransport()
+      const fill: Fill = module =>
+        module
+          .use(
+            logixlysia({
+              config: { transports: [memory], useTransportsOnly: true }
+            })
+          )
+          .get('/', () => 'late')
+
+      const app = new Elysia().onRequest(() => status(401))
+      await placeSecond(placeFirst(app, fill), fill).handle(
+        new Request('http://localhost/')
+      )
+      await Bun.sleep(5)
+
+      // Elysia 1.x runs nothing of a plugin in a group or a guard for it.
+      const isSeen = isElysia2 || [first, second].includes('a module')
+      expect(memory.records.map(({ meta }) => meta?.status)).toEqual(
+        isSeen ? [401] : []
+      )
+    })
+
+    describe.each(['first', 'second'])('a route of the %s', which => {
+      const own = createMemoryTransport()
+      const other = createMemoryTransport()
+      const plugin = (transport: typeof own) =>
+        logixlysia({
+          config: { transports: [transport], useTransportsOnly: true }
+        })
+      const fillOther: Fill = module =>
+        module.use(plugin(other)).get('/other', () => 'ok')
+      const appWith = (routes: (typeof OWN_ENDINGS)[number][1]) => {
+        const fillOwn: Fill = module => routes(module, plugin(own))
+        return which === 'first'
+          ? placeSecond(placeFirst(new Elysia(), fillOwn), fillOther)
+          : placeSecond(placeFirst(new Elysia(), fillOther), fillOwn)
+      }
+
+      beforeEach(() => {
+        own.clear()
+        other.clear()
+      })
+
+      test.each(OWN_ENDINGS)(
+        '%s has one line, from that instance',
+        async (ending, routes) => {
+          const response = await appWith(routes).handle(
+            new Request('http://localhost/')
+          )
+          await response.text()
+          await Bun.sleep(5)
+
+          expect(other.records).toEqual([])
+          expect(own.records.map(({ meta }) => meta?.status)).toEqual([
+            HIDDEN.has(`${hookLayout(which)}: ${ending}`)
+              ? expect.any(Number)
+              : response.status
+          ])
+        }
+      )
+
+      test('has its line when handle() resolves', async () => {
+        await appWith((module, plugged) =>
+          module.use(plugged).get('/', () => 'ok')
+        ).handle(new Request('http://localhost/'))
+
+        expect(own.records).toHaveLength(1)
+      })
+    })
   })
 })
 

@@ -7,11 +7,11 @@ export interface InstanceRecord {
 
 /**
  * What every plugin instance shares about a request, for one dispatch: a
- * Request that is handled again starts anew. Elysia keeps only the first
- * instance's `onRequest` and `wrap` (both dedupe by plugin name), so a second
- * instance, mounted in a sibling module, never sees its requests start. It
- * opens its request scope from its derive, closes it from its own route hooks,
- * and times it from the start the first instance saw.
+ * Request that is handled again starts anew. Elysia often keeps the `onRequest`
+ * and the `wrap` of one instance alone (both dedupe by plugin name), so another
+ * instance never sees its requests start. It opens its request scope from its
+ * derive, closes it from its own route hooks, and times it from the start the
+ * first instance saw.
  */
 export interface SharedRequest {
   /**
@@ -25,10 +25,12 @@ export interface SharedRequest {
   callerLogger?: WeakRef<RequestScopedLogger> | null
   isUpgraded: boolean
   /** The latest of each instance. One can still be of the dispatch before. */
-  readonly records: Record<symbol, InstanceRecord | undefined>
+  readonly records: Record<string, InstanceRecord | undefined>
   /** The pattern Elysia matched. */
   route?: string
   readonly startedAt: bigint
+  /** How many instances saw it start through their wrap. */
+  wraps: number
 }
 
 const requests = new WeakMap<object, SharedRequest>()
@@ -45,7 +47,8 @@ export const startRequest = (
     isUpgraded: false,
     records,
     route: undefined,
-    startedAt: process.hrtime.bigint()
+    startedAt: process.hrtime.bigint(),
+    wraps: 0
   }
   requests.set(request, shared)
   return shared

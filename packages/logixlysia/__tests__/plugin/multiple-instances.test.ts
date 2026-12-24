@@ -530,6 +530,23 @@ const buildFailingInnerApp = (
     )
 }
 
+/** Where an app that a hook of another app asks mounts its plugin. */
+const ASKED_APPS: [string, (options: Options) => AnyElysia][] = [
+  ['one plugin', options => new Elysia().use(logixlysia(options))],
+  [
+    'a second plugin in a group',
+    options =>
+      new Elysia()
+        .group('/a', group =>
+          group.use(logixlysia(options)).get('/x', () => 'a')
+        )
+        .use(logixlysia(options))
+  ]
+]
+
+const urlAndStatus = ({ request, status }: CapturedMeta): string =>
+  `${new URL(request?.url ?? '').pathname} ${status}`
+
 describe('logixlysia plugin - several instances, forwarded requests', () => {
   test.each(FORWARD_CASES)(
     'an app keeps its line when the app it forwards to fails in $inner (aot $aot)',
@@ -552,6 +569,40 @@ describe('logixlysia plugin - several instances, forwarded requests', () => {
       ])
       expect(records(outer.transport)).toEqual([
         { error: undefined, level: 'ERROR', status: 500 }
+      ])
+    }
+  )
+
+  test.each(ASKED_APPS)(
+    'an app keeps its line when a hook before its plugin asks an app with %s',
+    async (_name, mount) => {
+      const outer = createCaptureTransport()
+      const asked = createCaptureTransport()
+      const legacy = mount(asked.options).get('/legacy', () => 'legacy')
+      const app = new Elysia()
+        .onRequest(async ({ request }) => {
+          const answer = await legacy.handle(request)
+          return answer.ok ? answer : undefined
+        })
+        .use(logixlysia(outer.options))
+        .get('/', () => 'outer')
+
+      for await (const path of ['/legacy', '/', '/none']) {
+        await app.handle(new Request(`http://localhost${path}`))
+      }
+      await waitFor(
+        () => hasLines(asked.transport, 3) && hasLines(outer.transport, 3)
+      )
+
+      expect(metas(asked.transport).map(urlAndStatus)).toEqual([
+        '/legacy 200',
+        '/ 404',
+        '/none 404'
+      ])
+      expect(metas(outer.transport).map(urlAndStatus)).toEqual([
+        '/legacy 200',
+        '/ 200',
+        '/none 404'
       ])
     }
   )
