@@ -144,7 +144,7 @@ const fitToLimit = (event: Record<string, unknown>) => {
   }
   let message = typeof event.message === 'string' ? event.message : ''
   removed.push('message')
-  for (let round = 0; round < 4 && message !== ''; round += 1) {
+  while (message !== '') {
     const over = Buffer.byteLength(text)
     message = cutTo(
       message,
