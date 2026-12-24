@@ -207,6 +207,24 @@ describe('a failure report without onError', () => {
     expect(performance.now() - began).toBeLessThan(2000)
   })
 
+  test('a failure that holds a big cache is reported without a copy of it', () => {
+    class Cache extends Map<number, number> {
+      reads = 0;
+      override *[Symbol.iterator](): ReturnType<
+        Map<number, number>['entries']
+      > {
+        for (; this.reads < 100_000; this.reads += 1) {
+          yield [this.reads, this.reads]
+        }
+      }
+    }
+    const cache = new Cache()
+    const failure = Object.assign(new Error('write failed'), { cache })
+
+    expect(describeFailure(failure)).toStartWith('Error: write failed')
+    expect(cache.reads).toBeLessThan(1000)
+  })
+
   test('a value that cannot be inspected is still reported', () => {
     const console = spyConsole(['error'])
     try {

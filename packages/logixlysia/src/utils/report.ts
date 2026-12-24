@@ -12,6 +12,19 @@ const NEXT_LINE = '\n    '
 /** Few failures hold more values, and the search has to end. */
 const MAX_VALUES = 1000
 
+/** The first members of a Map or a Set, which can hold millions. */
+const membersOf = (value: object): unknown[] => {
+  const members: unknown[] = []
+  if (value instanceof Map || value instanceof Set) {
+    for (const member of value) {
+      if (members.push(member) === MAX_VALUES) {
+        break
+      }
+    }
+  }
+  return members
+}
+
 /** What `inspect` prints under `value`. */
 const valuesUnder = (value: object): unknown[] => {
   if (Array.isArray(value)) {
@@ -21,8 +34,12 @@ const valuesUnder = (value: object): unknown[] => {
     return []
   }
   const { cause, errors } = value as AggregateError
-  const members = value instanceof Map || value instanceof Set ? value : []
-  return [cause, errors, ...members, ...Object.values(copyFields(value))]
+  return [
+    cause,
+    errors,
+    ...membersOf(value),
+    ...Object.values(copyFields(value))
+  ]
 }
 
 /** Whether `inspect` can read the stack of every error it finds in `failure`. */
