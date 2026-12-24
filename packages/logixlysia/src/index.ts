@@ -1838,6 +1838,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       // A body that fails to parse ends the request before any derive runs.
       rememberRoute(request, route)
       const record = openRecord(request)
+      const isRepeated = record.error === error
       record.error = error
       keepRequestIdHeader(record, set)
       if (record.seenByWrap) {
@@ -1845,8 +1846,13 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       }
       if (record.phase === 'closed') {
         // Thrown after the line was written (a route afterHandle, a response
-        // schema): a second, error line.
-        logger.handleHttpError(request, error, { beforeTime: record.startedAt })
+        // schema): a second, error line. Inside `guard()` Elysia runs this hook
+        // twice for it.
+        if (!isRepeated) {
+          logger.handleHttpError(request, error, {
+            beforeTime: record.startedAt
+          })
+        }
         exitRequestScope(request)
       } else {
         // An instance whose wrap saw the request finishes it before the close

@@ -86,8 +86,9 @@ const createLogged = (
     plugin: () => logixlysia(options),
     routes
   })
+  const levels = () => memory.records.map(({ level }) => level)
   const statuses = () => memory.records.map(({ meta }) => meta?.status)
-  return { app, options, statuses }
+  return { app, levels, options, statuses }
 }
 
 describe.each(layouts)('%s', (layout, build) => {
@@ -114,6 +115,21 @@ describe.each(layouts)('%s', (layout, build) => {
       expect(statuses()).toEqual(flushed)
     }
   )
+
+  // In `guard()` Elysia runs the error hooks twice for it.
+  test('an error after the hooks of the plugin has one error line', async () => {
+    const { app, levels } = createLogged(build, routed =>
+      routed.onAfterHandle(fail).get('/', () => 'ok')
+    )
+
+    const response = await app.handle(new Request('http://localhost/'))
+    await Bun.sleep(5)
+
+    // With `aot: false` Elysia 1.x answers with what the handler returned.
+    expect(levels().filter(level => level === 'ERROR')).toEqual(
+      response.ok ? [] : ['ERROR']
+    )
+  })
 
   // Nothing ends a generator that was read and then left.
   test.each([
