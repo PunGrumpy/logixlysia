@@ -24,7 +24,12 @@ const MASKED_KEYS = [
   'http.request.header.x-auth-token.0',
   'token[0]',
   'signature[0]',
-  'token[]'
+  'token[]',
+  // The sign in front of an SQL parameter.
+  '$password',
+  'where.$token',
+  'params[@token]',
+  'user:$token'
 ]
 
 /** A sensitive word in a prefix segment, or a leaf that is not sensitive. */
@@ -43,7 +48,11 @@ const KEPT_KEYS = [
   // No structural separator: checked as one name, as before.
   'Invalid password',
   'Missing authorization header',
-  'client secret'
+  'client secret',
+  // The sign is part of the name.
+  'cookie@0.7.1',
+  'session@latest',
+  'token$'
 ]
 
 describe('autoRedact checks the last part of a key joined by dots, brackets or colons', () => {

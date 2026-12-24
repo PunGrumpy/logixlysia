@@ -46,6 +46,13 @@ const textOf = (seed: number): string => {
   return Array.from({ length: 2 + upTo(9) }, () => pick(PIECES)).join('')
 }
 
+/** One that starts as the name of an error, or as a pair. */
+const namedTextOf = (seed: number): string => {
+  const { pick } = seededRandom(seed)
+  const name = pick(['password', 'token', 'TypeError'])
+  return `${name}${pick([': ', ':', ' '])}${pick(['=', ' =', ''])}${textOf(seed)}`
+}
+
 const errorOf = (message: string): Error =>
   Object.assign(new Error(message), { stack: `Error: ${message}${FRAMES}` })
 
@@ -61,6 +68,19 @@ describe('the message inside a masked stack', () => {
       const error = redact(errorOf(textOf(seed)))
       return error.stack !== `Error: ${error.message}${FRAMES}`
     })
+    expect(different).toEqual([])
+  })
+
+  test('reads as the text does without its frames', () => {
+    const different = Array.from({ length: 3000 }, (_, seed) => seed).filter(
+      seed => {
+        const error = namedTextOf(seed)
+        const masked = redact({ error }).error
+        return (
+          redact({ error: `${error}${FRAMES}` }).error !== `${masked}${FRAMES}`
+        )
+      }
+    )
     expect(different).toEqual([])
   })
 

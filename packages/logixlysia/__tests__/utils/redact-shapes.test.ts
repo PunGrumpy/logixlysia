@@ -77,6 +77,19 @@ test('an escape that is not valid does not hide the names beside it', () => {
   expect(redactString('/cb?%FF=1&token=abc')).toBe('/cb?%FF=1&token=[REDACTED]')
 })
 
+test('an escape that is not valid does not hide the name it is in', () => {
+  expect(redactString('/a?100%%20Password=abc')).toBe(
+    '/a?100%%20Password=[REDACTED]'
+  )
+  const { headers, url } = redactRequest(
+    new Request('http://h/a;%zz%20Token=abc', {
+      headers: { referer: '/a?%zz%20Token=abc' }
+    })
+  )
+  expect(url).toBe('http://h/a;%zz%20Token=[REDACTED]')
+  expect(headers.get('referer')).toBe('/a?%zz%20Token=redacted')
+})
+
 const pem = (kind: string): string => `-----${kind} PRIVATE KEY-----`
 
 test('a private key is masked in front of one that was cut off', () => {

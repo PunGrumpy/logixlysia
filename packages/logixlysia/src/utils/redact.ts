@@ -154,14 +154,14 @@ const withoutNumbers = (name: string): string =>
     .filter(part => part !== '')
     .join('-')
 
-const KEY_SEGMENT_SEPARATOR_REGEX = /[.:[\]$@]/u
+const KEY_SEGMENT_SEPARATOR_REGEX = /[.:[\]]+[$@]?|^[$@]/u
 const INDEX_SEGMENT_REGEX = /^\d*$/u
 
 /**
  * Flattened attributes join with `.` and form or query names with `[ ]`, so
  * only the last segment names the value: `k8s.secret.name` is a name, while
  * `user.password` and `token[0]` hold a secret. An SQL parameter starts with
- * `$`, `@` or `:`.
+ * `$`, `@` or `:`; a `@` further in is part of a name, as in `cookie@1.0.2`.
  */
 const leafOfKey = (key: string): string =>
   key
@@ -863,10 +863,13 @@ const decodeEscapes = (text: string): string =>
     }
   })
 
+/** Read as written too: beside an escape that is not valid, `%20` stands between two words. */
 const isSensitiveQueryName = (
   name: string,
   keys?: readonly string[]
-): boolean => isSensitiveKey(decodeEscapes(name.replaceAll('+', ' ')), keys)
+): boolean =>
+  isSensitiveKey(decodeEscapes(name.replaceAll('+', ' ')), keys) ||
+  isSensitiveKey(name, keys)
 
 /**
  * `name=` after `?`, `&`, `;` or `#`, so a path parameter
@@ -1541,7 +1544,8 @@ const MAX_DEPTH = 64
 let depth = 0
 
 const FRAMES_START = '\n    at '
-const ERROR_NAME_REGEX = /[A-Za-z]+: /uy
+/** Not a pair, as in `password: =abc`, whose value is read with its name. */
+const ERROR_NAME_REGEX = /[A-Za-z]+: (?!\s*=)/uy
 /** Frames with nothing to mask, by length: comparing two texts is far cheaper than hashing one. */
 const cleanFrames = new Map<number, string>()
 const MAX_CLEAN_FRAMES = 256
