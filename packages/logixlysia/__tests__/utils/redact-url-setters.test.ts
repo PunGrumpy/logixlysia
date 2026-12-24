@@ -20,6 +20,11 @@ describe('a URL part the setter refuses to change is still masked', () => {
     expect(String(u)).not.toContain('bob@example.com')
   })
 
+  test('an IPv6 host that is no address of a client is kept', () => {
+    const { u } = redact({ u: new URL('http://[::]:3000/x') })
+    expect(String(u)).toBe('http://[::]:3000/x')
+  })
+
   test('an IPv4 host is masked, as before', () => {
     const { u } = redact({ u: new URL('http://10.1.2.3/x') })
     expect(String(u)).toBe('http://redacted/x')

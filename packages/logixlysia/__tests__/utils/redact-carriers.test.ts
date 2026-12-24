@@ -50,7 +50,14 @@ const CARRIERS: Record<string, () => unknown> = {
   'a typed array with a toJSON': () =>
     Object.assign(new Uint8Array(1), {
       toJSON: () => `https://app:${SECRET}@db`
-    })
+    }),
+  'a typed array whose class has a toJSON': () =>
+    Object.setPrototypeOf(
+      new Uint8Array(1),
+      Object.create(Uint8Array.prototype, {
+        toJSON: { value: () => `https://app:${SECRET}@db` }
+      })
+    )
 }
 
 const WRAPPERS: ((value: unknown) => unknown)[] = [
