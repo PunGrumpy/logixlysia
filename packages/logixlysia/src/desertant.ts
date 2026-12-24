@@ -1,6 +1,6 @@
 import type { LogLevel, Transport } from './interfaces'
 import { entryTime } from './utils/entry-time'
-import { runHook } from './utils/hook'
+import { catchRejection, runHook } from './utils/hook'
 import { createThrottle, printFailure } from './utils/report'
 import { settlesBefore } from './utils/settles-before'
 import { canReadStack } from './utils/stack'
@@ -162,11 +162,20 @@ const createRedact = (
   }
 }
 
+/**
+ * What the walk made of a value. In a box, because a promise that resolves with
+ * an object calls its `then`: a query that nobody awaited would run, and its
+ * rows would take the place of the redacted copy.
+ */
+interface Walked<T = unknown> {
+  value: T
+}
+
 /** Redacts one value of an object. `jsonOf` is the object whose `toJSON` returned it. */
-type Walk = (value: unknown, key: string, jsonOf?: object) => Promise<unknown>
+type Walk = (value: unknown, key: string, jsonOf?: object) => Promise<Walked>
 
 /** Makes the redacted copy of an object that has been read. */
-type MakeCopy = (walk: Walk) => unknown
+type MakeCopy = (walk: Walk) => Promise<Walked> | Walked
 
 // The tag names the wrapper and the prototype's valueOf checks it is one, as
 // JSON.stringify unboxes by internal slot rather than by `instanceof`.
@@ -174,14 +183,22 @@ const BOXED_VALUE_OF = new Map<string, (this: object) => unknown>([
   ['[object BigInt]', BigInt.prototype.valueOf],
   ['[object Boolean]', Boolean.prototype.valueOf],
   ['[object Number]', Number.prototype.valueOf],
-  ['[object String]', String.prototype.valueOf]
+  [
+    '[object String]',
+    function unboxString() {
+      // Throws for an object that only has the tag. The text comes from
+      // `toString`, with which a subclass can hide the inner one.
+      String.prototype.valueOf.call(this)
+      return String(this)
+    }
+  ]
 ])
 
 const copyError = (original: Error): MakeCopy => {
   const code = original instanceof DOMException ? original.code : undefined
   const own = canReadStack(original)
     ? Object.getOwnPropertyNames(original)
-    : ['cause', 'errors', ...Object.keys(original)]
+    : [...new Set(['cause', 'errors', ...Object.keys(original)])]
   const fields = own.map(key => ({
     enumerable: Object.prototype.propertyIsEnumerable.call(original, key),
     key,
@@ -202,43 +219,46 @@ const copyError = (original: Error): MakeCopy => {
     })
   }
   return async walk => {
-    const values = await Promise.all(
+    const walked = await Promise.all(
       fields.map(({ key, value }) =>
-        key === 'name' ? value : walk(value, key)
+        key === 'name' ? { value } : walk(value, key)
       )
     )
     // Same keys, order and enumerability as the original, so a transport
     // serializes the copy exactly as it would the original.
     for (const [index, { enumerable, key }] of fields.entries()) {
-      define(key, values[index], enumerable)
+      define(key, walked[index]?.value, enumerable)
     }
     if (!own.includes('name')) {
       define('name', name)
     }
     if (!own.includes('message')) {
-      define('message', await walk(message, 'message'))
+      const { value } = await walk(message, 'message')
+      define('message', value)
     }
     if (code !== undefined) {
       // The copy has no DOMException internal slot for the `code` getter.
       define('code', code)
     }
-    return copy
+    return { value: copy }
   }
 }
 
 const copyRecord =
   (fields: [string, unknown][]) =>
-  async (walk: Walk): Promise<Record<string, unknown>> => {
+  async (walk: Walk): Promise<Walked<Record<string, unknown>>> => {
     const walked = await Promise.all(
-      fields.map(async ([key, value]) => [key, await walk(value, key)] as const)
+      fields.map(async ([key, given]) => {
+        const { value } = await walk(given, key)
+        return [key, value] as const
+      })
     )
     // JSON.stringify does not call a toJSON found on what toJSON returned or
     // among a Map's entries. Left on the copy, the transport would call it.
-    return Object.fromEntries(
-      walked.filter(
-        ([key, value]) => !(key === 'toJSON' && typeof value === 'function')
-      )
+    const kept = walked.filter(
+      ([key, value]) => !(key === 'toJSON' && typeof value === 'function')
     )
+    return { value: Object.fromEntries(kept) }
   }
 
 /**
@@ -261,7 +281,7 @@ const readObject = (
       value instanceof ArrayBuffer ||
       ArrayBuffer.isView(value)
     ) {
-      return () => value
+      return () => ({ value })
     }
     const { toJSON } = value as { toJSON?: unknown }
     if (typeof toJSON === 'function') {
@@ -284,8 +304,12 @@ const readObject = (
   }
   if (value instanceof Set || Array.isArray(value)) {
     const items = [...(value as Iterable<unknown>)]
-    return walk =>
-      Promise.all(items.map((item, index) => walk(item, String(index))))
+    return async walk => {
+      const walked = await Promise.all(
+        items.map((item, index) => walk(item, String(index)))
+      )
+      return { value: walked.map(item => item.value) }
+    }
   }
   return copyRecord(Object.entries(value))
 }
@@ -295,25 +319,25 @@ const redactMeta = (
   meta: Record<string, unknown>,
   redact: Redact,
   maxDepth: number
-): Promise<Record<string, unknown>> => {
+): Promise<Walked<Record<string, unknown>>> => {
   const walkInside =
     (parents: ReadonlySet<object>, depth: number): Walk =>
     async (value, key, jsonOf) => {
       if (typeof value === 'string') {
-        return await redact(value)
+        return { value: await redact(value) }
       }
       if (value === null || typeof value !== 'object' || depth >= maxDepth) {
-        return value
+        return { value }
       }
       // A toJSON that returns its own object is walked as that object.
       if (parents.has(value) && value !== jsonOf) {
-        return CIRCULAR_TEXT
+        return { value: CIRCULAR_TEXT }
       }
       let makeCopy: MakeCopy
       try {
         makeCopy = readObject(value, key, jsonOf === undefined)
       } catch {
-        return UNSERIALIZABLE_TEXT
+        return { value: UNSERIALIZABLE_TEXT }
       }
       return await makeCopy(walkInside(new Set(parents).add(value), depth + 1))
     }
@@ -460,17 +484,22 @@ export const withRedaction = (
     group?: string
   ): Promise<Pick<QueuedRecord, 'message' | 'meta'>> => {
     const redact = createRedact(redactor, { group, labels, minimumConfidence })
-    return {
-      message: await redact(message),
-      meta:
-        includeMeta && meta !== undefined
-          ? await redactMeta(meta, redact, maxDepth)
-          : meta
-    }
+    const redacted = await redact(message)
+    const walked =
+      includeMeta && meta !== undefined
+        ? await redactMeta(meta, redact, maxDepth)
+        : { value: meta }
+    return { message: redacted, meta: walked.value }
   }
 
   const load = async (): Promise<NeuralRedactor> =>
     await (typeof source === 'function' ? source() : source)
+  // The first record reports a promise that rejects. Until then nobody waits
+  // for it, and Node would end the process. One of its own class is left alone:
+  // a lazy promise starts to load when something waits for it.
+  if (source?.constructor === Promise) {
+    catchRejection(source)
+  }
 
   const redactAndDeliver = async (record: QueuedRecord): Promise<void> => {
     let report = reportLoad
