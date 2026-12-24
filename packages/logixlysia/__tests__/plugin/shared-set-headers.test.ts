@@ -274,3 +274,28 @@ test.each(
     expect(headers.get('x-request-id')).toBe(line.requestId ?? '')
   }
 )
+
+test.each(layouts)(
+  'a handler can add a header next to those that every request shares (%s)',
+  async (_layout, build) => {
+    const { plugin } = memoryPlugin()
+    const app = build({
+      before: assigning({ 'x-frame-options': 'DENY' }),
+      plugin,
+      routes: module =>
+        module.get('/:row', ({ params, set }) => {
+          set.headers['server-timing'] = `db;desc=${params.row}`
+          return 'ok'
+        })
+    })
+
+    const timings = await Array.fromAsync(['a', 'b', 'c'], async row => {
+      const { headers } = await app.handle(
+        new Request(`http://localhost/${row}`)
+      )
+      return headers.get('server-timing')
+    })
+
+    expect(timings).toEqual(['db;desc=a', 'db;desc=b', 'db;desc=c'])
+  }
+)
