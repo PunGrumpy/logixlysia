@@ -165,15 +165,11 @@ const rotationOrder = (filePath: string): bigint =>
 // compared as a number, never as text.
 const newestFirst = (a: FileStat, b: FileStat): number => {
   const byMtime = b.stat.mtimeMs - a.stat.mtimeMs
-  if (Math.abs(byMtime) >= 1) {
+  const byOrder = rotationOrder(b.path) - rotationOrder(a.path)
+  if (Math.abs(byMtime) >= 1 || byOrder === 0n) {
     return byMtime
   }
-  const orderA = rotationOrder(a.path)
-  const orderB = rotationOrder(b.path)
-  if (orderA === orderB) {
-    return byMtime
-  }
-  return orderA < orderB ? 1 : -1
+  return byOrder > 0n ? 1 : -1
 }
 
 const cleanupRotated = async (
