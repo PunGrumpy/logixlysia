@@ -41,6 +41,22 @@ export const reportShutdownTimeout = (
   printFailure(error.message)
 }
 
+/** Resolves once Elysia has run the `afterResponse` hooks of this turn. */
+export const afterResponseHooks = (): Promise<void> => {
+  const { promise, resolve }: PromiseWithResolvers<void> =
+    Promise.withResolvers()
+  setImmediate(() => {
+    setImmediate(resolve)
+  })
+  return promise
+}
+
+/**
+ * The options of plugins whose hooks write the lines. The last of those hooks
+ * runs after the answer, too late to hold a flush that began with it.
+ */
+export const flushedAfterHooks = new WeakSet<Options>()
+
 /** Lines that are due but wait a moment for Elysia's last hooks. */
 const dueLines = new Set<Promise<void>>()
 
@@ -55,8 +71,12 @@ export const flushAll = async (
   options: Options,
   signal?: AbortSignal
 ): Promise<void> => {
-  if (dueLines.size > 0) {
-    const due = Promise.all(dueLines)
+  const isAfterHooks = flushedAfterHooks.has(options)
+  if (isAfterHooks || dueLines.size > 0) {
+    const due = Promise.all([
+      isAfterHooks ? afterResponseHooks() : undefined,
+      ...dueLines
+    ])
     await (signal ? untilSettledOrAborted(due, signal) : due)
   }
   const files = flushAllFileSinks()

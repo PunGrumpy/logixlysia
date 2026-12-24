@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { Elysia, status } from 'elysia'
 import type { AnyElysia } from 'elysia'
-import { logixlysia } from '../../src'
+import { flushLogixlysia, logixlysia } from '../../src'
 import { createMemoryTransport } from '../../src/testing'
 import { isElysia2 } from '../_helpers/elysia'
 import { layouts } from '../_helpers/layouts'
@@ -63,13 +63,14 @@ const createLogged = (
   routes: (app: AnyElysia) => AnyElysia
 ) => {
   const memory = createMemoryTransport()
+  const options = { config: { transports: [memory], useTransportsOnly: true } }
   const app = build({
     before: each => each,
-    plugin: () =>
-      logixlysia({ config: { transports: [memory], useTransportsOnly: true } }),
+    plugin: () => logixlysia(options),
     routes
   })
-  return { app, statuses: () => memory.records.map(({ meta }) => meta?.status) }
+  const statuses = () => memory.records.map(({ meta }) => meta?.status)
+  return { app, options, statuses }
 }
 
 describe.each(layouts)('%s', (layout, build) => {
@@ -78,16 +79,24 @@ describe.each(layouts)('%s', (layout, build) => {
     ([ending]) => !isInside || !OUTSIDE.has(ending)
   )
 
-  test.each(endings)('%s has one line', async (ending, routes) => {
-    const { app, statuses } = createLogged(build, routes)
+  test.each(endings)(
+    'a flush right after %s has its one line',
+    async (ending, routes) => {
+      const { app, options, statuses } = createLogged(build, routes)
 
-    const response = await app.handle(new Request('http://localhost/'))
-    await Bun.sleep(5)
+      const response = await app.handle(new Request('http://localhost/'))
+      await flushLogixlysia(options)
+      const flushed = statuses()
+      await Bun.sleep(5)
 
-    expect(statuses()).toEqual([
-      HIDDEN.has(`${layout}: ${ending}`) ? expect.any(Number) : response.status
-    ])
-  })
+      expect(flushed).toEqual([
+        HIDDEN.has(`${layout}: ${ending}`)
+          ? expect.any(Number)
+          : response.status
+      ])
+      expect(statuses()).toEqual(flushed)
+    }
+  )
 
   test.each(endings)('a Request sent again at once: %s', async (_, routes) => {
     const { app, statuses } = createLogged(build, routes)

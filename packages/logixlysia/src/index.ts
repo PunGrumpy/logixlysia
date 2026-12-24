@@ -49,7 +49,9 @@ import type { ResolvedRequestIdConfig } from './middleware/request-id'
 import { closeTransports } from './output'
 import { closeLogFiles } from './output/file'
 import {
+  afterResponseHooks,
   flushAll,
+  flushedAfterHooks,
   holdFlushes,
   shutdownWithin,
   startDeadline
@@ -602,16 +604,6 @@ type RunInScope = <T>(pull: () => T) => T
 
 const runUnscoped: RunInScope = pull => pull()
 
-/** Resolves once Elysia has run the `afterResponse` hooks of this turn. */
-const afterResponseHooks = (): Promise<void> => {
-  const { promise, resolve }: PromiseWithResolvers<void> =
-    Promise.withResolvers()
-  setImmediate(() => {
-    setImmediate(resolve)
-  })
-  return promise
-}
-
 const runInLoggerScope =
   (logger: RequestScopedLogger): RunInScope =>
   pull =>
@@ -1120,6 +1112,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     record.scopeOpen = true
     if (!record.seenByWrap && record.set) {
       answersSeen.set(record.set, undefined)
+      flushedAfterHooks.add(rawOptions).add(options)
     }
     logger.beginRequest(request)
     if (requestIdConfig) {
