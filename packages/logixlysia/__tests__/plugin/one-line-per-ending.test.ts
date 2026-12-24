@@ -4,8 +4,10 @@ import type { AnyElysia } from 'elysia'
 import { flushLogixlysia, logixlysia } from '../../src'
 import { createMemoryTransport } from '../../src/testing'
 import { isElysia2 } from '../_helpers/elysia'
+import { laterTurns } from '../_helpers/later-turns'
 import { layouts } from '../_helpers/layouts'
 import { neverSettles } from '../_helpers/never-settles'
+import { waitFor } from '../_helpers/wait-for'
 
 class TeapotError extends Error {
   readonly name = 'TeapotError'
@@ -105,7 +107,7 @@ describe.each(layouts)('%s', (layout, build) => {
       const response = await app.handle(new Request('http://localhost/'))
       await flushLogixlysia(options)
       const flushed = statuses()
-      await Bun.sleep(5)
+      await laterTurns()
 
       expect(flushed).toEqual([
         HIDDEN.has(`${layout}: ${ending}`)
@@ -123,7 +125,7 @@ describe.each(layouts)('%s', (layout, build) => {
     )
 
     const response = await app.handle(new Request('http://localhost/'))
-    await Bun.sleep(5)
+    await laterTurns()
 
     // With `aot: false` Elysia 1.x answers with what the handler returned.
     expect(levels().filter(level => level === 'ERROR')).toEqual(
@@ -152,7 +154,7 @@ describe.each(layouts)('%s', (layout, build) => {
 
       const response = await app.handle(new Request('http://localhost/'))
       const body = await response.text()
-      await Bun.sleep(5)
+      await laterTurns()
 
       expect(body).toBe('instead')
       expect(statuses()).toEqual([200])
@@ -166,7 +168,7 @@ describe.each(layouts)('%s', (layout, build) => {
     await app.handle(request)
     await app.handle(request)
     await app.handle(request)
-    await Bun.sleep(5)
+    await laterTurns()
 
     expect(statuses()).toHaveLength(3)
   })
@@ -231,7 +233,7 @@ describe.each(PLACES)('an instance in %s', (first, placeFirst) => {
       await placeSecond(placeFirst(app, fill), fill).handle(
         new Request('http://localhost/')
       )
-      await Bun.sleep(5)
+      await laterTurns()
 
       // Elysia 1.x runs nothing of a plugin in a group or a guard for it.
       const isSeen =
@@ -272,7 +274,7 @@ describe.each(PLACES)('an instance in %s', (first, placeFirst) => {
             new Request('http://localhost/')
           )
           await response.text()
-          await Bun.sleep(5)
+          await laterTurns()
 
           const lines = isMerged
             ? [...own.records, ...other.records]
@@ -316,7 +318,8 @@ test.each([
 
     await app.handle(request)
     await app.handle(request)
-    await Bun.sleep(30)
+    await waitFor(() => statuses().length > 1)
+    await laterTurns()
 
     expect(statuses()).toEqual([403, 403])
   }
