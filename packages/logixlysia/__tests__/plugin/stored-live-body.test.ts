@@ -5,6 +5,7 @@ import { Elysia, file } from 'elysia'
 import type { AnyElysia, Context } from 'elysia'
 import { logixlysia } from '../../src'
 import { createMemoryTransport } from '../../src/testing'
+import { readingHooks } from '../_helpers/reading-hooks'
 import { createTempDir, removeTempDir } from '../_helpers/tmp'
 
 const TEXT = '{"n":1}\n{"n":2}\n{"secret":3}\n'
@@ -47,6 +48,10 @@ const HANDLERS = LIVE_HEADERS.flatMap(([name, value]): [string, Handler][] => {
       [
         `${body} in a Response, ${name}: ${value}`,
         () => new Response(open(), { headers: { [name]: value } })
+      ],
+      [
+        `${body} in a Response with set.headers, ${name}: ${value}`,
+        withSetHeaders(() => new Response(open()))
       ],
       [`${body} with set.headers, ${name}: ${value}`, withSetHeaders(open)]
     ]),
@@ -96,26 +101,35 @@ const answersOf = (app: Pick<Elysia, 'server'>, route: string) =>
     })
   )
 
-// Elysia builds a new `Response` when `set.headers` holds a header.
-describe.each<[string, (app: AnyElysia) => AnyElysia]>([
-  ['no other header', app => app],
-  [
-    'a header from a hook',
-    app =>
-      app.onAfterHandle(({ set }) => {
-        set.headers['x-frame-options'] = 'DENY'
-      })
-  ]
-])('with %s', (_headers, withHeaders) => {
-  const memory = createMemoryTransport()
-  const bare = withHeaders(new Elysia()).use(routes).listen(0)
-  const logged = withHeaders(
-    new Elysia().use(
-      logixlysia({ config: { transports: [memory], useTransportsOnly: true } })
-    )
+type Mount = (app: AnyElysia, plugin: () => AnyElysia) => AnyElysia
+
+const onTheApp: Mount = (app, plugin) => app.use(plugin()).use(routes)
+
+const withFrameOptions: Mount = (app, plugin) =>
+  onTheApp(
+    app.onAfterHandle(({ set }) => {
+      set.headers['x-frame-options'] = 'DENY'
+    }),
+    plugin
   )
-    .use(routes)
-    .listen(0)
+
+// Elysia builds a new `Response` when `set.headers` holds a header.
+describe.each<[string, Mount]>([
+  ['no other header', onTheApp],
+  ['a header from a hook', withFrameOptions],
+  [
+    'a header from a hook in a second module',
+    (app, plugin) =>
+      app
+        .use(new Elysia().use(plugin()).get('/sibling', () => 'ok'))
+        .use(withFrameOptions(new Elysia(), plugin))
+  ]
+])('with %s', (_headers, mount) => {
+  const memory = createMemoryTransport()
+  const bare = mount(new Elysia(), readingHooks).listen(0)
+  const logged = mount(new Elysia(), () =>
+    logixlysia({ config: { transports: [memory], useTransportsOnly: true } })
+  ).listen(0)
 
   afterAll(() => Promise.all([bare.stop(true), logged.stop(true)]))
 

@@ -26,6 +26,10 @@ export interface SharedRequest {
   isUpgraded: boolean
   /** The latest of each instance. One can still be of the dispatch before. */
   readonly records: Record<string, InstanceRecord | undefined>
+  /** What the handler returned, which a wrap cannot read off the response. */
+  returned?: unknown
+  /** It is a `Response` with a stored body, sent as a stream of events. */
+  returnedStored?: boolean
   /** The pattern Elysia matched. */
   route?: string
   readonly startedAt: bigint
@@ -46,6 +50,8 @@ export const startRequest = (
     callerLogger: undefined,
     isUpgraded: false,
     records,
+    returned: undefined,
+    returnedStored: undefined,
     route: undefined,
     startedAt: process.hrtime.bigint(),
     wraps: 0

@@ -307,7 +307,7 @@ const PLAIN_ANSWERS = new Set<unknown>([Array, Object])
  * body hardly ever has the status of `set`, nor the type that Elysia gives.
  */
 const isMadeAnew = (
-  { returned, set }: RequestRecord,
+  { set, shared: { returned } }: RequestRecord,
   response: Response
 ): boolean =>
   (returned instanceof ReadableStream ||
@@ -336,7 +336,7 @@ const withRequestIdHeader = (
   response: unknown,
   stamped: WeakSet<object>
 ): unknown => {
-  const { requestId, setHeaders } = record
+  const { requestId, setHeaders, shared } = record
   const id = requestId && setHeaders?.[requestId.header]
   if (!requestId || id === undefined || !(response instanceof Response)) {
     return response
@@ -352,7 +352,7 @@ const withRequestIdHeader = (
       return stamp(bodyOf(response) === 'stream' ? response : response.clone())
     }
     // What Elysia builds from a stamped one has the id of an earlier request.
-    if (!stamped.has(record.returned as object)) {
+    if (!stamped.has(shared.returned as object)) {
       if (response.headers.has(header)) {
         return response
       }
@@ -419,10 +419,6 @@ interface RequestRecord extends InstanceRecord {
   pendingHandler?: Promise<unknown>
   phase: 'open' | 'streaming' | 'closed'
   requestId?: ChosenRequestId
-  /** What the handler returned, which the wrap cannot read off the response. */
-  returned?: unknown
-  /** It is a `Response` with a stored body, sent as a stream of events. */
-  returnedStored?: boolean
   scopeOpen: boolean
   seenByWrap: boolean
   set?: ResponseSet
@@ -902,8 +898,6 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       log: undefined,
       phase: 'open',
       requestId: undefined,
-      returned: undefined,
-      returnedStored: undefined,
       scopeOpen: false,
       seenByWrap: false,
       set: undefined,
@@ -1757,8 +1751,9 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     const inner = wrapOwners.get(fetch)
     const wrapped = (request: Request, server: unknown): unknown => {
       const record = openDispatch(request)
+      const { shared } = record
       record.seenByWrap = true
-      record.shared.wraps += 1
+      shared.wraps += 1
       if (inner) {
         // No instance learns the `set` of a request that an earlier `onRequest`
         // hook answers.
@@ -1779,8 +1774,8 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
           finishRequest(request, record, SERVER_ERROR_STATUS)
           throw error
         }
-        const { returned } = record
-        record.returned = undefined
+        const { returned } = shared
+        shared.returned = undefined
         // The runtime neither reads nor cancels the body of a HEAD response, so
         // waiting for its end would leave the request without a line. Bun 1.3
         // does the same once the client has left.
@@ -1802,7 +1797,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
         if (
           sendsBody &&
           response instanceof Response &&
-          !record.returnedStored
+          !shared.returnedStored
         ) {
           const live = liveStreamBody(response, isPulled)
           if (live) {
@@ -1903,12 +1898,14 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       if (record.requestId) {
         dropTransferEncoding(set, handled)
       }
+      if (record.shared.wraps > 0) {
+        record.shared.returned = handled
+        record.shared.returnedStored = isStoredEvents(handled, set.headers)
+      }
       if (!record.seenByWrap) {
         finishReturned(request, record, set, handled)
         return
       }
-      record.returned = handled
-      record.returnedStored = isStoredEvents(handled, set.headers)
       const body = asStatusResponse(handled)?.response ?? handled
       if (!isIterator(body)) {
         return
@@ -1920,7 +1917,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       // Not inside `status()`: Elysia sends some of these as JSON.
       if (body === handled) {
         const own = ownIterator(body)
-        record.returned = own
+        record.shared.returned = own
         followBody(request, record, own)
         return own
       }
