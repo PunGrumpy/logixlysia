@@ -19,14 +19,13 @@ const reportTransportError = createErrorReporter(
 )
 
 const MAX_TRACKED_PENDING = 1024
-const pendingTransportWork = new Set<Promise<unknown>>()
 const pendingByTransport = new WeakMap<Transport, Set<Promise<unknown>>>()
-/** The per-transport set each tracked promise sits in, so eviction clears it too. */
-const ownerSetOf = new WeakMap<Promise<unknown>, Set<Promise<unknown>>>()
+/** Every tracked promise, oldest first, with the set of its transport. */
+const pendingWork = new Map<Promise<unknown>, Set<Promise<unknown>>>()
 
 const untrack = (pending: Promise<unknown>): void => {
-  pendingTransportWork.delete(pending)
-  ownerSetOf.get(pending)?.delete(pending)
+  pendingWork.get(pending)?.delete(pending)
+  pendingWork.delete(pending)
 }
 
 /**
@@ -40,20 +39,17 @@ const watch = async (
   pending: Promise<void>,
   onError: ((context: SinkErrorContext) => void) | undefined
 ): Promise<void> => {
-  if (pendingTransportWork.size >= MAX_TRACKED_PENDING) {
-    const oldest = pendingTransportWork.values().next().value
-    if (oldest) {
-      untrack(oldest)
-    }
+  if (pendingWork.size >= MAX_TRACKED_PENDING) {
+    const [oldest] = pendingWork.keys()
+    untrack(oldest)
   }
   let own = pendingByTransport.get(transport)
   if (!own) {
     own = new Set()
     pendingByTransport.set(transport, own)
   }
-  pendingTransportWork.add(pending)
   own.add(pending)
-  ownerSetOf.set(pending, own)
+  pendingWork.set(pending, own)
   try {
     await pending
   } catch (error) {
