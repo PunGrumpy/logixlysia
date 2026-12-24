@@ -76,17 +76,14 @@ export const shutdownWithin = async (
   { close }: { close: boolean }
 ): Promise<void> => {
   const deadline = startDeadline(timeoutMs)
-  try {
-    await flushAll(options, deadline.signal)
-    if (close) {
-      await Promise.allSettled([
-        closeTransports(options, deadline.signal),
-        settlesBefore(closeLogFiles(options), deadline.signal)
-      ])
-    }
-  } finally {
-    deadline.dispose()
+  await flushAll(options, deadline.signal)
+  if (close) {
+    await Promise.allSettled([
+      closeTransports(options, deadline.signal),
+      settlesBefore(closeLogFiles(options), deadline.signal)
+    ])
   }
+  deadline.dispose()
   if (deadline.signal.aborted && timeoutMs > 0) {
     const onError = options.config?.onError
     const error = new Error(
