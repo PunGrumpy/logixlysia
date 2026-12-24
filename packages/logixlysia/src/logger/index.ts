@@ -15,6 +15,7 @@ import { resolveSampling } from '../sampling'
 import type { RequestOutcome } from '../sampling'
 import { stdoutWantsColor } from '../utils/color'
 import { elapsedMs } from '../utils/duration'
+import { isObject } from '../utils/is-record'
 import { buildPinoRedactPaths } from '../utils/redact'
 import { parseRequestUrlOnce } from '../utils/request-url'
 import { createFormatContext, toPinoPrettyTranslateTime } from './create-logger'
@@ -60,10 +61,9 @@ const keyMaskingHooks = (
         if (passed.length > 0) {
           // The hook may call `method` with another logger as `this`, and
           // pino then uses that logger's serializers.
-          const isSerialized =
-            typeof this === 'object' && this !== null
-              ? serializedBy(this, errorKey)
-              : enteredSerializers
+          const isSerialized = isObject(this)
+            ? serializedBy(this, errorKey)
+            : enteredSerializers
           passed[0] = maskPinoKeys(passed[0], extraKeys, isSerialized)
         }
         return (method as (...args: unknown[]) => unknown).apply(this, passed)
@@ -104,10 +104,7 @@ const createLazyPino = (
     ...pinoOptions
   } = pinoConfig ?? {}
 
-  const prettyPrintOptions =
-    typeof prettyPrint === 'object' && prettyPrint !== null
-      ? (prettyPrint as Record<string, unknown>)
-      : undefined
+  const prettyPrintOptions = isObject(prettyPrint) ? prettyPrint : undefined
 
   const enablePrettyPrint =
     prettyPrint === true || prettyPrintOptions !== undefined

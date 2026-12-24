@@ -3,6 +3,7 @@ import { asStatusResponse, levelForStatus } from '../helpers/status'
 import type { Options, RequestInfo, StoreData } from '../interfaces'
 import type { SamplingRuntime } from '../sampling'
 import { normalizeLoggedError } from '../utils/error'
+import { isObject } from '../utils/is-record'
 import { reportFormatError } from '../utils/report'
 import type { FormatContext } from './create-logger'
 import { emit, isSuppressed } from './emit'
@@ -14,10 +15,7 @@ const errorStatus = (error: unknown): number => {
     return response.code
   }
   try {
-    const status =
-      typeof error === 'object' && error !== null && 'status' in error
-        ? error.status
-        : undefined
+    const status = isObject(error) ? error.status : undefined
     return typeof status === 'number' ? status : 500
   } catch {
     // A thrown value that cannot be read has no status of its own.

@@ -1,3 +1,6 @@
+import { describeType, describeValue } from './utils/describe'
+import { isObject, isRecord } from './utils/is-record'
+
 /** The client-safe view of an {@link HttpError} — everything but `internal`. */
 export interface HttpErrorPayload {
   code?: string
@@ -18,19 +21,11 @@ const isOptionalString = (value: unknown): boolean =>
  * `message` is a string, `status` a number, and `code`, `why`, `fix` and
  * `link` are strings when present. Use it where a client parses a response.
  */
-export const isHttpErrorPayload = (
-  value: unknown
-): value is HttpErrorPayload => {
-  if (typeof value !== 'object' || value === null) {
-    return false
-  }
-  const record = value as Record<string, unknown>
-  return (
-    typeof record.message === 'string' &&
-    typeof record.status === 'number' &&
-    CLIENT_FIELDS.every(field => isOptionalString(record[field]))
-  )
-}
+export const isHttpErrorPayload = (value: unknown): value is HttpErrorPayload =>
+  isObject(value) &&
+  typeof value.message === 'string' &&
+  typeof value.status === 'number' &&
+  CLIENT_FIELDS.every(field => isOptionalString(value[field]))
 
 export interface HttpErrorInit {
   /** The underlying error, logged with the line and never serialized into the response. */
@@ -251,16 +246,6 @@ const DEFINITION_FIELDS = new Set<string>([
 
 const listEntries = new WeakMap<object, ErrorListEntry>()
 
-const describeType = (value: unknown): string => {
-  if (value === null) {
-    return 'null'
-  }
-  return Array.isArray(value) ? 'array' : typeof value
-}
-
-const describeValue = (value: unknown): string =>
-  typeof value === 'string' ? `'${value}'` : String(value)
-
 const checkDefinition = (key: string, definition: unknown): void => {
   const fail = (detail: string): never => {
     throw new Error(`logixlysia: invalid error definition '${key}' — ${detail}`)
@@ -388,11 +373,7 @@ export const defineErrors = <
   definitions: T,
   options?: { link?: ErrorCatalogLink; prefix?: Prefix }
 ): ErrorCatalog<T, Prefix> => {
-  if (
-    typeof definitions !== 'object' ||
-    definitions === null ||
-    Array.isArray(definitions)
-  ) {
+  if (!isRecord(definitions)) {
     throw new Error(
       `logixlysia: invalid error catalog — definitions must be an object, got ${describeType(definitions)}`
     )

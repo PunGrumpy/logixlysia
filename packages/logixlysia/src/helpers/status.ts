@@ -1,4 +1,5 @@
 import { StatusMap } from 'elysia'
+import { isObject } from '../utils/is-record'
 
 const DIGITS_ONLY = /^\d+$/u
 const WORD_END = /[a-z0-9](?=[A-Z])|[A-Z](?=[A-Z][a-z])/gu
@@ -42,25 +43,19 @@ export const asStatusResponse = (
   value: unknown
 ): StatusResponseLike | undefined => {
   try {
-    if (typeof value !== 'object' || value === null || value instanceof Error) {
+    if (!isObject(value) || value instanceof Error) {
       return
     }
-    const fields = value as {
-      code?: unknown
-      constructor?: { name?: string }
-      response?: unknown
-      status?: unknown
-    }
-    const className = fields.constructor?.name
+    const className = value.constructor?.name
     if (
       className === 'ElysiaCustomStatusResponse' &&
-      typeof fields.code === 'number' &&
+      typeof value.code === 'number' &&
       'response' in value
     ) {
-      return value as StatusResponseLike
+      return { code: value.code, response: value.response }
     }
-    if (className === 'ElysiaStatus' && typeof fields.status === 'number') {
-      return { code: fields.status, response: fields.response }
+    if (className === 'ElysiaStatus' && typeof value.status === 'number') {
+      return { code: value.status, response: value.response }
     }
   } catch {
     // A thrown value that cannot be read is not a `status()` result.

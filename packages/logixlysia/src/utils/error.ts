@@ -1,5 +1,5 @@
 import { asStatusResponse } from '../helpers/status'
-import { isRecord } from './is-record'
+import { isObject, isRecord } from './is-record'
 import {
   aggregatedErrors,
   errorBudget,
@@ -13,9 +13,6 @@ import { STATUS_TEXT } from './status-text'
 import { readOrUnserializable, UNSERIALIZABLE_TEXT } from './unserializable'
 
 type Fields = Record<string, unknown>
-
-const isObject = (value: unknown): value is Fields =>
-  typeof value === 'object' && value !== null
 
 const isPlainObject = (value: unknown): value is Fields => {
   if (!isRecord(value)) {

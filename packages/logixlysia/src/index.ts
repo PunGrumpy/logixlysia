@@ -60,6 +60,7 @@ import { resolveAccessLineFilter } from './sampling/access-line'
 import { elapsedMs } from './utils/duration'
 import { normalizeLoggedError } from './utils/error'
 import { catchRejection } from './utils/hook'
+import { isObject } from './utils/is-record'
 import { createErrorReporter, reportFormatError } from './utils/report'
 import { parseRequestUrlOnce } from './utils/request-url'
 import { settle } from './utils/settle'
@@ -161,7 +162,7 @@ const patchedServers = new WeakSet<object>()
  * got 101.
  */
 const trackUpgrades = (server: unknown): void => {
-  if (typeof server !== 'object' || server === null) {
+  if (!isObject(server)) {
     return
   }
   const original: unknown = Reflect.get(server, 'upgrade')
@@ -570,9 +571,8 @@ const ITERATOR_METHODS = new Set(['next', 'return', 'throw'])
 const isGeneratorObject = (
   value: unknown
 ): value is AsyncIterable<unknown> | Iterable<unknown> =>
-  typeof value === 'object' &&
-  value !== null &&
-  typeof (value as { next?: unknown }).next === 'function' &&
+  isObject(value) &&
+  typeof value.next === 'function' &&
   (Symbol.asyncIterator in value || Symbol.iterator in value)
 
 /**

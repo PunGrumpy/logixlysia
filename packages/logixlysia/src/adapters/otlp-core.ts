@@ -1,4 +1,5 @@
 import {
+  checkBooleans,
   createAdapterTransport,
   defaultBody,
   flattenMeta,
@@ -8,7 +9,6 @@ import {
   OTEL_SEVERITY,
   stripTrailingSlashes,
   toUnixNanos,
-  transportError,
   tryParseUrl,
   USER_ID_PATH
 } from './shared'
@@ -166,15 +166,7 @@ export const createOtlpCore = ({
   semanticConventions,
   ...input
 }: OtlpCoreInput): AdapterTransport => {
-  if (
-    semanticConventions !== undefined &&
-    typeof semanticConventions !== 'boolean'
-  ) {
-    throw transportError(
-      input.name,
-      `semanticConventions must be true or false, got ${semanticConventions === null ? 'null' : typeof semanticConventions}`
-    )
-  }
+  checkBooleans(input.name, { semanticConventions })
 
   const { resourceAttributes, serviceName } = input.options
   const resource = JSON.stringify({

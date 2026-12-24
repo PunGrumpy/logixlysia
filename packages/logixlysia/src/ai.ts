@@ -2,7 +2,8 @@ import { LINE_SETTLED } from './context/line-settled'
 import { REQUEST_LOGGER } from './context/request-logger'
 import { WRITES_NOTHING } from './context/writes-nothing'
 import type { Logger, RequestScopedLogger } from './interfaces'
-import { isRecord } from './utils/is-record'
+import { describeType, describeValue } from './utils/describe'
+import { isObject, isRecord } from './utils/is-record'
 
 /** One tool execution, as `aiTelemetry` records it. */
 export interface AIToolRun {
@@ -75,10 +76,7 @@ const COMBINE: Record<
   reasoningTokens: 'sum',
   tokensPerSecond: 'last',
   toolCalls: entry => typeof entry === 'string',
-  tools: entry =>
-    typeof entry === 'object' &&
-    entry !== null &&
-    typeof (entry as { name?: unknown }).name === 'string',
+  tools: entry => isObject(entry) && typeof entry.name === 'string',
   totalTokens: 'sum'
 }
 
@@ -322,13 +320,6 @@ const invalidAIConfig = (detail: string): never => {
   throw new Error(`logixlysia: invalid aiMiddleware config — ${detail}`)
 }
 
-const describeType = (value: unknown): string => {
-  if (value === null) {
-    return 'null'
-  }
-  return Array.isArray(value) ? 'array' : typeof value
-}
-
 const checkPrice = (modelId: string, entry: unknown): AIModelPrice => {
   const label = `prices['${modelId}']`
   if (!isRecord(entry)) {
@@ -351,9 +342,8 @@ const checkPrice = (modelId: string, entry: unknown): AIModelPrice => {
       continue
     }
     if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
-      const given = typeof value === 'string' ? `'${value}'` : String(value)
       return invalidAIConfig(
-        `${label}.${rate} must be a finite number at or above 0, got ${given}`
+        `${label}.${rate} must be a finite number at or above 0, got ${describeValue(value)}`
       )
     }
     price[rate] = value

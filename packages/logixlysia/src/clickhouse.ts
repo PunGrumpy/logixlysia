@@ -1,4 +1,5 @@
 import {
+  checkBooleans,
   createAdapterTransport,
   defaultBody,
   envString,
@@ -71,16 +72,6 @@ const validIdentifier = (value: string, kind: string): string => {
   return value
 }
 
-const booleanOption = (name: string, value: unknown): boolean | undefined => {
-  if (value === undefined || typeof value === 'boolean') {
-    return value
-  }
-  throw transportError(
-    'ClickHouse',
-    `${name} must be true or false, got ${value === null ? 'null' : typeof value}`
-  )
-}
-
 /**
  * Creates a transport that inserts logs into a ClickHouse table over the HTTP
  * interface using `JSONEachRow`. Rows carry `timestamp`, `level`, `message`,
@@ -106,11 +97,8 @@ export const createClickHouseTransport = (
   )
   const username = options.username ?? envString('CLICKHOUSE_USERNAME')
   const password = options.password ?? envString('CLICKHOUSE_PASSWORD')
-  const asyncInsert = booleanOption('asyncInsert', options.asyncInsert)
-  const waitForAsyncInsert = booleanOption(
-    'waitForAsyncInsert',
-    options.waitForAsyncInsert
-  )
+  const { asyncInsert, waitForAsyncInsert } = options
+  checkBooleans('ClickHouse', { asyncInsert, waitForAsyncInsert })
 
   const query = new URLSearchParams({
     date_time_input_format: 'best_effort',

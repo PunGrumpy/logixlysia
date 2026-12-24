@@ -1,5 +1,6 @@
 import { LOG_LEVELS, levelRank } from '../helpers/level'
 import type { LogLevel, Transport } from '../interfaces'
+import { describeType } from '../utils/describe'
 import { entryTime } from '../utils/entry-time'
 import { catchRejection, runHook } from '../utils/hook'
 import { isRecord } from '../utils/is-record'
@@ -194,6 +195,21 @@ export const transportError = (
   detail: string,
   options?: ErrorOptions
 ): Error => new Error(`[logixlysia] ${adapter} transport: ${detail}`, options)
+
+/** Throws for an option that is set to anything but `true` or `false`. */
+export const checkBooleans = (
+  adapter: string,
+  options: Record<string, unknown>
+): void => {
+  for (const [name, value] of Object.entries(options)) {
+    if (value !== undefined && typeof value !== 'boolean') {
+      throw transportError(
+        adapter,
+        `${name} must be true or false, got ${describeType(value)}`
+      )
+    }
+  }
+}
 
 const URL_SCHEME = /^[a-z][a-z0-9+.-]*:\/\//iu
 const URL_USERINFO = /^(?<scheme>[a-z][a-z0-9+.-]*:\/\/)?.*@/isu

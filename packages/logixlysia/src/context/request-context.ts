@@ -1,5 +1,5 @@
 import { copyPlain } from '../utils/copy-plain'
-import { isRecord } from '../utils/is-record'
+import { isObject, isRecord } from '../utils/is-record'
 import { copyFields } from '../utils/stack'
 import { UNSERIALIZABLE_TEXT } from '../utils/unserializable'
 
@@ -32,7 +32,7 @@ export interface PinnableContextStore extends RequestContextStore {
 const MAX_MERGE_DEPTH = 8
 
 const isPlainObject = (value: unknown): boolean => {
-  if (typeof value !== 'object' || value === null) {
+  if (!isObject(value)) {
     return false
   }
   const proto = Object.getPrototypeOf(value)
@@ -126,7 +126,7 @@ const EMPTY_CONTEXT: Readonly<Record<string, unknown>> = Object.freeze({})
  */
 export const keyOf = (key: ContextKey): ContextKey => {
   const raw = 'raw' in key ? key.raw : undefined
-  return typeof raw === 'object' && raw !== null ? raw : key
+  return isObject(raw) ? raw : key
 }
 
 interface Entry {

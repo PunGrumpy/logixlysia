@@ -5,7 +5,7 @@ import type { LogLevel, Options, StoreData } from '../interfaces'
 import { configuredService } from '../output'
 import { stdoutWantsColor } from '../utils/color'
 import { isStructuredError, parseError } from '../utils/error'
-import { isRecord } from '../utils/is-record'
+import { isObject, isRecord } from '../utils/is-record'
 import { aggregatedErrors, errorBudget, firstErrors } from '../utils/json'
 import type { ErrorBudget } from '../utils/json'
 import type { LoggedRequest } from '../utils/redact'
@@ -271,7 +271,7 @@ const PLACEHOLDERS: Record<string, (line: Line) => string> = {
   '{query}': ({ precomputed }) => precomputed.search,
   '{requestId}': ({ data }) => {
     const value = data.context
-    return typeof value === 'object' && value !== null && 'requestId' in value
+    return isObject(value) && 'requestId' in value
       ? sanitizeLogText(String(value.requestId), 128)
       : ''
   },
@@ -455,9 +455,7 @@ const MAX_CAUSE_LEVELS = 3
 const isErrorLike = (
   value: unknown
 ): value is { message: string; name?: unknown } =>
-  typeof value === 'object' &&
-  value !== null &&
-  'message' in value &&
+  isObject(value) &&
   typeof value.message === 'string' &&
   (value instanceof Error ||
     ('name' in value && typeof value.name === 'string'))
@@ -484,10 +482,7 @@ const addCauseRows = (
   if (level >= MAX_CAUSE_LEVELS) {
     return
   }
-  const ownCause =
-    typeof error === 'object' && error !== null && 'cause' in error
-      ? error.cause
-      : undefined
+  const ownCause = isObject(error) ? error.cause : undefined
   const causes = heldErrors(error, budget)
   const indent = '  '.repeat(level)
   const label = `${indent}Caused by:`

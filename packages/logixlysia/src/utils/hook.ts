@@ -1,9 +1,8 @@
+import { isObject } from './is-record'
 import { settle } from './settle'
 
 export const isThenable = (value: unknown): value is PromiseLike<unknown> =>
-  typeof value === 'object' &&
-  value !== null &&
-  typeof (value as { then?: unknown }).then === 'function'
+  isObject(value) && typeof value.then === 'function'
 
 /**
  * Handles the rejection of what a user's hook returned. The types ask for a

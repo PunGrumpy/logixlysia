@@ -8,6 +8,7 @@ import type { Logger, Options, StoreData } from '../interfaces'
 import { resolvePathFilter } from '../logger/path-filter'
 import type { PathFilter } from '../logger/path-filter'
 import { normalizeLoggedError } from '../utils/error'
+import { isObject } from '../utils/is-record'
 import { reportFormatError } from '../utils/report'
 import { syntheticRequest } from '../utils/synthetic-request'
 
@@ -61,9 +62,6 @@ interface LoggedFailures {
 const loggedFailures = new WeakMap<Request, LoggedFailures>()
 /** A long-lived socket must not keep them all. */
 const MAX_PRIMITIVES = 32
-
-const isObject = (value: unknown): value is object =>
-  typeof value === 'object' && value !== null
 
 const upgradeOf = (ws: WebSocketLike): Request | undefined => {
   const upgrade = ws.data?.request ?? ws.request

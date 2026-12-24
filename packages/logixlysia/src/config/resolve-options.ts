@@ -9,17 +9,12 @@ import type {
 import { requestIdHeaderName } from '../middleware/request-id'
 import { resolveRates } from '../sampling'
 import { compileGlob } from '../sampling/glob'
+import { describeType } from '../utils/describe'
+import { isObject } from '../utils/is-record'
 import { parseInterval, parseRetention, parseSize } from '../utils/rotation'
 
 const invalid = (problem: string, ErrorType: ErrorConstructor = Error): Error =>
   new ErrorType(`logixlysia: invalid ${problem}`)
-
-const describeType = (value: unknown): string => {
-  if (value === null) {
-    return 'null'
-  }
-  return Array.isArray(value) ? 'array' : typeof value
-}
 
 /** What a set option must be, and how an error shows another value. */
 interface Rule {
@@ -271,7 +266,7 @@ const validateEnrichers = ({ enrichers }: LogixlysiaConfig): void => {
       continue
     }
     const name = `enrichers config — enrichers[${index}]`
-    if (typeof enricher !== 'object' || enricher === null) {
+    if (!isObject(enricher)) {
       throw invalid(
         `${name} must be a function or an object with request or response functions, got ${describeType(enricher)}`
       )
