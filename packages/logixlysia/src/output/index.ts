@@ -19,14 +19,8 @@ const reportTransportError = createErrorReporter(
 )
 
 const MAX_TRACKED_PENDING = 1024
-const pendingByTransport = new WeakMap<Transport, Set<Promise<unknown>>>()
-/** Every tracked promise, oldest first, with the set of its transport. */
-const pendingWork = new Map<Promise<unknown>, Set<Promise<unknown>>>()
-
-const untrack = (pending: Promise<unknown>): void => {
-  pendingWork.get(pending)?.delete(pending)
-  pendingWork.delete(pending)
-}
+/** Every tracked promise, oldest first, with the transports that returned it. */
+const pendingWork = new Map<Promise<unknown>, Transport[]>()
 
 /**
  * Remembers an in-flight `log()` promise and its transport so a flush can
@@ -41,21 +35,18 @@ const watch = async (
 ): Promise<void> => {
   if (pendingWork.size >= MAX_TRACKED_PENDING) {
     const [oldest] = pendingWork.keys()
-    untrack(oldest)
+    pendingWork.delete(oldest)
   }
-  let own = pendingByTransport.get(transport)
-  if (!own) {
-    own = new Set()
-    pendingByTransport.set(transport, own)
+  const owners = pendingWork.get(pending) ?? []
+  if (!owners.includes(transport)) {
+    pendingWork.set(pending, [...owners, transport])
   }
-  own.add(pending)
-  pendingWork.set(pending, own)
   try {
     await pending
   } catch (error) {
     reportTransportError(error, onError)
   } finally {
-    untrack(pending)
+    pendingWork.delete(pending)
   }
 }
 
@@ -186,7 +177,9 @@ export const flushTransports = async (
   const onError = options.config?.onError
   await Promise.allSettled(
     (options.config?.transports ?? []).map(async transport => {
-      const ownPending = [...(pendingByTransport.get(transport) ?? [])]
+      const ownPending = [...pendingWork]
+        .filter(([, owners]) => owners.includes(transport))
+        .map(([pending]) => pending)
       await runLifecycleCall(transport, 'flush', signal, onError)
       if (ownPending.length === 0) {
         return
