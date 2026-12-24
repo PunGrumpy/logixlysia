@@ -35,24 +35,14 @@ export const resolveRequestIdConfig = (
   if (raw === undefined || raw === false) {
     return null
   }
-
-  if (raw === true) {
-    return {
-      enabled: true,
-      generator: () => crypto.randomUUID(),
-      header: DEFAULT_HEADER,
-      onError
-    }
-  }
-
-  if (raw.enabled === false) {
+  const config: RequestIdConfig = raw === true ? {} : raw
+  if (config.enabled === false) {
     return null
   }
-
   return {
     enabled: true,
-    generator: raw.generator ?? (() => crypto.randomUUID()),
-    header: requestIdHeaderName(raw.header),
+    generator: config.generator ?? (() => crypto.randomUUID()),
+    header: requestIdHeaderName(config.header),
     onError
   }
 }

@@ -25,10 +25,9 @@ export const stopSharing = (): void => {
  * other transport may edit `meta`, or pass it on edited, so it ends the run.
  */
 export const shareText = (transport: Transport, meta: Meta): void => {
-  if (!readers.has(transport.log)) {
-    stopSharing()
-  } else if (current !== meta) {
-    current = meta
+  const next = readers.has(transport.log) ? meta : undefined
+  if (current !== next) {
+    current = next
     written = undefined
   }
 }
