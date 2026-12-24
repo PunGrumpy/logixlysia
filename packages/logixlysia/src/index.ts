@@ -571,10 +571,8 @@ const headersToMap = (
   if (!(returned instanceof Response)) {
     return
   }
-  const headers = givenHeaders(returned)
-  return headers.has('content-type') ||
-    writtenHeader(setHeaders, 'content-type')
-    ? headers
+  return writtenHeader(setHeaders, 'content-type')
+    ? givenHeaders(returned)
     : returned.headers
 }
 

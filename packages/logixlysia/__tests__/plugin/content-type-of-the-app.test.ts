@@ -133,3 +133,20 @@ test.each(
     )
   }
 )
+
+// In some layouts Elysia builds a new `Response` to add the id, and Bun 1.3
+// gives that one no type of its own.
+test.each(layouts)(
+  'the type Bun picks stays next to a request id, %s',
+  async (_layout, build) => {
+    const plugin = withPlugin({ requestId: true })
+    const app = build({ before: bare => bare, plugin, routes: routesOf() })
+    const answers = await answersOf(app, ['GET'])
+    const typeOf = (name: string) =>
+      answers.find(({ request }) => request === `GET ${name}`)?.type
+
+    expect(typeOf('Blob with a type')).toStartWith('text/plain')
+    expect(typeOf('file')).toStartWith('text/plain')
+    expect(typeOf('form')).toStartWith('application/x-www-form-urlencoded')
+  }
+)
