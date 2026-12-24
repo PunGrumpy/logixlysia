@@ -114,11 +114,12 @@ Logixlysia sets the request ID header as soon as the request starts. Short-circu
 
 ## Responses You Build Yourself
 
-With the plugin mounted on the app, a client gets the answer your app gives, with the id header added. When a hook or another plugin also sets a header through `set.headers`, or with `aot: false`, or with the plugin inside `group()` or `guard()`, Elysia builds a new `Response` from the one your app returns. The new one differs in three ways, as it does without Logixlysia once any header is set that way:
+With the plugin mounted on the app, a client gets the answer your app gives, with the id header added. When a hook or another plugin also sets a header through `set.headers`, or with `aot: false`, or with the plugin inside `group()` or `guard()`, Elysia builds a new `Response` from the one your app returns. The new one differs in four ways, as it does without Logixlysia once any header is set that way:
 
 - It loses the content type that Bun picks for a body. `new Response('hi')` reaches the client as `application/octet-stream` instead of `text/plain`, and a browser downloads it. Give the `Response` its own `content-type`, or return the text itself.
 - On Bun 1.3, it forgets where a part of a file ends. `new Response(Bun.file(path).slice(0, 1024))` sends the whole file, even with its own `content-type`. Return `Bun.file(path).slice(0, 1024)` itself.
 - A body with a `transfer-encoding: chunked` header, as in the answer of a `fetch()` to another server, is read as text, which breaks an image. With `requestId` on, Logixlysia removes that header when a handler returns the answer, also inside `status()`, and when a `beforeHandle` or a mounted app returns it. When another hook sends it, call `answer.headers.delete('transfer-encoding')` yourself.
+- On Bun 1.3, a missing file ends the whole process. `new Response(Bun.file(path))` normally answers `500` when there is no such file. Return `Bun.file(path)` itself, or check `await Bun.file(path).exists()` first.
 
 If your app assigns one headers object to `set.headers` from every request before Logixlysia runs, do not also build a `Response` from that object, as in `new Response('hi', { headers: shared })`. It can hold the id of the first request, and such a `Response` sends that id to every client. Build it from `set.headers`, which holds the id of its own request.
 
