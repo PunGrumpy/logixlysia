@@ -155,6 +155,37 @@ describe('the HTTP line of a WebSocket upgrade', () => {
     }
   })
 
+  test('an app that calls server.upgrade() itself gets its answer', async () => {
+    const transport = createTransport()
+    const answers: unknown[] = []
+    const app = new Elysia()
+      .use(websocketCapability())
+      .use(loggerFor(transport))
+      .use(loggerFor(transport))
+      .ws('/ws', echo)
+      .get('/own', ({ request, server }) => {
+        const upgraded = server?.upgrade(request, { data: {} })
+        answers.push(upgraded)
+        return upgraded ? undefined : 'refused'
+      })
+      .listen(0)
+
+    try {
+      await openAndClose(portOf(app), '/own')
+      const response = await fetch(`http://localhost:${portOf(app)}/own`)
+
+      expect(await response.text()).toBe('refused')
+      expect(answers).toEqual([true, false])
+      await waitFor(() => getLines(transport, '/own').length > 1)
+      const lines = getLines(transport, '/own')
+      expect(lines.map(call => (call[2] as LineMeta).status)).toEqual([
+        101, 200
+      ])
+    } finally {
+      await app.stop()
+    }
+  })
+
   test('two apps in one process each see their own upgrades', async () => {
     const first = createTransport()
     const second = createTransport()

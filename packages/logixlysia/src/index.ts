@@ -138,22 +138,16 @@ const answersSeen = new WeakMap<
   { headers?: Headers; status: number } | undefined
 >()
 
-const patchedServers = new WeakSet<object>()
-
 /**
  * Records each request the server upgrades to a WebSocket. After an upgrade
  * Elysia hands Bun a placeholder response that carries 200, while the client
  * got 101.
  */
 const trackUpgrades = (server: unknown): void => {
-  if (!isObject(server)) {
+  if (!isObject(server) || typeof server.upgrade !== 'function') {
     return
   }
-  const original: unknown = Reflect.get(server, 'upgrade')
-  if (typeof original !== 'function' || patchedServers.has(server)) {
-    return
-  }
-  patchedServers.add(server)
+  const { upgrade: original } = server
   Reflect.set(
     server,
     'upgrade',
