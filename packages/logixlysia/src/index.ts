@@ -1155,15 +1155,6 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     responseHeaders?: Headers,
     error?: unknown
   ): StoreData => {
-    if (record.requestId) {
-      // A handler can have frozen the object, and an assignment would throw.
-      Reflect.set(
-        record.setHeaders ?? {},
-        record.requestId.header,
-        record.requestId.id
-      )
-    }
-
     const store = { beforeTime: record.startedAt, dispatch: record }
 
     if (
