@@ -1178,7 +1178,9 @@ const redactSearchParams = (
   )
 
 const PATH_REGEX = /^[^?#]*/u
-const PATH_PARAMETER_REGEX = /;(?<name>[^=;/]+)=[^;/]+/gu
+// The lookahead takes a name whole. A client can send a long one without a
+// value, and Bun before 1.4 needs quadratic time to give its end back.
+const PATH_PARAMETER_REGEX = /;(?=(?<name>[^=;/]+))\k<name>=[^;/]+/gu
 
 /**
  * `url` with the value of each sensitive `;name=value` parameter of its path
@@ -1246,7 +1248,7 @@ const redactUrl = (href: string, rules?: RedactRules): string => {
  * leaves alone.
  */
 const PLAIN_URL_REGEX =
-  /^https?:\/\/(?![^/]*xn--)(?:[a-z\d_-]+\.)*[a-z][a-z\d_-]*(?::(?!(?:80|443)\/)[1-9]\d{0,3}|:[1-5]\d{4})?\/(?!(?:[^?]*\/)?\.\.?(?:[/?]|$))[\w.~!$&'()*+,=:/-]*(?:\?[\w.~=&-]+)?$/u
+  /^https?:\/\/(?![a-z\d_.-]*xn--)(?:[a-z\d_-]+\.)*[a-z][a-z\d_-]*(?::(?!(?:80|443)\/)[1-9]\d{0,3}|:[1-5]\d{4})?\/(?!(?:[\w.~!$&'()*+,=:/-]*\/)?\.\.?(?:[/?]|$))[\w.~!$&'()*+,=:/-]*(?:\?[\w.~=&-]+)?$/u
 
 const IPV4_HOST_REGEX = new RegExp(
   String.raw`^(?<scheme>https?:\/\/)${IPV4}(?=[:/])`,
@@ -1277,7 +1279,10 @@ const redactRequestUrl = (given: string, rules?: RedactRules): string => {
 }
 
 const QUERY_REGEX = /\?[^#]*/u
-const QUERY_PAIR_REGEX = /(?<name>[^?&=]*)=[^&]*/gu
+// Starts at a separator: from every character of a long query without a value,
+// a search for one takes quadratic time.
+const QUERY_PAIR_REGEX =
+  /(?<separator>[?&])(?=(?<name>[^?&=]*))\k<name>=[^&]*/gu
 
 /**
  * A URL without an address. The value of a query pair runs to the next `&`, as
@@ -1288,10 +1293,12 @@ const redactRelativeUrl = (value: string, rules?: RedactRules): string => {
   const url = maskPathParameters(value, rules?.keys).replace(
     QUERY_REGEX,
     query =>
-      query.replaceAll(QUERY_PAIR_REGEX, (pair, name: string) =>
-        isSensitiveQueryName(name, rules?.keys)
-          ? `${name}=${URL_SAFE_REDACT}`
-          : pair
+      query.replaceAll(
+        QUERY_PAIR_REGEX,
+        (pair, separator: string, name: string) =>
+          isSensitiveQueryName(name, rules?.keys)
+            ? `${separator}${name}=${URL_SAFE_REDACT}`
+            : pair
       )
   )
   const [path = ''] = PATH_REGEX.exec(url) ?? []

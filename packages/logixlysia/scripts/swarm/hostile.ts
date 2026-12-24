@@ -253,6 +253,10 @@ const instance = (roll: Dice, dir: string, name: string, format?: Json) => {
       autoRedact: true,
       consoleFormat: roll.pick('json', 'text'),
       contextDepth: roll.pick(1, 2, 6),
+      customLogFormat: roll.pick(
+        undefined,
+        '{now} {level} {method} {pathname} {ip} {status} {message} {context}'
+      ),
       disableInternalLogger: roll.chance(0.2),
       enrichers: [userAgentEnricher(), geoEnricher(), traceparentEnricher()],
       fileFormat,
@@ -384,7 +388,7 @@ const send = async (app: AnyElysia, visit: Visit) => {
       headers: {
         authorization: `Bearer ${CORE}`,
         'cf-ipcity': city,
-        referer: `/a?token=${CORE}`,
+        referer: `/a?token=${CORE}&${headerText(sent)}`,
         'user-agent': headerText(sent),
         'x-forwarded-for': headerText(sent),
         'x-mine': CORE,
