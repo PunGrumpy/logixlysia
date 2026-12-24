@@ -1,3 +1,6 @@
+// Not the global one, which a test's fake timers replace. They would hold every
+// flush.
+import { setImmediate as nextTurn } from 'node:timers'
 import type { Options } from '../interfaces'
 import { runHook } from '../utils/hook'
 import { printFailure } from '../utils/report'
@@ -25,8 +28,8 @@ export const startDeadline = (
 export const afterResponseHooks = (): Promise<void> => {
   const { promise, resolve }: PromiseWithResolvers<void> =
     Promise.withResolvers()
-  setImmediate(() => {
-    setImmediate(resolve)
+  nextTurn(() => {
+    nextTurn(resolve)
   })
   return promise
 }

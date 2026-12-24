@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test'
+import { expect, spyOn, test } from 'bun:test'
 import { Elysia } from 'elysia'
 import { flushLogixlysia, logixlysia } from '../../src'
 import type { Options } from '../../src/interfaces'
@@ -70,3 +70,28 @@ test('a flush with timeoutMs 0 does not wait for the line of a failed request', 
 
   expect(waited).toBe(false)
 })
+
+// Vitest and Jest replace `setImmediate` too, and run nothing by themselves.
+test.each([
+  ['an answered', () => 'ok', 'INFO'],
+  ['a failed', boom, 'ERROR']
+])(
+  'a flush after %s request resolves under fake timers',
+  async (_name, handler, level) => {
+    const { options, sent } = batching()
+    const app = new Elysia({ aot: false })
+      .use(logixlysia(options))
+      .get('/', handler)
+    const held = spyOn(globalThis, 'setImmediate').mockImplementation(
+      (() => 0) as never
+    )
+    try {
+      await app.handle(new Request('http://localhost/'))
+      await flushLogixlysia(options)
+    } finally {
+      held.mockRestore()
+    }
+
+    expect(sent).toEqual([level])
+  }
+)
