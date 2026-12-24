@@ -61,6 +61,7 @@ import { elapsedMs } from './utils/duration'
 import { normalizeLoggedError } from './utils/error'
 import { catchRejection } from './utils/hook'
 import { isObject } from './utils/is-record'
+import { replaceMethods, watchIterator } from './utils/iterator'
 import { createErrorReporter, reportFormatError } from './utils/report'
 import { parseRequestUrlOnce } from './utils/request-url'
 import { settle } from './utils/settle'
@@ -566,11 +567,9 @@ const observeBody = (
   })
 }
 
-const ITERATOR_METHODS = new Set(['next', 'return', 'throw'])
+type BodyIterable = AsyncIterable<unknown> | Iterable<unknown>
 
-const isGeneratorObject = (
-  value: unknown
-): value is AsyncIterable<unknown> | Iterable<unknown> =>
+const isIterator = (value: unknown): value is BodyIterable =>
   isObject(value) &&
   typeof value.next === 'function' &&
   (Symbol.asyncIterator in value || Symbol.iterator in value)
@@ -579,133 +578,46 @@ const isGeneratorObject = (
  * Whether no other request can answer with this iterator. Elysia 2 hands the
  * hooks a branch of the generator, which is an object without a prototype.
  */
-const isOneTimeBody = (value: unknown): value is AsyncIterator<unknown> =>
-  types.isGeneratorObject(value) ||
-  (isGeneratorObject(value) && Object.getPrototypeOf(value) === null)
+const isOneTimeBody = (value: BodyIterable): boolean =>
+  types.isGeneratorObject(value) || Object.getPrototypeOf(value) === null
 
-/**
- * Elysia uses a `ReadableStream` yielded first as the whole body and never
- * pulls the generator again. A `Response` yielded anywhere, or a stream
- * yielded later, is encoded like any other chunk. Only the first value can
- * take the response over.
- */
-const takesOverResponse = (first: unknown): boolean =>
-  first instanceof ReadableStream
+/** Elysia sends a plain object as JSON, even when it is an iterator. */
+const BODY_PROTOTYPE = { constructor: { name: 'Body' } }
 
-/**
- * Pulls a handler's generator, inside the request's logger scope when
- * `useAsyncLocalStorage` is on. Elysia pulls every value after the first
- * from a ReadableStream `pull`, which Bun 1.3.14 runs in the context of
- * whoever reads the body rather than the one the wrap entered, so the
- * body would otherwise lose `useLogger()` after its first `yield`.
- */
-type RunInScope = <T>(pull: () => T) => T
-
-const runUnscoped: RunInScope = pull => pull()
-
-const runInLoggerScope =
-  (logger: RequestScopedLogger): RunInScope =>
-  pull =>
-    loggerStorage.run(logger, pull)
+/** The iterator one request gets of a body that can answer several. */
+const ownIterator = (body: BodyIterable): object => {
+  const isAsync = Symbol.asyncIterator in body
+  const source = isAsync
+    ? body[Symbol.asyncIterator]()
+    : body[Symbol.iterator]()
+  // Elysia reads markers off the iterator itself: `sse(iterator)` sets the
+  // one that selects event-stream framing.
+  const own: object = Object.assign(Object.create(BODY_PROTOTYPE), body, {
+    next: (...args: [] | [unknown]) => source.next(...args),
+    return: (value?: unknown) => source.return?.(value) ?? { done: true },
+    throw: source.throw?.bind(source),
+    [isAsync ? Symbol.asyncIterator : Symbol.iterator]: () => own
+  })
+  return own
+}
 
 /** Whose logger the body of a generator gets that was returned to the hooks. */
 const bodyLoggers = new WeakMap<object, RequestScopedLogger>()
 
 /**
- * A body cancelled before its first read parks the wrapper at its first
- * `yield`, outside the delegation, so the cancel is forwarded by hand (a no-op
- * on a source that already finished). The request settles even when the
- * source's own cleanup throws.
+ * Runs `finish` when the body ends, and when its client leaves: a source that
+ * waits for its next value would otherwise get no line until that wait
+ * settles, which may be never.
  */
-const endSource = async (
-  record: RequestRecord,
-  source: AsyncIterator<unknown>,
-  onSettled: () => void
-): Promise<void> => {
-  try {
-    await source.return?.()
-  } catch (error) {
-    record.error ??= streamFailure(error)
-    throw error
-  } finally {
-    onSettled()
-  }
-}
-
-const endSyncSource = (
-  record: RequestRecord,
-  source: Iterator<unknown>,
-  onSettled: () => void
-): void => {
-  try {
-    source.return?.()
-  } catch (error) {
-    record.error ??= streamFailure(error)
-    throw error
-  } finally {
-    onSettled()
-  }
-}
-
-const wrapAsyncStream = async function* wrapAsyncStream(
-  record: RequestRecord,
-  source: AsyncIterable<unknown>,
-  runInScope: RunInScope,
-  onSettled: () => void
-): AsyncGenerator<unknown, unknown> {
-  record.streamPulled = true
-  const iterator = source[Symbol.asyncIterator]()
-  const scoped: AsyncIterator<unknown> = {
-    next: (...args) => runInScope(() => iterator.next(...args)),
-    return: iterator.return?.bind(iterator),
-    throw: iterator.throw?.bind(iterator)
-  }
-  try {
-    const first = await scoped.next()
-    if (first.done) {
-      return first.value
-    }
-    if (takesOverResponse(first.value)) {
-      record.phase = 'open'
-    }
-    yield first.value
-    return yield* { [Symbol.asyncIterator]: () => scoped }
-  } catch (error) {
-    record.error = streamFailure(error)
-    throw error
-  } finally {
-    await endSource(record, iterator, onSettled)
-  }
-}
-
-const wrapSyncStream = function* wrapSyncStream(
-  record: RequestRecord,
-  source: Iterable<unknown>,
-  runInScope: RunInScope,
-  onSettled: () => void
-): Generator<unknown, unknown> {
-  record.streamPulled = true
-  const iterator = source[Symbol.iterator]()
-  const scoped: Iterator<unknown> = {
-    next: (...args) => runInScope(() => iterator.next(...args)),
-    return: iterator.return?.bind(iterator),
-    throw: iterator.throw?.bind(iterator)
-  }
-  try {
-    const first = scoped.next()
-    if (first.done) {
-      return first.value
-    }
-    if (takesOverResponse(first.value)) {
-      record.phase = 'open'
-    }
-    yield first.value
-    return yield* { [Symbol.iterator]: () => scoped }
-  } catch (error) {
-    record.error = streamFailure(error)
-    throw error
-  } finally {
-    endSyncSource(record, iterator, onSettled)
+const finishOnAbort = (
+  { signal }: Request,
+  finish: (thrown?: unknown) => void
+): ((thrown?: unknown) => void) => {
+  const onAbort = (): void => finish()
+  signal.addEventListener('abort', onAbort, { once: true })
+  return thrown => {
+    signal.removeEventListener('abort', onAbort)
+    finish(thrown)
   }
 }
 
@@ -1319,44 +1231,6 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     finishRequest(request, record, record.streamStatus)
   }
 
-  const wrapStream = (
-    request: Request,
-    record: RequestRecord,
-    response: unknown
-  ): unknown => {
-    if (!isGeneratorObject(response)) {
-      return
-    }
-    record.phase = 'streaming'
-    // A client that disconnects while the source awaits its next value would
-    // otherwise get no line until that await settles, which may be never.
-    const onAbort = (): void => {
-      if (record.phase === 'streaming' && record.streamStatus !== undefined) {
-        finishRequest(request, record, record.streamStatus)
-      }
-    }
-    request.signal.addEventListener('abort', onAbort, { once: true })
-    const onSettled = (): void => {
-      request.signal.removeEventListener('abort', onAbort)
-      settleStream(request, record)
-    }
-    const runInScope = useAsyncLocalStorage
-      ? runInLoggerScope(getRequestScopedLogger(request))
-      : runUnscoped
-    const wrapper =
-      Symbol.asyncIterator in response
-        ? wrapAsyncStream(record, response, runInScope, onSettled)
-        : wrapSyncStream(record, response, runInScope, onSettled)
-    // Elysia reads markers off the iterator itself: `sse(iterator)` sets the
-    // one that selects event-stream framing.
-    for (const key of Object.keys(response)) {
-      if (!ITERATOR_METHODS.has(key)) {
-        Reflect.set(wrapper, key, Reflect.get(response, key))
-      }
-    }
-    return wrapper
-  }
-
   /**
    * Follows a body through methods of its own. A wrapper would have to be
    * returned from the hook, and Elysia 2 then skips the app's later hooks.
@@ -1364,25 +1238,37 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
   const followBody = (
     request: Request,
     record: RequestRecord,
-    source: AsyncIterator<unknown>
+    body: object
   ): void => {
-    const own = {
-      next: source.next.bind(source),
-      return: source.return?.bind(source),
-      throw: source.throw?.bind(source)
-    }
-    const wrapper = wrapStream(request, record, {
-      ...own,
-      [Symbol.asyncIterator in source ? Symbol.asyncIterator : Symbol.iterator]:
-        () => own
-    }) as AsyncGenerator
-    for (const method of ['next', 'return', 'throw'] as const) {
-      Reflect.defineProperty(source, method, {
-        configurable: true,
-        value: wrapper[method].bind(wrapper),
-        writable: true
-      })
-    }
+    record.phase = 'streaming'
+    const finish = finishOnAbort(request, () => settleStream(request, record))
+    const log = useAsyncLocalStorage
+      ? getRequestScopedLogger(request)
+      : undefined
+    let isFirst = true
+    watchIterator(body, {
+      onEnd: failure => {
+        if (failure) {
+          record.error ??= streamFailure(failure.error)
+        }
+        finish()
+      },
+      onValue: value => {
+        // Elysia uses a `ReadableStream` yielded first as the whole body and
+        // never pulls the generator again. A `Response` yielded anywhere, or a
+        // stream yielded later, is encoded like any other chunk.
+        if (isFirst && value instanceof ReadableStream) {
+          record.phase = 'open'
+        }
+        isFirst = false
+      },
+      // Elysia pulls every value after the first from a ReadableStream `pull`,
+      // which Bun 1.3.14 runs in the context of whoever reads the body.
+      run: call => {
+        record.streamPulled = true
+        return log ? loggerStorage.run(log, call) : call()
+      }
+    })
   }
 
   /**
@@ -1392,27 +1278,20 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
    * can answer several requests, so its methods are replaced only once.
    */
   const scopeBody = (request: Request, handled: unknown): void => {
-    const source = asStatusResponse(handled)?.response ?? handled
-    if (!useAsyncLocalStorage || !isGeneratorObject(source)) {
+    const body = asStatusResponse(handled)?.response ?? handled
+    if (!useAsyncLocalStorage || !isIterator(body)) {
       return
     }
     const log = getRequestScopedLogger(request)
-    if (!bodyLoggers.has(source)) {
-      for (const method of ITERATOR_METHODS) {
-        const original: unknown = Reflect.get(source, method)
-        if (typeof original === 'function') {
-          Reflect.defineProperty(source, method, {
-            configurable: true,
-            value: (...args: unknown[]): unknown =>
-              loggerStorage.run(bodyLoggers.get(source) ?? log, () =>
-                Reflect.apply(original, source, args)
-              ),
-            writable: true
-          })
-        }
-      }
+    if (!bodyLoggers.has(body)) {
+      replaceMethods(
+        body,
+        call =>
+          (...args) =>
+            loggerStorage.run(bodyLoggers.get(body) ?? log, () => call(...args))
+      )
     }
-    bodyLoggers.set(source, log)
+    bodyLoggers.set(body, log)
   }
 
   /**
@@ -1629,20 +1508,11 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       finishRequest(request, record, status, headers)
       return response
     }
-    // A client that leaves while the source waits would otherwise get no
-    // line until that wait settles, which may be never.
-    const onAbort = (): void => {
+    const finish = finishOnAbort(request, thrown => {
+      record.error ??= thrown
       finishRequest(request, record, status, headers)
-    }
-    request.signal.addEventListener('abort', onAbort, { once: true })
-    const finishOnEnd = (thrown?: unknown): void => {
-      request.signal.removeEventListener('abort', onAbort)
-      if (thrown !== undefined) {
-        record.error ??= thrown
-      }
-      finishRequest(request, record, status, headers)
-    }
-    const body = observeBody(reader, finishOnEnd)
+    })
+    const body = observeBody(reader, finish)
     return new Response(body, { headers, status, statusText })
   }
 
@@ -1816,16 +1686,19 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
         handled instanceof Response &&
         isLive(handled.headers, set.headers) &&
         holdsStoredBody(handled)
-      const sent = asStatusResponse(handled)?.response ?? handled
-      if (isOneTimeBody(sent) && !Object.isFrozen(sent)) {
-        followBody(request, record, sent)
+      const body = asStatusResponse(handled)?.response ?? handled
+      if (!isIterator(body)) {
         return
       }
-      // An iterator written by hand can answer several requests, so each gets
-      // a wrapper. Not inside `status()`: Elysia sends some of them as JSON.
-      const wrapped = wrapStream(request, record, handled)
-      if (wrapped !== undefined) {
-        return wrapped
+      if (isOneTimeBody(body) && Object.isExtensible(body)) {
+        followBody(request, record, body)
+        return
+      }
+      // Not inside `status()`: Elysia sends some of these as JSON.
+      if (body === handled) {
+        const own = ownIterator(body)
+        followBody(request, record, own)
+        return own
       }
     })
     .onError(({ request, error, route, set }) => {
