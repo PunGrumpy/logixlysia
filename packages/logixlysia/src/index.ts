@@ -22,6 +22,7 @@ import { platformWaitUntil } from './helpers/platform-wait-until'
 import {
   bodyOf,
   fileAnswer,
+  givenHeaders,
   holdsStoredBody,
   withoutPath
 } from './helpers/served-file'
@@ -446,26 +447,42 @@ const streamFailure = (thrown: unknown): unknown =>
 const responseStatus = (response: unknown, missing: number): number =>
   response instanceof Response ? response.status : missing
 
+/**
+ * What `set.headers` has under a name, given in lower case. An app can assign a
+ * `Headers` to it. Of two spellings Elysia puts the last on a `Response`.
+ */
+const writtenHeader = (
+  headers: ResponseSet['headers'] | Headers | undefined,
+  name: string
+): unknown =>
+  !headers || headers instanceof Headers
+    ? headers?.get(name)
+    : Object.entries(headers).findLast(
+        ([key]) => key.toLowerCase() === name
+      )?.[1]
+
 /** Set by the AI SDK's `toUIMessageStreamResponse()`. */
 const UI_MESSAGE_STREAM_HEADER = 'x-vercel-ai-ui-message-stream'
 
-/**
- * Whether a response with these headers is sent as a live stream of events.
- * Elysia adds what only `setHeaders` has.
- */
+/** What the client gets: Elysia adds what only `setHeaders` has. */
+const sentHeader = (
+  name: string,
+  headers: Headers,
+  setHeaders: ResponseSet['headers'] | Headers | undefined
+): unknown => headers.get(name) ?? writtenHeader(setHeaders, name)
+
+/** Whether a response with these headers is sent as a live stream of events. */
 const isLive = (
   headers: Headers,
-  setHeaders: ResponseSet['headers'] | Headers = {}
+  setHeaders?: ResponseSet['headers'] | Headers
 ): boolean => {
-  const sent = (name: string): unknown =>
-    headers.get(name) ??
-    (setHeaders instanceof Headers ? setHeaders.get(name) : setHeaders[name]) ??
-    undefined
-  const type = String(sent('content-type')).toLowerCase()
+  const type = String(
+    sentHeader('content-type', headers, setHeaders)
+  ).toLowerCase()
   return (
     type.startsWith('text/event-stream') ||
     type.startsWith('application/x-ndjson') ||
-    sent(UI_MESSAGE_STREAM_HEADER) !== undefined
+    Boolean(sentHeader(UI_MESSAGE_STREAM_HEADER, headers, setHeaders))
   )
 }
 
@@ -489,6 +506,46 @@ const liveStreamBody = (
   }
   const { body } = response
   return body && !body.locked ? body : undefined
+}
+
+/**
+ * Whether a handler returned a `Response` over a file or bytes that goes out as
+ * a stream of events. Elysia can build a new one from it, which has a stream.
+ */
+const isStoredEvents = (
+  returned: unknown,
+  setHeaders: ResponseSet['headers']
+): boolean => {
+  if (!(returned instanceof Response)) {
+    return false
+  }
+  const headers = givenHeaders(returned)
+  if (!isLive(headers, setHeaders) || !holdsStoredBody(returned)) {
+    return false
+  }
+  if (!headers.has('content-type')) {
+    returned.headers.delete('content-type')
+  }
+  return true
+}
+
+/**
+ * The headers of what a handler returned, before Elysia maps it. Next to a
+ * request id Elysia builds a new `Response`, which has the type that Bun picks
+ * for a file or a Blob only if it was read here. An app's own type goes first.
+ */
+const headersToMap = (
+  returned: unknown,
+  setHeaders: ResponseSet['headers']
+): Headers | undefined => {
+  if (!(returned instanceof Response)) {
+    return
+  }
+  const headers = givenHeaders(returned)
+  return headers.has('content-type') ||
+    writtenHeader(setHeaders, 'content-type')
+    ? headers
+    : returned.headers
 }
 
 /**
@@ -1381,7 +1438,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
   const finishWhenSettled = async (
     request: Request,
     record: RequestRecord,
-    set: { status?: number | string },
+    set: ResponseSet,
     pending: Promise<unknown>
   ): Promise<void> => {
     record.pendingHandler = pending
@@ -1395,7 +1452,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       const handled = await pending
       scopeBody(request, handled)
       status = resolveHandledStatus(set.status, handled)
-      headers = handled instanceof Response ? handled.headers : undefined
+      headers = headersToMap(handled, set.headers)
     } catch (error) {
       failure = error
     }
@@ -1407,6 +1464,39 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       record.error = failure
     }
     finishRequest(request, record, status, headers)
+  }
+
+  /** Closes a request the wrap did not see with what its handler returned. */
+  const finishReturned = (
+    request: Request,
+    record: RequestRecord,
+    set: ResponseSet,
+    returned: unknown
+  ): void => {
+    if (
+      process.versions.bun &&
+      record.requestId &&
+      returned instanceof Response &&
+      givenHeaders(returned).has('transfer-encoding') &&
+      isServed(request, record)
+    ) {
+      // The server sets this header itself. With it, and with the id in
+      // `set.headers`, Elysia reads the body as text and hides its failure,
+      // and before 1.4 that can take Bun down.
+      returned.headers.delete('transfer-encoding')
+    }
+    scopeBody(request, returned)
+    if (returned instanceof Promise) {
+      finishWhenSettled(request, record, set, returned)
+      return
+    }
+    finishUnwrapped(
+      request,
+      record,
+      set,
+      resolveHandledStatus(set.status, returned),
+      headersToMap(returned, set.headers)
+    )
   }
 
   const closeUnwrappedLater = (
@@ -1711,36 +1801,11 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       const record = openRecord(request)
       keepRequestIdHeader(record, set)
       if (!record.seenByWrap) {
-        if (
-          process.versions.bun &&
-          record.requestId &&
-          handled instanceof Response &&
-          isServed(request, record)
-        ) {
-          // The server sets this header itself. With it, and with the id in
-          // `set.headers`, Elysia reads the body as text and hides its failure,
-          // and before 1.4 that can take Bun down.
-          handled.headers.delete('transfer-encoding')
-        }
-        scopeBody(request, handled)
-        if (handled instanceof Promise) {
-          finishWhenSettled(request, record, set, handled)
-          return
-        }
-        finishUnwrapped(
-          request,
-          record,
-          set,
-          resolveHandledStatus(set.status, handled),
-          handled instanceof Response ? handled.headers : undefined
-        )
+        finishReturned(request, record, set, handled)
         return
       }
       record.returned = handled
-      record.returnedStored =
-        handled instanceof Response &&
-        isLive(handled.headers, set.headers) &&
-        holdsStoredBody(handled)
+      record.returnedStored = isStoredEvents(handled, set.headers)
       const body = asStatusResponse(handled)?.response ?? handled
       if (!isIterator(body)) {
         return

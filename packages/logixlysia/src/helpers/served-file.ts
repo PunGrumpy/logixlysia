@@ -57,6 +57,14 @@ export const bodyOf = (response: Response): 'none' | 'stored' | 'stream' => {
   }
 }
 
+/**
+ * The headers the app gave a `Response`, read off another one. Reading its own,
+ * or printing it, makes Bun write the type of a file or a Blob there, and
+ * Elysia prefers that to the type in `set.headers`.
+ */
+export const givenHeaders = (response: Response): Headers =>
+  process.versions.bun ? new Response(null, response).headers : response.headers
+
 /** A returned `Bun.file()`, `file()` or `status(code, file)`. */
 const fileOf = (
   returned: unknown
