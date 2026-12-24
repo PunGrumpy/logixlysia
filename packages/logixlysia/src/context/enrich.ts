@@ -7,6 +7,7 @@ import type {
 import { catchRejection, isThenable } from '../utils/hook'
 import { isRecord } from '../utils/is-record'
 import { createErrorReporter } from '../utils/report'
+import { copyFields } from '../utils/stack'
 import type { RequestContextStore } from './request-context'
 
 const reportEnricherError = createErrorReporter('enricher', 'enricher failed')
@@ -65,7 +66,7 @@ const runPhase = <TInput>(
       }
       // Copied first, so a field that throws when read is reported here; the
       // store would merge a placeholder for it.
-      contextStore.mergeContext(key, { ...fields })
+      contextStore.mergeContext(key, copyFields(fields))
     } catch (error) {
       reportEnricherError(error, onError)
     }

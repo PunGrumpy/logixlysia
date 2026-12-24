@@ -14,6 +14,15 @@ export const canReadStack = (error: ErrorFields): boolean =>
     read => typeof readOrUnserializable(read) !== 'symbol'
   )
 
+/**
+ * The enumerable fields of `value`. Not a spread: that lists the hidden fields
+ * of an error too, and then Bun 1.3 dies as `canReadStack` describes.
+ */
+export const copyFields = (value: object): Record<string, unknown> =>
+  Object.fromEntries(
+    Object.keys(value).map(key => [key, Reflect.get(value, key)])
+  )
+
 export const readStack = (error: ErrorFields): unknown =>
   canReadStack(error) ? error.stack : undefined
 

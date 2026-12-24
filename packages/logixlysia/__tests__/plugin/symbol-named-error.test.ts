@@ -96,3 +96,45 @@ test.concurrent.each(['name', 'message'])(
   },
   CHILD_PROCESS_TIMEOUT_MS
 )
+
+test.concurrent(
+  'an error whose name is a symbol can hold the fields of a line',
+  async () => {
+    const { exitCode, stdout } = await runScript(
+      `
+        import { Elysia } from 'elysia'
+        import { logixlysia } from './src'
+        import { createMemoryTransport } from './src/testing'
+        const failure = code =>
+          Object.assign(new Error('boom'), { [code]: 1, name: Symbol('declined') })
+        const memory = createMemoryTransport()
+        const app = new Elysia()
+          .use(logixlysia({
+            config: { enrichers: [() => failure('enriched')], transports: [memory] }
+          }))
+          .get('/', ({ log }) => {
+            log.error('declined', failure('logged'))
+            return 'ok'
+          })
+          .listen(0)
+        // The first copy of such an error throws, and the second ends Bun 1.3.
+        for (const path of ['/', '/']) {
+          await (await fetch(new URL(path, app.server.url))).text()
+        }
+        for (const { level, meta } of memory.records) {
+          console.log('context', level, Object.keys(meta.context).join())
+        }
+        process.exit(0)
+      `,
+      { cwd: packageRoot }
+    )
+    expect(exitCode).toBe(0)
+    expect(stdout.match(/^context .*/gmu)).toEqual([
+      'context ERROR enriched,logged',
+      'context INFO enriched',
+      'context ERROR enriched,logged',
+      'context INFO enriched'
+    ])
+  },
+  CHILD_PROCESS_TIMEOUT_MS
+)

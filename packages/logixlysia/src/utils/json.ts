@@ -1,3 +1,4 @@
+import { copyFields } from './stack'
 import {
   CIRCULAR_TEXT,
   DEPTH_TEXT,
@@ -62,10 +63,7 @@ export const firstErrors = (errors: unknown, budget: ErrorBudget): unknown => {
 const toJsonShape = (value: object, budget: ErrorBudget): object => {
   if (value instanceof Error) {
     const shape: Record<string, unknown> = {
-      // Not a spread, which lists the hidden fields too: see `canReadStack`.
-      ...Object.fromEntries(
-        Object.keys(value).map(key => [key, Reflect.get(value, key)])
-      ),
+      ...copyFields(value),
       message: value.message,
       name: value.name
     }

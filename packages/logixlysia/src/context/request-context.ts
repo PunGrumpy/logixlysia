@@ -1,5 +1,6 @@
 import { copyPlain } from '../utils/copy-plain'
 import { isRecord } from '../utils/is-record'
+import { copyFields } from '../utils/stack'
 import { UNSERIALIZABLE_TEXT } from '../utils/unserializable'
 
 export type ContextKey = Request | object
@@ -185,7 +186,7 @@ export const mergeLogDataContext = (
 ): Record<string, unknown> => {
   const { context } = data
   if (isRecord(context) && Object.keys(context).length > 0) {
-    const fields = isPlainObject(context) ? context : { ...context }
+    const fields = isPlainObject(context) ? context : copyFields(context)
     const merged = mergeValue(accumulated, fields, 0)
     return { ...data, context: merged }
   }
