@@ -137,6 +137,27 @@ describe('a returned streamed response', () => {
     expect(transport).toHaveBeenCalledTimes(1)
   })
 
+  test.each(['Text/Event-Stream', 'Application/X-NDJSON; charset=utf-8'])(
+    'a response of the type %s is held as well',
+    async type => {
+      const { options, transport } = createCaptureTransport()
+      const app = new Elysia().use(logixlysia(options)).get(
+        '/s',
+        () =>
+          new Response(chunked(['a', 'b'], 10), {
+            headers: { 'content-type': type }
+          })
+      )
+
+      const response = await app.handle(get('/s'))
+      expect(transport).not.toHaveBeenCalled()
+      expect(await response.text()).toBe('ab')
+      await waitFor(() => transport.mock.calls.length >= 1)
+
+      expect(transport).toHaveBeenCalledTimes(1)
+    }
+  )
+
   test('a body that fails is logged as an error with the status the client got', async () => {
     const { options, transport } = createCaptureTransport()
     const app = new Elysia()
