@@ -29,16 +29,24 @@ const script = `
   console.log(JSON.stringify({ asked, awaited }))
 `
 
-test.skipIf(!distReady || isElysia2)(
-  'the build makes Elysia do no more for a request than it needs',
-  () => {
-    const { stderr, stdout } = spawnSync([process.execPath, '-e', script], {
+const node = Bun.which('node')
+
+// Bun prints a function anew, with spaces. Node gives the text in the file.
+test
+  .skipIf(!distReady || isElysia2)
+  .each([
+    ['Bun', [process.execPath]],
+    ...(node ? [['Node', [node, '--input-type=module']] as const] : [])
+  ])(
+  'the build makes Elysia do no more for a request than it needs, %s',
+  (_runtime, command) => {
+    const { stderr, stdout } = spawnSync([...command, '-e', script], {
       cwd: packageRoot
     })
     expect(stderr.toString()).toBe('')
     expect(JSON.parse(stdout.toString())).toEqual({
       asked: ['set', 'route'],
-      awaited: ['transform 0']
+      awaited: []
     })
   },
   CHILD_PROCESS_TIMEOUT_MS

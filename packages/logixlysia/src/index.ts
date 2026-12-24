@@ -1221,6 +1221,15 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     return getRequestScopedLogger(request)
   }
 
+  const routeLogger = (
+    request: Request,
+    set: ResponseSet,
+    route: unknown
+  ): RequestScopedLogger => {
+    rememberRoute(openDispatch(request, set), route)
+    return getRequestScopedLogger(request)
+  }
+
   /**
    * Puts the request id on the headers object a handler assigned over the one
    * the id was written to, if the handler gave it none, and shows the id in one
@@ -1901,10 +1910,9 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     // merged global hook, which would remove the per-module derive below.
     .use(
       new Elysia({ name: 'Logixlysia/log' })
-        .derive(({ request, route, set }) => {
-          rememberRoute(openDispatch(request, set), route)
-          return { log: getRequestScopedLogger(request) }
-        })
+        .derive(({ request, route, set }) => ({
+          log: routeLogger(request, set, route)
+        }))
         .as('global')
     )
     .derive(({ request, set }) => ({ log: openLogger(request, set) }))
