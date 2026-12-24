@@ -7,6 +7,7 @@ import type { MemoryTransport } from '../../src/testing'
 import { spyConsole } from '../_helpers/console'
 import { Cursor } from '../_helpers/cursor'
 import { layouts } from '../_helpers/layouts'
+import { readingHooks } from '../_helpers/reading-hooks'
 import { seededRandom } from '../_helpers/seeded'
 import { sleep } from '../_helpers/sleep'
 import { waitFor } from '../_helpers/wait-for'
@@ -19,19 +20,6 @@ const logTo = (transport: MemoryTransport) =>
       useTransportsOnly: true
     }
   })
-
-/**
- * Hooks that read what those of the plugin read. Elysia treats a body as the
- * hooks of the app ask for: 2.x gives one that reads it a copy of the stream.
- */
-const readingHooks = (): AnyElysia =>
-  new Elysia()
-    .onAfterHandle({ as: 'global' }, ({ response, responseValue, set }) => {
-      expect([response, responseValue, set]).toHaveLength(3)
-    })
-    .onAfterResponse({ as: 'global' }, ({ response, responseValue, set }) => {
-      expect([response, responseValue, set]).toHaveLength(3)
-    })
 
 let consoleSpy: ReturnType<typeof spyConsole>
 

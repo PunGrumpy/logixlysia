@@ -354,6 +354,10 @@ const withRequestIdHeader = (
     // What Elysia builds from a stamped one has the id of an earlier request.
     if (!stamped.has(shared.returned as object)) {
       if (response.headers.has(header)) {
+        // Elysia wrote it there, when `set.headers` shows it.
+        if (response.headers.get(header) === `${id}`) {
+          stamped.add(response)
+        }
         return response
       }
       if (!isMadeAnew(record, response) && bodyOf(response) === 'none') {

@@ -8,6 +8,7 @@ import { createMemoryTransport } from '../../src/testing'
 import { spyConsole } from '../_helpers/console'
 import { isElysia2 } from '../_helpers/elysia'
 import { layouts } from '../_helpers/layouts'
+import { readingHooks } from '../_helpers/reading-hooks'
 import { seededRandom } from '../_helpers/seeded'
 import { createTempDir, removeTempDir } from '../_helpers/tmp'
 
@@ -182,6 +183,9 @@ const answersOf = (app: AnyElysia) =>
     })
   )
 
+/** What another plugin wrote into `set.headers`. */
+const OTHER_HEADERS = [{}, { 'access-control-allow-origin': '*' }]
+
 describe('with a request id the client gets the answer of the app', () => {
   let consoleSpy: ReturnType<typeof spyConsole>
 
@@ -223,23 +227,41 @@ describe('with a request id the client gets the answer of the app', () => {
     }
   })
 
-  test.each(wrapped)(
-    'from another route of the app, %s',
-    async (_layout, build) => {
+  test.each(
+    wrapped.flatMap(([layout, build]) =>
+      OTHER_HEADERS.map(others => [layout, others, build] as const)
+    )
+  )(
+    'from another route of the app, %s, next to %j',
+    async (_layout, others, build) => {
       const start = (plugin: () => AnyElysia) => {
         const app: AnyElysia = build({
-          before: outer => outer,
+          before: outer =>
+            outer.onRequest(({ set }) => {
+              Object.assign(set.headers, others)
+            }),
           plugin,
           routes: routes => relay(routes, answer, () => app)
         })
         return app.listen(0)
       }
-      const bare = start(() => new Elysia())
+      const bare = start(readingHooks)
       const logged = start(createPlugin().plugin)
+      // Next to another header Elysia alone reads a proxied image as text, and
+      // drops the type of a file.
+      const isIntact = ({ name }: { name: string }) =>
+        Object.keys(others).length === 0 ||
+        !/a proxied image$|a Response over a file$/u.test(name)
       try {
         const expected = await answersOf(bare)
-        expect(await answersOf(logged)).toEqual(
-          expected.map(sent => ({ ...sent, id: `r${sent.index}` }))
+        const answers = await answersOf(logged)
+        expect(answers.map(({ id }) => id)).toEqual(
+          expected.map(({ index }) => `r${index}`)
+        )
+        expect(answers.filter(isIntact)).toEqual(
+          expected
+            .filter(isIntact)
+            .map(sent => ({ ...sent, id: `r${sent.index}` }))
         )
       } finally {
         await Promise.all([bare.stop(true), logged.stop(true)])
@@ -271,9 +293,7 @@ describe('with a request id the client gets the answer of the app', () => {
   // once another plugin has set a header.
   test.each(
     layouts.flatMap(([layout, build]) =>
-      [{}, { 'access-control-allow-origin': '*' }].map(
-        headers => [layout, headers, build] as const
-      )
+      OTHER_HEADERS.map(others => [layout, others, build] as const)
     )
   )('a proxied image, %s, next to %j', async (_layout, others, build) => {
     const app = build({
