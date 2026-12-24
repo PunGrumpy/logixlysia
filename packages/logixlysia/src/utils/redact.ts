@@ -1222,9 +1222,7 @@ const redactUrl = (href: string, rules?: RedactRules): string => {
       .join('/')
     // The path of a URL such as `mailto:` is opaque and has no working setter.
     const isOpaque = pathname !== url.pathname && !url.pathname.startsWith('/')
-    if (pathname !== url.pathname && !isOpaque) {
-      url.pathname = pathname
-    }
+    url.pathname = pathname
     // Assigning `search` re-serializes the query, so do it only when a value
     // changed. The values are decoded here, so patterns never run against
     // percent-encoded text.
@@ -1542,7 +1540,7 @@ class Walk {
    */
   #errorText(text: string): string {
     const framesAt = text.indexOf(FRAMES_START)
-    const name = framesAt === -1 ? null : ERROR_NAME_REGEX.exec(text)
+    const name = ERROR_NAME_REGEX.exec(text)
     if (
       name === null ||
       name[0].length > framesAt ||
@@ -1591,8 +1589,7 @@ class Walk {
       return redactSearchParams(value, this.#rules)
     }
     if (value instanceof URL) {
-      const redacted = redactUrl(value.href, this.#rules)
-      return URL.canParse(redacted) ? new URL(redacted) : REDACTED_TEXT
+      return new URL(redactUrl(value.href, this.#rules))
     }
     if (value instanceof Map) {
       return new Map(
@@ -1687,7 +1684,6 @@ class Walk {
       // A record is returned uncopied when nothing in it changes, so a sink
       // reads a getter again: one that gave `null` here could give a secret then.
       if (
-        redacted === value &&
         holdsNoSecret(value) &&
         readKeyName(key).isSensitive &&
         isAccessor(record, key)
