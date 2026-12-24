@@ -38,7 +38,7 @@ const appOf = (
 const cookiesOf = (headers: ResponseHeaders): unknown[] =>
   [headers['set-cookie'] ?? []].flat()
 
-const NAMES = ['x-cache', 'vary', 'etag', 'x-own']
+const NAMES = ['x-cache', 'vary', 'etag', 'x-own', 'x-request-id']
 
 const describeHeaders = (
   valueOf: (name: string) => unknown,
@@ -52,17 +52,22 @@ const describeHeaders = (
 /** Every answer whose enricher read other headers than the client got. */
 const faultsOf = async (
   build: Build,
-  answers: [string, Answer][]
+  answers: [string, Answer][],
+  requestId: boolean
 ): Promise<string[]> => {
   const enricher = {
     response: ({ headers }: EnricherResponseInput) => ({
       read: describeHeaders(name => headers[name], cookiesOf(headers))
     })
   }
-  const { app, memory } = appOf(build, [enricher], module =>
-    module.get('/:index', ({ params, set }) =>
-      answers[Number(params.index)]?.[1](set)
-    )
+  const { app, memory } = appOf(
+    build,
+    [enricher],
+    module =>
+      module.get('/:index', ({ params, set }) =>
+        answers[Number(params.index)]?.[1](set)
+      ),
+    requestId
   )
   const faults = await Promise.all(
     answers.map(async ([answer], index) => {
@@ -193,6 +198,11 @@ const STREAMS: Record<string, () => unknown> = {
   }
 }
 
+const withAndWithoutId = layouts.flatMap(([layout, build]) => [
+  [layout, 'no request id', build, false] as const,
+  [layout, 'a request id', build, true] as const
+])
+
 /** The layouts in which the plugin sees the response that goes out. */
 const wrapped = layouts.filter(([layout]) =>
   ['nested module', 'root', 'two plugins'].includes(layout)
@@ -242,22 +252,22 @@ describe('the response headers an enricher reads', () => {
     }
   )
 
-  test.each(layouts)(
-    'are the ones the client gets (%s)',
-    async (_layout, build) => {
-      expect(await faultsOf(build, pinned)).toEqual([])
+  test.each(withAndWithoutId)(
+    'are the ones the client gets (%s, %s)',
+    async (_layout, _name, build, requestId) => {
+      expect(await faultsOf(build, pinned, requestId)).toEqual([])
     }
   )
 
-  test.each(layouts)(
-    'are the ones the client gets, whatever the handler wrote (seeded, %s)',
-    async (_layout, build) => {
+  test.each(withAndWithoutId)(
+    'are the ones the client gets, whatever the handler wrote (seeded, %s, %s)',
+    async (_layout, _name, build, requestId) => {
       const answers = Array.from(
         { length: 200 },
         (_, seed): [string, Answer] => [`seed ${seed}`, seeded(seed)]
       )
 
-      expect(await faultsOf(build, answers)).toEqual([])
+      expect(await faultsOf(build, answers, requestId)).toEqual([])
     }
   )
 

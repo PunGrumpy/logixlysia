@@ -820,8 +820,14 @@ const readableResponseHeaders = (
   const cookies = responseHeaders?.getSetCookie() ?? []
   const hasOwnCookies = cookies.length > 0
   try {
+    // The request id can be a property that is not enumerable.
     const written: Iterable<[string, unknown]> =
-      setHeaders instanceof Headers ? setHeaders : Object.entries(setHeaders)
+      setHeaders instanceof Headers
+        ? setHeaders
+        : Object.getOwnPropertyNames(setHeaders).map(name => [
+            name,
+            Reflect.get(setHeaders, name)
+          ])
     for (const [name, value] of written) {
       const key = name.toLowerCase()
       if (key === 'set-cookie') {
