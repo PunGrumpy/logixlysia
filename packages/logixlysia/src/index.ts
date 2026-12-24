@@ -44,7 +44,8 @@ import {
   getStatusCode,
   asStatusResponse,
   isStatusResponse,
-  levelForStatus
+  levelForStatus,
+  unwrapStatus
 } from './helpers/status'
 import type {
   LogFields,
@@ -86,7 +87,6 @@ import { createErrorReporter, reportFormatError } from './utils/report'
 import { parseRequestUrlOnce } from './utils/request-url'
 import { settle } from './utils/settle'
 import { syntheticRequest } from './utils/synthetic-request'
-import { readKey } from './utils/unserializable'
 import { createWsHandlerWrapper, isLoggedFailure } from './websocket/wrap-ws'
 
 /**
@@ -278,25 +278,36 @@ const addRequestIdHeader = (
   )
 }
 
-/** What Elysia makes a `Response` of, for one request alone. */
-const PLAIN_ANSWERS = new Set<unknown>([Array, Object])
+/** In place of what Elysia made an answer of, when no hook of ours saw that. */
+const UNSEEN = Symbol('unseen')
+
+/** What Elysia made the answer of, out of the `status()` it can be in. */
+const answeredWith = ({ context }: SharedRequest): unknown =>
+  // The answer to an error is not in there.
+  context === undefined || context.error !== undefined
+    ? UNSEEN
+    : unwrapStatus(context.responseValue)
+
+/** What a promise gave. One that is still open is not what Elysia sent. */
+const peek = async (promise: Promise<unknown>): Promise<unknown> => {
+  try {
+    return unwrapStatus(await Promise.race([promise, UNSEEN]))
+  } catch {
+    return UNSEEN
+  }
+}
 
 /**
- * Whether Elysia made `response` from the plain value or the stream a handler
- * returned. A later hook can answer with a `Response` of its own. One without a
- * body hardly ever has the status of `set`, nor the type that Elysia gives.
+ * Whether Elysia makes a new `Response` of `answered` for each request. A look
+ * at the body can tell this too, but on Bun it can take longer than all else
+ * the id needs.
  */
-const isMadeAnew = (
-  { shared: { returned, set } }: RequestRecord,
-  response: Response
-): boolean =>
-  (returned instanceof ReadableStream ||
-    isIterator(returned) ||
-    ((typeof returned === 'string' ||
-      (isObject(returned) &&
-        PLAIN_ANSWERS.has(readKey(returned, 'constructor')))) &&
-      response.headers.has('content-type'))) &&
-  response.status === resolveHandledStatus(set?.status)
+const isMadeAnew = (answered: unknown): boolean =>
+  answered !== UNSEEN &&
+  (Object(answered) !== answered ||
+    answered instanceof Blob ||
+    answered instanceof ReadableStream ||
+    isIterator(answered))
 
 /**
  * Puts the request id on the response when `set.headers` hides it. With a header
@@ -312,11 +323,11 @@ const isMadeAnew = (
  * sent again, or the app got it from its own `handle()`.
  */
 const withRequestIdHeader = (
-  record: RequestRecord,
+  { requestId, setHeaders }: RequestRecord,
+  answered: unknown,
   response: unknown,
   stamped: WeakSet<object>
 ): unknown => {
-  const { requestId, setHeaders, shared } = record
   const id = requestId && setHeaders?.[requestId.header]
   if (!requestId || id === undefined || !(response instanceof Response)) {
     return response
@@ -332,7 +343,7 @@ const withRequestIdHeader = (
       return stamp(bodyOf(response) === 'stream' ? response : response.clone())
     }
     // What Elysia builds from a stamped one has the id of an earlier request.
-    if (!stamped.has(shared.returned as object)) {
+    if (!stamped.has(answered as object)) {
       if (response.headers.has(header)) {
         // Elysia wrote it there, when `set.headers` shows it.
         if (response.headers.get(header) === `${id}`) {
@@ -340,7 +351,7 @@ const withRequestIdHeader = (
         }
         return response
       }
-      if (!isMadeAnew(record, response) && bodyOf(response) === 'none') {
+      if (!isMadeAnew(answered) && bodyOf(response) === 'none') {
         return stamp(new Response(null, response))
       }
     }
@@ -364,14 +375,13 @@ const dropTransferEncoding = (
   { headers }: ResponseSet,
   returned: unknown
 ): void => {
-  const answer = asStatusResponse(returned)?.response ?? returned
   if (
     process.versions.bun &&
-    answer instanceof Response &&
+    returned instanceof Response &&
     (headers instanceof Headers || Object.keys(headers ?? {}).length > 0) &&
-    givenHeaders(answer).has('transfer-encoding')
+    givenHeaders(returned).has('transfer-encoding')
   ) {
-    answer.headers.delete('transfer-encoding')
+    returned.headers.delete('transfer-encoding')
   }
 }
 
@@ -384,9 +394,8 @@ const readyAnswer = (
   if (requestId) {
     dropTransferEncoding(set, returned)
   }
-  if (shared.wrapper) {
-    shared.returned = returned
-    shared.returnedStored = isStoredEvents(returned, set.headers)
+  if (shared.wrapper && isStoredEvents(returned, set.headers)) {
+    storedEvents.add(returned as Response)
   }
 }
 
@@ -396,15 +405,20 @@ const readyLater = async (
   set: ResponseSet,
   pending: Promise<unknown>
 ): Promise<void> => {
-  const { shared } = record
   try {
-    const returned = await pending
-    // A later hook can have answered before the promise settled.
-    if (!shared.wrapper || shared.returned === pending) {
-      readyAnswer(record, set, returned)
-    }
+    readyAnswer(record, set, unwrapStatus(await pending))
   } catch {
     // Elysia answers for a handler that failed.
+  }
+}
+
+/** Lets the wrap see later what Elysia made the answer of. */
+const keepContext = (
+  { shared }: RequestRecord,
+  { context }: Pick<SharedRequest, 'context'>
+): void => {
+  if (shared.wrapper) {
+    shared.context = context
   }
 }
 
@@ -558,6 +572,12 @@ const writtenHeader = (
 /** Set by the AI SDK's `toUIMessageStreamResponse()`. */
 const UI_MESSAGE_STREAM_HEADER = 'x-vercel-ai-ui-message-stream'
 
+/**
+ * Every `Response` over a file or bytes that a handler returned as a stream of
+ * events. Elysia can build a new one from it, which has a stream.
+ */
+const storedEvents = new WeakSet<Response>()
+
 /** What the client gets: Elysia adds what only `setHeaders` has. */
 const sentHeader = (
   name: string,
@@ -590,12 +610,14 @@ const isLive = (
  */
 const liveStreamBody = (
   response: Response,
-  mayIterate: boolean
+  mayIterate: boolean,
+  answered: unknown
 ): ReadableStream<Uint8Array> | undefined => {
   const { headers } = response
   if (
     headers.has('content-encoding') ||
     !(mayIterate || isLive(headers)) ||
+    storedEvents.has(answered as Response) ||
     holdsStoredBody(response)
   ) {
     return
@@ -611,10 +633,7 @@ const liveStreamBody = (
 const isIterated = (response: unknown): boolean =>
   !(response instanceof Response) || response.headers.has('transfer-encoding')
 
-/**
- * Whether a handler returned a `Response` over a file or bytes that goes out as
- * a stream of events. Elysia can build a new one from it, which has a stream.
- */
+/** Whether what a handler returned belongs in `storedEvents`. */
 const isStoredEvents = (
   returned: unknown,
   setHeaders: ResponseSet['headers']
@@ -1523,6 +1542,17 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     })
   }
 
+  /** The same for an iterator of the app, which keeps its own methods. */
+  const followOwn = (
+    request: Request,
+    record: RequestRecord,
+    body: BodyIterator
+  ): object => {
+    const own = ownIterator(body)
+    followBody(request, record, own)
+    return own
+  }
+
   /**
    * Keeps the body of a generator in its request's logger scope, which the
    * hooks leave when they write the line. They cannot return a wrapper for
@@ -1534,7 +1564,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     record: RequestRecord,
     handled: unknown
   ): void => {
-    const body = asStatusResponse(handled)?.response ?? handled
+    const body = unwrapStatus(handled)
     if (!useAsyncLocalStorage || !isIterator(body)) {
       return
     }
@@ -1791,13 +1821,16 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       record.seenByWrap = true
       shared.wrapper = instance
       const respond = async (): Promise<unknown> => {
+        let answered: unknown
         let response: unknown
         try {
-          response = withRequestIdHeader(
-            record,
-            await inner(request, server, shared),
-            stamped
-          )
+          response = await inner(request, server, shared)
+          // The first hook can have given the record to another wrap's dispatch.
+          answered = answeredWith(record.shared)
+          if (answered instanceof Promise) {
+            answered = await peek(answered)
+          }
+          response = withRequestIdHeader(record, answered, response, stamped)
         } catch (error) {
           // Elysia rejects when mapping an error throws again (a cookie it
           // cannot serialize, say), and the server then answers 500.
@@ -1805,9 +1838,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
           finishRequest(request, record, SERVER_ERROR_STATUS)
           throw error
         }
-        // The first hook can have given the record to another wrap's dispatch.
-        const { returned, returnedStored } = record.shared
-        record.shared.returned = undefined
+        record.shared.context = undefined
         // The runtime neither reads nor cancels the body of a HEAD response, so
         // waiting for its end would leave the request without a line. Bun 1.3
         // does the same once the client has left.
@@ -1826,8 +1857,8 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
         }
         // Elysia 2 hands an `sse()` body over before its first pull, and a
         // later hook can have put another body in the place of that one.
-        if (sendsBody && response instanceof Response && !returnedStored) {
-          const live = liveStreamBody(response, isPulled)
+        if (sendsBody && response instanceof Response) {
+          const live = liveStreamBody(response, isPulled, answered)
           if (live) {
             return finishWhenBodyEnds(request, record, response, live)
           }
@@ -1836,7 +1867,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
           record.error === undefined
             ? fileAnswer(
                 request,
-                returned,
+                answered,
                 response,
                 options.config?.autoRedact === true
               )
@@ -1927,21 +1958,25 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
         })
       }
     })
-    .onAfterHandle(({ request, response, responseValue, set, store }) => {
+    .onAfterHandle(context => {
+      const { request, response, responseValue, set, store } = context
       // Elysia 2 fills only `responseValue`, and 1.x with `aot: false` only
       // `response`.
       const handled = responseValue ?? response
+      const body = unwrapStatus(handled)
       const record = recordOf(request, set, store)
       keepRequestIdHeader(record, set)
-      readyAnswer(record, set, handled)
-      if (handled instanceof Promise) {
-        readyLater(record, set, handled)
+      // Elysia lets a hook that calls something with its context have all of
+      // it, a parsed body too. It goes by the text and does not see this.
+      keepContext(record, { context })
+      readyAnswer(record, set, body)
+      if (body instanceof Promise) {
+        readyLater(record, set, body)
       }
       if (!record.seenByWrap) {
         finishReturned(request, record, set, handled)
         return
       }
-      const body = asStatusResponse(handled)?.response ?? handled
       if (!isIterator(body)) {
         return
       }
@@ -1949,13 +1984,9 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
         followBody(request, record, body)
         return
       }
-      // Not inside `status()`: Elysia sends some of these as JSON.
-      if (body === handled) {
-        const own = ownIterator(body)
-        record.shared.returned = own
-        followBody(request, record, own)
-        return own
-      }
+      // Not inside `status()`: Elysia sends some of these as JSON. It would
+      // wait for this hook if a call came right after `return`.
+      return body === handled ? followOwn(request, record, body) : undefined
     })
     .onError(({ request, error, route, set, store }) => {
       // The socket's hook wrote a line for it. The upgrade did not fail, and

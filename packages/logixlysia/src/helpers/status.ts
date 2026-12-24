@@ -62,6 +62,10 @@ export const asStatusResponse = (
   }
 }
 
+/** What a `status()` result holds, or the value itself. */
+export const unwrapStatus = (value: unknown): unknown =>
+  asStatusResponse(value)?.response ?? value
+
 export const isStatusResponse = (value: unknown): boolean =>
   asStatusResponse(value) !== undefined
 

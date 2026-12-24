@@ -55,6 +55,8 @@ export interface SharedRequest {
    * which has one of its own.
    */
   callerLogger?: WeakRef<RequestScopedLogger> | null
+  /** What its hooks get. Elysia keeps in there what it makes the answer of. */
+  context?: { readonly error?: unknown; readonly responseValue?: unknown }
   /**
    * Those of the same Request that started while this went on: the last one of
    * each app, under every instance on that app.
@@ -74,10 +76,6 @@ export interface SharedRequest {
   readonly records: Record<string, InstanceRecord>
   /** One for each header name. */
   requestIds?: ChosenRequestId[]
-  /** What the handler returned, which a wrap cannot read off the response. */
-  returned?: unknown
-  /** It is a `Response` with a stored body, sent as a stream of events. */
-  returnedStored?: boolean
   /** The pattern Elysia matched. */
   route?: string
   /** Known from the first hook on. */
@@ -108,6 +106,7 @@ const overlaps = new AsyncLocalStorage<{
 const createShared = (outer?: SharedRequest): SharedRequest => ({
   answer: undefined,
   callerLogger: undefined,
+  context: undefined,
   inners: undefined,
   instances: undefined,
   isDiscarded: false,
@@ -117,8 +116,6 @@ const createShared = (outer?: SharedRequest): SharedRequest => ({
   owner: undefined,
   records: {},
   requestIds: undefined,
-  returned: undefined,
-  returnedStored: undefined,
   route: undefined,
   set: undefined,
   startedAt: process.hrtime.bigint(),

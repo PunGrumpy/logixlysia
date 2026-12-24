@@ -1,7 +1,6 @@
 import { accessSync, constants, statSync } from 'node:fs'
 import { isErrored, isReadable } from 'node:stream'
 import type { ReadableStream as NodeStream } from 'node:stream/web'
-import { asStatusResponse } from './status'
 
 const [bunMajor = 0, bunMinor = 0] = (process.versions.bun ?? '')
   .split('.')
@@ -71,11 +70,10 @@ export const bodyOf = (response: Response): 'none' | 'stored' | 'stream' => {
 export const givenHeaders = (response: Response): Headers =>
   process.versions.bun ? new Response(null, response).headers : response.headers
 
-/** A returned `Bun.file()`, `file()` or `status(code, file)`. */
+/** An answered `Bun.file()` or `file()`. */
 const fileOf = (
-  returned: unknown
+  answer: unknown
 ): (Blob & { readonly name?: string }) | undefined => {
-  const answer = asStatusResponse(returned)?.response ?? returned
   const file =
     (answer as object | null)?.constructor?.name === 'ElysiaFile'
       ? (answer as { value?: unknown }).value

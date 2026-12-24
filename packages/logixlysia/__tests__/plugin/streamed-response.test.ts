@@ -1,7 +1,9 @@
 import { describe, expect, mock, spyOn, test } from 'bun:test'
 import { Elysia } from 'elysia'
+import type { AnyElysia } from 'elysia'
 import { logixlysia } from '../../src'
 import type { Options } from '../../src/interfaces'
+import { laterTurns } from '../_helpers/later-turns'
 import { neverSettles } from '../_helpers/never-settles'
 import { sleep } from '../_helpers/sleep'
 import { waitFor } from '../_helpers/wait-for'
@@ -69,6 +71,11 @@ const chunked = (
 
 const eventStream = (body: ReadableStream<Uint8Array>): Response =>
   new Response(body, { headers: { 'content-type': 'text/event-stream' } })
+
+const storedEvents = (): Response =>
+  new Response('data: a\n\n', {
+    headers: { 'content-type': 'text/event-stream' }
+  })
 
 const get = (path: string, signal?: AbortSignal): Request =>
   new Request(`http://localhost${path}`, { signal })
@@ -387,6 +394,37 @@ describe('a returned streamed response', () => {
     expect(level).toBe('ERROR')
     expect(meta.error?.message).toBe('mid')
   })
+
+  test.each<[string, (app: AnyElysia) => AnyElysia]>([
+    ['a stored one', app => app.get('/s', storedEvents)],
+    [
+      'the promise of a stored one',
+      // Elysia does not wait for a call it finds behind a condition.
+      app =>
+        app.get('/s', ({ query }) =>
+          query.none ? 'none' : Promise.resolve(storedEvents())
+        )
+    ]
+  ])(
+    'an event stream that a hook sends in place of %s is logged when it ends',
+    async (_name, route) => {
+      const { options, transport } = createCaptureTransport()
+      const app = route(
+        new Elysia().use(logixlysia(options)).onAfterHandle(async () => {
+          // By then the promise has settled.
+          await laterTurns()
+          return eventStream(chunked(['data: b\n\n'], 1))
+        })
+      )
+
+      const response = await app.handle(get('/s'))
+      expect(transport).not.toHaveBeenCalled()
+      expect(await response.text()).toBe('data: b\n\n')
+      await waitFor(() => transport.mock.calls.length >= 1)
+
+      expect(transport).toHaveBeenCalledTimes(1)
+    }
+  )
 
   test('an encoded event stream is logged at once', async () => {
     const { options, transport } = createCaptureTransport()

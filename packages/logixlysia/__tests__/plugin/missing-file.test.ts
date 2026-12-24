@@ -34,7 +34,7 @@ interface Answer {
 // fails on the error Bun reports for a file it cannot open.
 const serverScript = `
   import { rmSync, writeFileSync } from 'node:fs'
-  import { Elysia, file } from 'elysia'
+  import { Elysia, file, status } from 'elysia'
   import { logixlysia } from './src'
   import { createMemoryTransport } from './src/testing'
 
@@ -45,6 +45,7 @@ const serverScript = `
     await Bun.sleep(1)
     return missing()
   }
+  const loadFound = async () => status(200, await load())
   const renamed = (name, to) => () => {
     const opened = Bun.file(at(name))
     opened.name = to
@@ -68,6 +69,7 @@ const serverScript = `
     '/status-404': [({ status }) => status(404, missing())],
     '/async': [async () => await load()],
     '/unawaited': [({ query }) => query.none ? 'none' : load()],
+    '/unawaited-status': [({ query }) => query.none ? 'none' : loadFound()],
     '/ndjson': [({ set }) => {
       set.headers['content-type'] = 'application/x-ndjson'
       return missing()
@@ -188,6 +190,7 @@ describe('a file returned by a route', () => {
     ['/status-404', 'ENOENT', 'missing.txt'],
     ['/async', 'ENOENT', 'missing.txt'],
     ['/unawaited', 'ENOENT', 'missing.txt'],
+    ['/unawaited-status', 'ENOENT', 'missing.txt'],
     ['/ndjson', 'ENOENT', 'missing.txt'],
     ['/shared-deleted', 'ENOENT', 'shared.txt'],
     ['/hook-keeps', 'ENOENT', 'missing.txt']

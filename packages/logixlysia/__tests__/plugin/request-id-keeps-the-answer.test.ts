@@ -7,7 +7,9 @@ import { logixlysia } from '../../src'
 import { createMemoryTransport } from '../../src/testing'
 import { spyConsole } from '../_helpers/console'
 import { isElysia2 } from '../_helpers/elysia'
+import { laterTurns } from '../_helpers/later-turns'
 import { layouts } from '../_helpers/layouts'
+import { neverSettles } from '../_helpers/never-settles'
 import { readingHooks } from '../_helpers/reading-hooks'
 import { seededRandom } from '../_helpers/seeded'
 import { createTempDir, removeTempDir } from '../_helpers/tmp'
@@ -140,6 +142,36 @@ const SENDERS: Record<
   onRequest: (app, response) => app.onRequest(() => response).get('/', () => '')
 }
 
+/** The hooks that can answer in the place of what a handler returned. */
+const REPLACERS: Record<
+  string,
+  (app: AnyElysia, response: Response) => AnyElysia
+> = {
+  afterHandle: (app, response) => app.onAfterHandle(() => response),
+  // Elysia does not wait for a call it finds behind a condition.
+  'afterHandle, in a promise': (app, response) =>
+    app.onAfterHandle(({ request }) =>
+      request.body ? undefined : Promise.resolve(response)
+    ),
+  mapResponse: (app, response) => app.mapResponse(() => response),
+  'onError, after a hook that fails': (app, response) =>
+    app
+      .onAfterHandle(() => {
+        throw new Error('answered by the hook')
+      })
+      .onError(({ set }) => {
+        set.status = 200
+        return response
+      })
+}
+
+/** The hooks that can answer with what the app sends for another route. */
+const RELAYS: Record<string, (app: AnyElysia, hook: never) => AnyElysia> = {
+  afterHandle: (app, hook) => app.onAfterHandle(hook),
+  beforeHandle: (app, hook) => app.onBeforeHandle(hook),
+  mapResponse: (app, hook) => app.mapResponse(hook)
+}
+
 /** Elysia runs these through the wrap of the plugin, which sees the answer. */
 const wrapped = layouts.filter(
   ([layout]) => !['aot: false', 'group', 'guard'].includes(layout)
@@ -266,6 +298,38 @@ describe('with a request id the client gets the answer of the app', () => {
       } finally {
         await Promise.all([bare.stop(true), logged.stop(true)])
       }
+    }
+  )
+
+  test.each(
+    wrapped.flatMap(([layout, build]) =>
+      Object.entries(RELAYS).flatMap(([hook, add]) =>
+        OTHER_HEADERS.map(others => [hook, layout, others, build, add] as const)
+      )
+    )
+  )(
+    'from another route of the app through %s, %s, next to %j',
+    async (_hook, _layout, others, build, add) => {
+      const askOther = ({ request }: { request: Request }) =>
+        request.url.endsWith('/other')
+          ? undefined
+          : app.handle(new Request('http://localhost/other'))
+      const app: AnyElysia = build({
+        before: outer =>
+          outer.onRequest(({ set }) => {
+            Object.assign(set.headers, others)
+          }),
+        plugin: createPlugin().plugin,
+        routes: routes =>
+          add(routes, askOther as never)
+            .get('/', () => '')
+            .get('/other', () => 'other')
+      })
+      const response = await app.handle(
+        new Request('http://localhost/', { headers: { 'x-request-id': 'r0' } })
+      )
+      expect(await response.text()).toBe('other')
+      expect(response.headers.get('x-request-id')).toBe('r0')
     }
   )
 
@@ -461,6 +525,76 @@ describe('with a request id the client gets the answer of the app', () => {
       })
       expect(answers).toEqual(ids)
     })
+
+    test.each(
+      wrapped.flatMap(([layout, build]) =>
+        Object.entries(REPLACERS).flatMap(([hook, answerWith]) =>
+          ['text', 5, undefined, { a: 1 }].map(
+            value => [hook, value, layout, build, answerWith] as const
+          )
+        )
+      )
+    )(
+      'from %s in the place of %p, looking like what Elysia makes, %s',
+      async (_hook, value, _layout, build, answerWith) => {
+        const kept = new Response()
+        const app = build({
+          before: outer =>
+            outer.onRequest(({ request, set }) => {
+              if (isCrossOrigin(request)) {
+                set.headers['access-control-allow-origin'] = '*'
+              }
+            }),
+          plugin: createPlugin().plugin,
+          routes: routed => answerWith(routed, kept).get('/', () => value)
+        })
+        const sent = Array.from({ length: 6 }, (_, index) => `r${index}`)
+        const answers = await Array.fromAsync(sent, async (id, index) => {
+          const { headers } = await app.handle(
+            new Request('http://localhost/', {
+              headers: {
+                'x-request-id': id,
+                ...(index % 3 > 0 && { origin: 'http://localhost' })
+              }
+            })
+          )
+          return headers.get('x-request-id')
+        })
+        expect(answers).toEqual(sent)
+      }
+    )
+
+    test.each([
+      ['hangs', neverSettles],
+      ['fails', () => Promise.reject(new Error('gone'))]
+    ])(
+      'from a plugin that answers for a handler whose promise %s',
+      async (_name, pending) => {
+        const kept = new Response(null, { status: 503 })
+        const answering =
+          (answerOf: (request: Request, server: unknown) => unknown) =>
+          async (request: Request, server: unknown): Promise<unknown> => {
+            try {
+              return await Promise.race([
+                answerOf(request, server),
+                laterTurns().then(() => kept)
+              ])
+            } catch {
+              return kept
+            }
+          }
+        const plugin = createPlugin().plugin()
+        // It has to answer inside the wrap of the plugin, and Elysia 2 nests
+        // wraps the other way round.
+        const app = isElysia2
+          ? new Elysia().use(plugin).wrap(answering)
+          : new Elysia().wrap(answering).use(plugin)
+        // Elysia does not wait for a promise it finds behind a condition.
+        app.get('/', ({ query }) => (query.none ? 'none' : pending()))
+        expect(await askAll(app.handle, 'http://localhost/')).toEqual(ids)
+        expect([...kept.headers]).toEqual([])
+      }
+    )
 
     test.each([
       ['the id of its request', {}, ids],
