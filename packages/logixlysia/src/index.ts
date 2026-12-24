@@ -62,6 +62,7 @@ import { normalizeLoggedError } from './utils/error'
 import { catchRejection } from './utils/hook'
 import { createErrorReporter, reportFormatError } from './utils/report'
 import { parseRequestUrlOnce } from './utils/request-url'
+import { settle } from './utils/settle'
 import { syntheticRequest } from './utils/synthetic-request'
 import { createWsHandlerWrapper, isLoggedFailure } from './websocket/wrap-ws'
 
@@ -88,7 +89,7 @@ const reportWaitUntilError = createErrorReporter('shutdown', 'waitUntil failed')
  */
 const resolveHandledStatus = (
   setStatus: unknown,
-  response: unknown
+  response?: unknown
 ): number => {
   const statusResponse = asStatusResponse(response)
   if (statusResponse) {
@@ -329,8 +330,6 @@ const withRequestIdHeader = (
     return response
   }
 }
-
-type WaitUntil = (promise: Promise<void>) => void
 
 /**
  * Inside a flush handed to `waitUntil`, and in anything it starts, holds that
@@ -612,27 +611,39 @@ const runInLoggerScope =
 /** Whose logger the body of a generator gets that was returned to the hooks. */
 const bodyLoggers = new WeakMap<object, RequestScopedLogger>()
 
-const returnRecordingError = async (
+/**
+ * A body cancelled before its first read parks the wrapper at its first
+ * `yield`, outside the delegation, so the cancel is forwarded by hand (a no-op
+ * on a source that already finished). The request settles even when the
+ * source's own cleanup throws.
+ */
+const endSource = async (
   record: RequestRecord,
-  iterator: AsyncIterator<unknown>
+  source: AsyncIterator<unknown>,
+  onSettled: () => void
 ): Promise<void> => {
   try {
-    await iterator.return?.()
+    await source.return?.()
   } catch (error) {
     record.error ??= streamFailure(error)
     throw error
+  } finally {
+    onSettled()
   }
 }
 
-const returnSyncRecordingError = (
+const endSyncSource = (
   record: RequestRecord,
-  iterator: Iterator<unknown>
+  source: Iterator<unknown>,
+  onSettled: () => void
 ): void => {
   try {
-    iterator.return?.()
+    source.return?.()
   } catch (error) {
     record.error ??= streamFailure(error)
     throw error
+  } finally {
+    onSettled()
   }
 }
 
@@ -663,15 +674,7 @@ const wrapAsyncStream = async function* wrapAsyncStream(
     record.error = streamFailure(error)
     throw error
   } finally {
-    // A body cancelled before its first read parks this generator at the
-    // `yield` above, outside the delegation, so forward the cancel by hand
-    // (a no-op on a source that already finished). The request settles even
-    // when the source's own cleanup throws.
-    try {
-      await returnRecordingError(record, iterator)
-    } finally {
-      onSettled()
-    }
+    await endSource(record, iterator, onSettled)
   }
 }
 
@@ -702,11 +705,7 @@ const wrapSyncStream = function* wrapSyncStream(
     record.error = streamFailure(error)
     throw error
   } finally {
-    try {
-      returnSyncRecordingError(record, iterator)
-    } finally {
-      onSettled()
-    }
+    endSyncSource(record, iterator, onSettled)
   }
 }
 
@@ -757,6 +756,8 @@ export type LogixlysiaPlugin<TFields extends object = LogFields> =
   }
 
 const DEFAULT_FLUSH_TIMEOUT_MS = 5000
+
+type WaitUntil = (promise: Promise<void>) => void
 
 /**
  * The scope that lifts a plugin's hooks into the app that mounts it. Elysia
@@ -911,12 +912,22 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
   const onSinkError = options.config?.onError
   const reportWaitUntilFailure = (error: unknown): void =>
     reportWaitUntilError(error, onSinkError)
-  const flushWithinDeadline = async (timeoutMs: number): Promise<void> => {
-    const deadline = startDeadline(timeoutMs)
+  const flushTimeoutMs =
+    options.config?.flushTimeoutMs ?? DEFAULT_FLUSH_TIMEOUT_MS
+  const flushWithinDeadline = async (): Promise<void> => {
+    const deadline = startDeadline(flushTimeoutMs)
     try {
       await flushAll(options, deadline.signal)
     } finally {
       deadline.dispose()
+    }
+  }
+  const handOver = (waitUntil: WaitUntil, work: () => Promise<void>): void => {
+    try {
+      const answer: unknown = waitUntil(work())
+      catchRejection(answer, reportWaitUntilFailure)
+    } catch (error) {
+      reportWaitUntilFailure(error)
     }
   }
   const handOffFlush = (record: RequestRecord, generation = 0): void => {
@@ -925,22 +936,15 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       return
     }
     const flush = { generation, running: true }
-    try {
-      const answer: unknown = waitUntil(
-        handOffFlushes.run(flush, async () => {
-          try {
-            await flushWithinDeadline(
-              options.config?.flushTimeoutMs ?? DEFAULT_FLUSH_TIMEOUT_MS
-            )
-          } finally {
-            flush.running = false
-          }
-        })
-      )
-      catchRejection(answer, reportWaitUntilFailure)
-    } catch (error) {
-      reportWaitUntilFailure(error)
-    }
+    handOver(waitUntil, () =>
+      handOffFlushes.run(flush, async () => {
+        try {
+          await flushWithinDeadline()
+        } finally {
+          flush.running = false
+        }
+      })
+    )
   }
   /**
    * A line written after the request's final one, from a body still being
@@ -980,9 +984,6 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     status < CLIENT_ERROR_STATUS &&
     (isDiscarded(record) ||
       hidesAccessLinePath?.(parseRequestUrlOnce(request).pathname) === true)
-  const isExcluded = (request: Request): boolean =>
-    isExcludedRequest(sinks, request)
-
   const emitCustomLog = (
     level: LogLevel,
     request: Request,
@@ -1008,36 +1009,21 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     }
   }
 
+  const logAt =
+    (level: LogLevel) =>
+    (
+      request: Request,
+      message: string,
+      context?: Record<string, unknown>
+    ): void =>
+      emitCustomLog(level, request, message, context)
+
   const logger = {
     ...baseLogger,
-    debug: (
-      request: Request,
-      message: string,
-      context?: Record<string, unknown>
-    ) => {
-      emitCustomLog('DEBUG', request, message, context)
-    },
-    error: (
-      request: Request,
-      message: string,
-      context?: Record<string, unknown>
-    ) => {
-      emitCustomLog('ERROR', request, message, context)
-    },
-    info: (
-      request: Request,
-      message: string,
-      context?: Record<string, unknown>
-    ) => {
-      emitCustomLog('INFO', request, message, context)
-    },
-    warn: (
-      request: Request,
-      message: string,
-      context?: Record<string, unknown>
-    ) => {
-      emitCustomLog('WARNING', request, message, context)
-    }
+    debug: logAt('DEBUG'),
+    error: logAt('ERROR'),
+    info: logAt('INFO'),
+    warn: logAt('WARNING')
   }
 
   // Elysia 2 deep-merges a later instance's state into an earlier one's
@@ -1119,9 +1105,8 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       const choice = chooseRequestId(request, set, requestIdConfig)
       record.requestId = choice
       contextStore.pinContext(request, { requestId: choice.id })
-      // Set at the start as well as at close: a short-circuited request
-      // never reaches the later hooks, and the wrap runs after the Response
-      // exists.
+      // Set at the start: a short-circuited request never reaches the later
+      // hooks, and the wrap runs after the Response exists.
       addRequestIdHeader(
         set,
         choice,
@@ -1131,7 +1116,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     }
     record.setHeaders = set.headers
 
-    if (enrichers && !isExcluded(request)) {
+    if (enrichers && !isExcludedRequest(sinks, request)) {
       applyRequestEnrichers(enrichers, contextStore, request, onSinkError)
     }
   }
@@ -1158,13 +1143,10 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
   }
 
   /**
-   * Everything the exits share once the status is known: echo the request id,
-   * run the response-phase enrichers, and resolve tail sampling — all before
-   * the request's final log line, so it and any replayed records see the same
-   * context. Returns the timing store for that final line.
-   *
-   * The id goes to the headers object the request began with. One a handler
-   * assigned later is only read, because an app may share it between requests.
+   * Everything the exits share once the status is known: run the response-phase
+   * enrichers and resolve tail sampling, both before the request's final log
+   * line, so it and any replayed records see the same context. Returns the
+   * timing store for that final line.
    */
   const closeRequest = (
     request: Request,
@@ -1173,15 +1155,22 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     responseHeaders?: Headers,
     error?: unknown
   ): StoreData => {
-    const setHeaders = record.setHeaders ?? {}
     if (record.requestId) {
       // A handler can have frozen the object, and an assignment would throw.
-      Reflect.set(setHeaders, record.requestId.header, record.requestId.id)
+      Reflect.set(
+        record.setHeaders ?? {},
+        record.requestId.header,
+        record.requestId.id
+      )
     }
 
     const store = { beforeTime: record.startedAt, dispatch: record }
 
-    if (enrichers && enrichers.response.length > 0 && !isExcluded(request)) {
+    if (
+      enrichers &&
+      enrichers.response.length > 0 &&
+      !isExcludedRequest(sinks, request)
+    ) {
       const { set } = record
       // A wrap sees the final response, `set.headers` merged into it.
       const isFinal =
@@ -1192,7 +1181,9 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
         {
           durationMs: elapsedMs(store.beforeTime),
           headers: readableResponseHeaders(
-            isFinal && responseHeaders ? {} : (set?.headers ?? setHeaders),
+            isFinal && responseHeaders
+              ? {}
+              : (set?.headers ?? record.setHeaders ?? {}),
             responseHeaders
           ),
           request,
@@ -1214,14 +1205,6 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     if (useAsyncLocalStorage) {
       loggerStorage.enterWith(callerLoggers.get(request) ?? noopRequestLogger)
     }
-  }
-
-  const emitAccessLine = (
-    request: Request,
-    status: number,
-    store: StoreData
-  ): void => {
-    logger.log(levelForStatus(status), request, { status }, store)
   }
 
   /**
@@ -1308,7 +1291,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
         responseHeaders,
         error
       )
-      if (!isExcluded(request)) {
+      if (!isExcludedRequest(sinks, request)) {
         // A thrown status() still takes its message from its body; a thrown
         // Response is logged like a returned one, its body left unread.
         const thrownLine = answered
@@ -1318,7 +1301,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
         if (thrownLine) {
           logger.handleHttpError(request, thrown, { ...store, status })
         } else if (!hidesAccessLine(request, record, status)) {
-          emitAccessLine(request, status, store)
+          logger.log(levelForStatus(status), request, { status }, store)
         }
       }
     } catch (failure) {
@@ -1511,39 +1494,58 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       if (record.phase === 'closed') {
         return
       }
-      const status =
-        set.status === undefined || set.status === null
-          ? DEFAULT_STATUS
-          : getStatusCode(set.status)
-      finishUnwrapped(request, record, set, status)
+      finishUnwrapped(request, record, set, resolveHandledStatus(set.status))
     }
     holdFlushes(closeIfStillOpen())
   }
 
-  const finishJob = (
-    request: Request,
-    record: RequestRecord,
-    status: number,
-    error?: unknown,
-    successLine = true,
-    handOff = true
-  ): void => {
-    record.phase = 'closed'
+  const openJob = (name: string) => {
+    const request = syntheticRequest('JOB', name)
+    const record = openDispatch(request)
     try {
-      const store = closeRequest(request, record, status, undefined, error)
-      if (status >= CLIENT_ERROR_STATUS) {
-        logger.handleHttpError(request, error, { ...store, status })
-      } else if (successLine && !isDiscarded(record)) {
-        emitAccessLine(request, status, store)
-      }
+      openRequestScope(request, record, { headers: {} })
     } catch (failure) {
       reportFormatError(failure, onSinkError)
     }
-    if (handOff) {
-      handOffFlush(record)
+    return { log: getRequestScopedLogger(request), record, request }
+  }
+
+  /**
+   * Runs `fn` in the scope of a job and writes the job's final line. A fork's
+   * flush was handed over when it started and runs after this one.
+   */
+  const runInJob = async <T>(
+    { log, record, request }: ReturnType<typeof openJob>,
+    fn: (log: RequestScopedLogger) => T | Promise<T>,
+    successLine: boolean,
+    handOff: boolean
+  ): Promise<T> => {
+    const finish = (status: number, error?: unknown): void => {
+      record.phase = 'closed'
+      try {
+        const store = closeRequest(request, record, status, undefined, error)
+        if (status >= CLIENT_ERROR_STATUS) {
+          logger.handleHttpError(request, error, { ...store, status })
+        } else if (successLine && !isDiscarded(record)) {
+          logger.log(levelForStatus(status), request, { status }, store)
+        }
+      } catch (failure) {
+        reportFormatError(failure, onSinkError)
+      }
+      if (handOff) {
+        handOffFlush(record)
+      }
+      record.finalFlushHandedOff = true
     }
-    // A fork's flush was handed over when it started and runs after this.
-    record.finalFlushHandedOff = true
+    let value: T
+    try {
+      value = await loggerStorage.run(log, () => fn(log))
+    } catch (error) {
+      finish(SERVER_ERROR_STATUS, error)
+      throw error
+    }
+    finish(DEFAULT_STATUS)
+    return value
   }
 
   const runJob = async <T>(
@@ -1556,31 +1558,18 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
         "logixlysia: runJob(name, fn) expects a non-empty job name first, e.g. plugin.runJob('nightly-sync', log => {})"
       )
     }
-    const successLine = jobOptions?.successLine
-    if (successLine !== undefined && typeof successLine !== 'boolean') {
+    const { successLine = true } = jobOptions ?? {}
+    if (typeof successLine !== 'boolean') {
       throw new TypeError(
         "logixlysia: runJob options.successLine must be a boolean, e.g. plugin.runJob('nightly-sync', fn, { successLine: false })"
       )
     }
-    const request = syntheticRequest('JOB', name)
-    const record = openDispatch(request)
-    try {
-      openRequestScope(request, record, { headers: {} })
-    } catch (failure) {
-      reportFormatError(failure, onSinkError)
-    }
-    const log = getRequestScopedLogger(request)
-    let value: T
-    try {
-      value = await loggerStorage.run(log, () =>
-        fn(log as RequestScopedLogger<TFields>)
-      )
-    } catch (error) {
-      finishJob(request, record, SERVER_ERROR_STATUS, error)
-      throw error
-    }
-    finishJob(request, record, DEFAULT_STATUS, undefined, successLine)
-    return value
+    return await runInJob(
+      openJob(name),
+      fn as (log: RequestScopedLogger) => T | Promise<T>,
+      successLine,
+      true
+    )
   }
 
   const parentLink = (
@@ -1598,28 +1587,6 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
         }
   }
 
-  const runForked = async (
-    request: Request,
-    record: RequestRecord,
-    fn: (log: RequestScopedLogger) => unknown
-  ): Promise<void> => {
-    const log = getRequestScopedLogger(request)
-    try {
-      await loggerStorage.run(log, () => fn(log))
-    } catch (error) {
-      finishJob(request, record, SERVER_ERROR_STATUS, error, true, false)
-      return
-    }
-    finishJob(request, record, DEFAULT_STATUS, undefined, true, false)
-  }
-
-  const flushAfter = async (lifetime: Promise<void>): Promise<void> => {
-    await lifetime
-    await flushWithinDeadline(
-      options.config?.flushTimeoutMs ?? DEFAULT_FLUSH_TIMEOUT_MS
-    )
-  }
-
   const forkJob = (
     parent: Request,
     dispatch: RequestRecord,
@@ -1627,22 +1594,15 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     fn: (log: RequestScopedLogger) => unknown
   ): Promise<void> => {
     assertForkArguments(label, fn)
-    const request = syntheticRequest('JOB', label)
-    const record = openDispatch(request)
-    try {
-      openRequestScope(request, record, { headers: {} })
-    } catch (failure) {
-      reportFormatError(failure, onSinkError)
-    }
-    contextStore.pinContext(request, parentLink(parent, dispatch))
-    const lifetime = runForked(request, record, fn)
-    if (record.waitUntil) {
-      try {
-        const answer: unknown = record.waitUntil(flushAfter(lifetime))
-        catchRejection(answer, reportWaitUntilFailure)
-      } catch (error) {
-        reportWaitUntilFailure(error)
-      }
+    const job = openJob(label)
+    contextStore.pinContext(job.request, parentLink(parent, dispatch))
+    const lifetime = settle(runInJob(job, fn, true, false))
+    const { waitUntil } = job.record
+    if (waitUntil) {
+      handOver(waitUntil, async () => {
+        await lifetime
+        await flushWithinDeadline()
+      })
     }
     return lifetime
   }
@@ -1700,7 +1660,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     (request: Request, server: unknown): unknown => {
       const record = openDispatch(request)
       record.seenByWrap = true
-      const settle = async (): Promise<unknown> => {
+      const respond = async (): Promise<unknown> => {
         let response: unknown
         try {
           response = withRequestIdHeader(
@@ -1765,8 +1725,8 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
         return response
       }
       return useAsyncLocalStorage
-        ? loggerStorage.run(getRequestScopedLogger(request), settle)
-        : settle()
+        ? loggerStorage.run(getRequestScopedLogger(request), respond)
+        : respond()
     }
 
   const app = new Elysia({
@@ -1809,11 +1769,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       startServer(server ?? undefined, options)
     })
     .onStop(async () => {
-      await shutdownWithin(
-        options,
-        options.config?.flushTimeoutMs ?? DEFAULT_FLUSH_TIMEOUT_MS,
-        { close: false }
-      )
+      await shutdownWithin(options, flushTimeoutMs, { close: false })
     })
     .onRequest(({ request, server, set, store }) => {
       const record = openDispatch(request, set)
@@ -1933,10 +1889,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       if (error !== undefined && !isStatusHelper) {
         record.error = error
       }
-      const setStatus =
-        set.status === undefined || set.status === null
-          ? DEFAULT_STATUS
-          : getStatusCode(set.status)
+      const setStatus = resolveHandledStatus(set.status)
       // After an error, `responseValue` can be a Response the client never got.
       // With `aot: false` there is only `response`, the one the client got.
       const isSent = record.error === undefined || responseValue === undefined
