@@ -9,6 +9,8 @@ import { resolvePathFilter } from '../logger/path-filter'
 import type { PathFilter } from '../logger/path-filter'
 import { normalizeLoggedError } from '../utils/error'
 import { isObject } from '../utils/is-record'
+import { watchIterator } from '../utils/iterator'
+import type { IterationFailure } from '../utils/iterator'
 import { reportFormatError } from '../utils/report'
 import { syntheticRequest } from '../utils/synthetic-request'
 
@@ -31,12 +33,7 @@ export interface WsHandlerHooks<
   open?: (ws: TWs) => unknown
 }
 
-// Boxed so that a hook which throws `undefined` still counts as a failure.
-interface HookFailure {
-  error: unknown
-}
-
-type Settle = (failure?: HookFailure) => void
+type Settle = (failure?: IterationFailure) => void
 
 type WsHookKind = 'close' | 'message' | 'open'
 
@@ -125,69 +122,22 @@ const payloadTypeOf = (message: unknown): string => {
   return typeof message
 }
 
-// `finally` writes the line once, whether the source finishes, throws or is
-// stopped early by the consumer.
-const settleIterator = function* settleIterator(
-  source: Generator<unknown, unknown>,
-  done: Settle
-): Generator<unknown, unknown> {
-  let failure: HookFailure | undefined
+// Only a generator exactly as a `function*` of this realm made it is watched:
+// properties of its own, or on its function's `prototype`, can change how it
+// iterates, and Elysia calls both `next()` and the iterator method.
+const isPlainGenerator = (value: unknown): value is Generator => {
   try {
-    return yield* { [Symbol.iterator]: () => source }
-  } catch (error) {
-    failure = { error }
-    throw error
-  } finally {
-    done(failure)
-  }
-}
-
-const settleAsyncIterator = async function* settleAsyncIterator(
-  source: AsyncGenerator<unknown, unknown>,
-  done: Settle
-): AsyncGenerator<unknown, unknown> {
-  let failure: HookFailure | undefined
-  try {
-    return yield* { [Symbol.asyncIterator]: () => source }
-  } catch (error) {
-    failure = { error }
-    throw error
-  } finally {
-    done(failure)
-  }
-}
-
-type GeneratorKind = 'async' | 'sync'
-
-// The intrinsic prototypes every generator of this realm inherits from.
-const GENERATOR_PROTOTYPE: object = Object.getPrototypeOf(
-  settleIterator.prototype
-)
-const ASYNC_GENERATOR_PROTOTYPE: object = Object.getPrototypeOf(
-  settleAsyncIterator.prototype
-)
-
-// Only a generator exactly as a `function*` made it is wrapped: properties
-// of its own, or on its function's `prototype`, can change how it iterates,
-// and Elysia calls both `next()` and the iterator method.
-const generatorKindOf = (value: unknown): GeneratorKind | undefined => {
-  if (!types.isGeneratorObject(value)) {
-    return
-  }
-  try {
-    const own: object = Object.getPrototypeOf(value)
-    if ([value, own].some(it => Reflect.ownKeys(it).length > 0)) {
-      return
-    }
-    const intrinsic: unknown = Object.getPrototypeOf(own)
-    if (intrinsic === GENERATOR_PROTOTYPE) {
-      return 'sync'
-    }
-    if (intrinsic === ASYNC_GENERATOR_PROTOTYPE) {
-      return 'async'
-    }
+    return (
+      types.isGeneratorObject(value) &&
+      value instanceof Object &&
+      typeof value.next === 'function' &&
+      [value, Object.getPrototypeOf(value)].every(
+        it => Reflect.ownKeys(it).length === 0
+      )
+    )
   } catch {
-    // Its prototype is null or a Proxy that throws; it is handed on as it is.
+    // Its prototype is a Proxy that throws; it is handed on as it is.
+    return false
   }
 }
 
@@ -202,12 +152,9 @@ const settleNow: SettleValue = (value, done) => {
 // Elysia iterates a generator in either case. A generator runs after the hook
 // returns, so its line waits for the last value.
 const settleValue: SettleValue = (value, done) => {
-  const kind = generatorKindOf(value)
-  if (kind === 'sync') {
-    return settleIterator(value as Generator<unknown, unknown>, done)
-  }
-  if (kind === 'async') {
-    return settleAsyncIterator(value as AsyncGenerator<unknown, unknown>, done)
+  if (isPlainGenerator(value)) {
+    watchIterator(value, { onEnd: done })
+    return value
   }
   return settleNow(value, done)
 }
@@ -285,7 +232,7 @@ export const createWsHandlerWrapper = (
     path: string,
     kind: WsHookKind,
     extra: Record<string, unknown> | undefined,
-    failure: HookFailure | undefined
+    failure: IterationFailure | undefined
   ): boolean => {
     const request = wsSyntheticRequest(path)
     if (pathFilter?.excludes(request)) {
@@ -349,7 +296,7 @@ export const createWsHandlerWrapper = (
     key: ContextKey,
     path: string,
     kind: WsHookKind,
-    failure: HookFailure | undefined,
+    failure: IterationFailure | undefined,
     extra?: Record<string, unknown>
   ): void => {
     guarded(() => {
