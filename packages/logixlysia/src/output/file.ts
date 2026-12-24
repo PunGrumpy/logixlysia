@@ -1,5 +1,6 @@
 import { getStatusCode } from '../helpers/status'
 import type { Options, SinkErrorContext } from '../interfaces'
+import { isRecord } from '../utils/is-record'
 import { createErrorReporter, reportFormatError } from '../utils/report'
 import { sanitizeLogText } from '../utils/sanitize'
 import { closeAllFileSinks, getFileSink } from './file-sink'
@@ -23,10 +24,7 @@ const statusText = (status: unknown): string =>
   status === undefined || status === null ? '-' : String(getStatusCode(status))
 
 const contextText = (context: unknown): string =>
-  typeof context === 'object' &&
-  context !== null &&
-  !Array.isArray(context) &&
-  Object.keys(context).length > 0
+  isRecord(context) && Object.keys(context).length > 0
     ? ` ${sanitizeLogText(context, Number.POSITIVE_INFINITY)}`
     : ''
 

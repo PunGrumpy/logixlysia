@@ -1,11 +1,14 @@
 /**
- * Resolves once `promise` settles, whether it resolved or rejected. Use it for
- * work whose failure the caller that started it already reports.
+ * Resolves once `promise` settles, whether it resolved or rejected. A failure
+ * goes to `report`; leave that out for work whose starter already reports it.
  */
-export const settle = async (promise?: Promise<unknown>): Promise<void> => {
+export const settle = async (
+  promise?: PromiseLike<unknown>,
+  report?: (error: unknown) => void
+): Promise<void> => {
   try {
     await promise
-  } catch {
-    // Reported where the promise came from.
+  } catch (error) {
+    report?.(error)
   }
 }

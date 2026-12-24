@@ -1,18 +1,9 @@
+import { settle } from './settle'
+
 export const isThenable = (value: unknown): value is PromiseLike<unknown> =>
   typeof value === 'object' &&
   value !== null &&
   typeof (value as { then?: unknown }).then === 'function'
-
-const watch = async (
-  thenable: PromiseLike<unknown>,
-  report?: (error: unknown) => void
-): Promise<void> => {
-  try {
-    await thenable
-  } catch (error) {
-    report?.(error)
-  }
-}
 
 /**
  * Handles the rejection of what a user's hook returned. The types ask for a
@@ -24,7 +15,7 @@ export const catchRejection = (
   report?: (error: unknown) => void
 ): void => {
   if (isThenable(result)) {
-    watch(result, report)
+    settle(result, report)
   }
 }
 

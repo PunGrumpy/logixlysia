@@ -70,8 +70,6 @@ const gzipFile = async (
   }
 }
 
-const GZ_SUFFIX_REGEX = /\.gz$/u
-
 /** Held for a live log path while a file rotated from it is archived. */
 const archiveLock = createKeyedMutex()
 
@@ -192,10 +190,9 @@ const cleanupRotated = async (
   const found = new Set(await getRotatedFiles(filePath))
   // An archive beside its own source is what a kill during compression leaves.
   // The source has every line, so it is the one counted, and both go together.
-  const rotated = [...found].filter(p => {
-    const source = p.replace(GZ_SUFFIX_REGEX, '')
-    return source === p || !found.has(source)
-  })
+  const rotated = [...found].filter(
+    p => !(p.endsWith('.gz') && found.has(p.slice(0, -'.gz'.length)))
+  )
 
   const statsResults = await Promise.allSettled(
     rotated.map(async p => ({ path: p, stat: await fs.stat(p) }))
