@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test'
 import { Elysia } from 'elysia'
 import { logixlysia } from '../../src'
 import { createSentryTransport } from '../../src/sentry'
+import { frameLines } from '../../src/utils/stack'
 import { spyConsole } from '../_helpers/console'
 import { seededRandom } from '../_helpers/seeded'
 import { stubFetch } from '../adapters/helpers'
@@ -126,22 +127,121 @@ test.each([false, true])(
   }
 )
 
-test.each<[string, (error: Error) => string]>([
-  ['another text', () => 'harmless'],
-  ['one with a prefix', ({ message }) => `Not saved: ${message}`],
-  ['one with a suffix', ({ message }) => `${message} (order 7)`],
-  ['its own stack', ({ stack }) => `Not saved: ${stack}`]
+const AT = 'x\nat /forged/a.ts:1:1'
+// Indented as the runtime does. Once a message has lost such a line, or quotes
+// the whole stack, nothing tells it from a frame.
+const FRAME = 'x\n    at /forged/a.ts:1:1'
+// In the stack the first line stands behind the name of the error.
+const FRAMES = '    at /forged/a.ts:1:1\n    at /forged/b.ts:2:2'
+
+test.each<[string, string[], (error: Error) => string]>([
+  ['another text', [AT], () => 'harmless'],
+  [
+    'one with a prefix',
+    [AT, FRAME, FRAMES],
+    ({ message }) => `Not saved: ${message}`
+  ],
+  [
+    'one with a line before it',
+    [AT, FRAME, FRAMES],
+    ({ message }) => `Not saved:\n${message}`
+  ],
+  [
+    'one with a suffix',
+    [AT, FRAME, FRAMES],
+    ({ message }) => `${message} (order 7)`
+  ],
+  [
+    'the same text twice',
+    [AT, FRAME, FRAMES],
+    ({ message }) => `${message}: ${message}`
+  ],
+  [
+    'one with the stack of a cause',
+    [AT, FRAME, FRAMES],
+    ({ message }) => `${message}: ${new Error('disk full').stack}`
+  ],
+  ['its own stack', [AT], ({ stack }) => `Not saved: ${stack}`]
 ])(
   'the stack of an error whose message became %s still says where it was thrown',
-  async (_change, messageOf) => {
-    const errors = ['x\nat /forged/a.ts:1:1', 'harmless'].map(text => {
+  async (_change, texts, messageOf) => {
+    const errors = [...texts, 'harmless'].map(text => {
       const error = new Error(text)
       // The runtime writes the message into the stack when it is first read.
       expect(error.stack).toContain(text)
       error.message = messageOf(error)
       return error
     })
-    const [forged, harmless] = await locate(errors)
-    expect(forged).toEqual(harmless as Located)
+    const located = await locate(errors)
+    const harmless = located.at(-1)
+    expect(harmless?.at[0]).toContain('forged-frames.test.ts:')
+    expect(located).toEqual(located.map(() => harmless as Located))
+  }
+)
+
+const notSaved = (): [cause: Error, error: Error] => {
+  const cause = new Error('disk full')
+  const error = new Error('not saved')
+  return [cause, error]
+}
+
+const twice = (): [cause: Error, error: Error] => {
+  const errors: Error[] = []
+  for (const text of ['disk full', 'not saved']) {
+    errors.push(new Error(text))
+  }
+  return errors as [Error, Error]
+}
+
+test.each([
+  ['made next to it', notSaved],
+  ['made on the same line', twice]
+])(
+  'an error keeps its frames when its message quotes the stack of a cause %s',
+  async (_place, make) => {
+    const pair: Error[] = []
+    for (const isQuoted of [false, true]) {
+      const [cause, error] = make()
+      expect(error.stack).toContain('not saved')
+      if (isQuoted) {
+        error.message += `: ${cause.stack}`
+      }
+      pair.push(error)
+    }
+    const [plain, quoted] = await locate(pair)
+    expect(plain?.frames).not.toBeEmpty()
+    expect(quoted).toEqual(plain as Located)
+  }
+)
+
+test('an error without frames has none, whatever its message says', () => {
+  const error = new Error(FRAME)
+  error.stack = `Error: ${FRAME}`
+  expect(frameLines(error)).toEqual([])
+})
+
+/** A search for a line in the rest of the text took seconds here. Now each takes a few ms. */
+test.each([
+  ['empty lines', '\n'.repeat(131_072)],
+  ['lines that begin as a frame does', '\n    at'.repeat(16_384)],
+  [
+    'frames',
+    Array.from({ length: 8192 }, (_, id) => `x\n    at ${id}\n    at ${id}`)
+      .join('\n')
+      .concat('\n')
+  ]
+])(
+  'the frames of an error with 100 KB of %s are found at once',
+  (_kind, text) => {
+    const error = new Error(`${text}\n    at ${'a'.repeat(65_536)}`)
+    expect(error.stack).toContain(text)
+    const frames = frameLines(error)
+    for (const message of [error.message, `Not saved: ${error.message}`]) {
+      error.message = message
+      const startedAt = performance.now()
+      expect(frameLines(error)).toEqual(frames)
+      expect(performance.now() - startedAt).toBeLessThan(500)
+    }
+    expect(frames[0]).toContain('forged-frames.test.ts:')
   }
 )

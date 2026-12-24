@@ -31,12 +31,14 @@ const readText = (read: () => unknown): string => {
   return typeof value === 'string' ? value : ''
 }
 
-/** How the runtime starts the line of a frame. */
-const FRAME_START = '    at '
+/** Whether a line starts as the runtime starts a frame. */
+const isFrame = (line: string): boolean => line.startsWith('    at ')
 
 /**
  * The lines of an error's stack after its name and message. A client can put a
- * line that reads like a frame into either.
+ * line that reads like a frame into either, so one that they have too is not a
+ * frame. A message that was replaced later no longer has it, and then nothing
+ * tells the two apart.
  */
 export const frameLines = (error: unknown): string[] => {
   if (!isRecord(error)) {
@@ -46,16 +48,29 @@ export const frameLines = (error: unknown): string[] => {
   const message = readText(() => error.message)
   const stack = readText(() => readStack(error))
   const lines = stack.split('\n')
-  // A message that quotes this stack was set later, so the stack has another.
-  const head = message.includes(stack)
-    ? []
-    : [name, message].filter(Boolean).join(': ').split('\n')
-  // The head ends at the last line both have. The first line can differ: a
-  // record is named after the class of its error, and `autoRedact` masks more
-  // at the start of a text.
-  const end = lines.findLastIndex((line, index) => line === head[index])
-  const rest = lines.slice(end + 1)
-  // A message that was changed later still has its old lines before the frames.
-  const first = rest.findIndex(line => line.startsWith(FRAME_START))
-  return rest.slice(Math.max(first, 0))
+  // The lines of the text that read like frames, the first one last. They are
+  // compared one by one, as a search for a long line can take seconds.
+  const quoted = [name, message]
+    .filter(Boolean)
+    .join(': ')
+    .split('\n')
+    .filter(isFrame)
+    .toReversed()
+  // They come in the order of the text, and a frame can equal one of them.
+  const first = lines.findIndex(line => {
+    if (!isFrame(line)) {
+      return false
+    }
+    let quote = quoted.pop()
+    while (quote !== undefined && !quote.startsWith(line)) {
+      quote = quoted.pop()
+    }
+    return quote === undefined
+  })
+  if (first !== -1) {
+    return lines.slice(first)
+  }
+  // Either there are no frames, or the message quotes them.
+  const isOnlyText = stack.endsWith(message) && stack !== message
+  return isOnlyText ? [] : lines.slice(Math.max(lines.findIndex(isFrame), 0))
 }
