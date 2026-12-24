@@ -21,8 +21,29 @@ const STATUS_BY_CODE: Record<string, number> = {
 const BODILESS_STATUSES = new Set([204, 205, 304])
 const PARTIAL_CONTENT_STATUS = 206
 
-/** Bun prints a file, or bytes it has, under the headers: `  FileRef ("a")`. */
-const STORED_BODY = /^ {2}\w+ \(/mu
+/** Bun prints a file, or bytes it has, as the last thing: `FileRef ("a")`. */
+const STORED_BODY = /bodyUsed: false,\n {4}\w+ \(/u
+
+/** In a list Bun leaves out the headers, which take it the longest. */
+const print = (response: Response): string =>
+  Bun.inspect([response], { depth: 0 })
+
+const jsc = process.getBuiltinModule?.('bun:jsc') as
+  | typeof import('bun:jsc')
+  | undefined
+const sizeOf = jsc?.estimateShallowMemoryUsageOf
+const EMPTY_SIZE = sizeOf?.(new Response(null)) ?? 0
+
+/**
+ * Whether Bun surely has bytes of the body of `response`: the text it was made
+ * of or, before 1.4, what came in so far of a stream. It counts them in the
+ * size of the object, next to the two texts asked for first. A print can tell
+ * every kind of body, but takes a hundred times longer.
+ */
+const holdsBytes = (response: Response): boolean =>
+  sizeOf !== undefined &&
+  !(response.url || response.statusText) &&
+  sizeOf(response) > EMPTY_SIZE
 
 /** Responses that hold no stored body. They never get one later. */
 const unstored = new WeakSet<Response>()
@@ -38,7 +59,7 @@ export const holdsStoredBody = (response: Response): boolean => {
     return false
   }
   try {
-    if (STORED_BODY.test(Bun.inspect(response))) {
+    if (STORED_BODY.test(print(response))) {
       return true
     }
   } catch {
@@ -53,6 +74,9 @@ export const holdsStoredBody = (response: Response): boolean => {
  * from the start, and once `body` was read it sends it only once.
  */
 export const bodyOf = (response: Response): 'none' | 'stored' | 'stream' => {
+  if (BODILESS_STATUSES.has(response.status)) {
+    return 'none'
+  }
   if (holdsStoredBody(response)) {
     return 'stored'
   }
@@ -62,13 +86,19 @@ export const bodyOf = (response: Response): 'none' | 'stored' | 'stream' => {
     : 'stream'
 }
 
+/** Whether a response sends no body. Most that have one need no print here. */
+export const isBodiless = (response: Response): boolean =>
+  !holdsBytes(response) && bodyOf(response) === 'none'
+
 /**
  * The headers the app gave a `Response`, read off another one. Reading its own,
  * or printing it, makes Bun write the type of a file or a Blob there, and
  * Elysia prefers that to the type in `set.headers`.
  */
 export const givenHeaders = (response: Response): Headers =>
-  process.versions.bun ? new Response(null, response).headers : response.headers
+  process.versions.bun && !holdsBytes(response)
+    ? new Response(null, response).headers
+    : response.headers
 
 /** An answered `Bun.file()` or `file()`. */
 const fileOf = (
@@ -154,7 +184,7 @@ export const fileAnswer = (
     }
     // An app can rename a file, and a hook can replace it. Printing the
     // response is the only way to see the path it sends without reading it.
-    if (!Bun.inspect(response).includes(`FileRef ("${file.name}")`)) {
+    if (!print(response).includes(`FileRef ("${file.name}")`)) {
       return
     }
     if (typeof found === 'number') {

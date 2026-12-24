@@ -443,6 +443,32 @@ describe('an ordinary stream', () => {
     expect(memory.records).toHaveLength(1)
   })
 
+  test('is held to its end: of an upload', async () => {
+    const memory = createMemoryTransport()
+    const app = new Elysia()
+      .use(logTo(memory))
+      .post('/', async ({ request }) => {
+        // By then its first event is in.
+        await sleep(5)
+        return eventStream(request.body)
+      })
+      .listen(0)
+    try {
+      const answer = await fetch(app.server?.url ?? '', {
+        body: gated().pipeThrough(new TextEncoderStream()),
+        method: 'POST'
+      })
+      expect(memory.records).toHaveLength(0)
+      gate.resolve(undefined)
+      expect(await answer.text()).toBe(EVENTS.join(''))
+
+      await memory.waitFor(record => record.status === 200)
+      expect(memory.records).toHaveLength(1)
+    } finally {
+      await app.stop(true)
+    }
+  })
+
   test('that is locked is handed on as it is and logged at once', async () => {
     const memory = createMemoryTransport()
     const returned = eventStream(gated())

@@ -1,5 +1,5 @@
 import { describe, expect, mock, spyOn, test } from 'bun:test'
-import { Elysia } from 'elysia'
+import { Elysia, status } from 'elysia'
 import type { AnyElysia } from 'elysia'
 import { logixlysia } from '../../src'
 import type { Options } from '../../src/interfaces'
@@ -295,31 +295,85 @@ describe('a returned streamed response', () => {
     expect(listeners.size).toBe(0)
   })
 
-  // A print of a stream costs up to 10 µs. Nothing else tells a stream from a
-  // text that Bun already has.
-  test.each([
-    ['a generator', 0, () => generated()],
-    ['a stream', 0, () => chunked(['a'], 0)],
-    ['a Response with a stream', 1, () => new Response(chunked(['a'], 0))],
-    [
-      'a Response with an event stream',
-      1,
-      () =>
-        new Response(chunked(['data: a\n\n'], 0), {
-          headers: { 'content-type': 'text/event-stream' }
-        })
-    ]
-  ])(
-    '%s is printed %i times to give it a request id',
-    async (_name, times, answer) => {
-      const { options } = createCaptureTransport({ requestId: true })
+  // A print costs more than all else the id needs, one of a stream up to 10 µs.
+  // Nothing else tells an empty `Response` of the app from most with a body, or
+  // events that Bun already has from a stream of them.
+  test.each(
+    (
+      [
+        ['a text', 0, 0, 'a', () => 'a'],
+        ['a number', 0, 0, '5', () => 5],
+        ['nothing', 0, 0, '', () => {}],
+        ['an object', 0, 0, '{"a":1}', () => ({ a: 1 })],
+        ['a text in status()', 0, 0, 'a', () => status(201, 'a')],
+        ['an object in status()', 0, 0, '{"a":1}', () => status(201, { a: 1 })],
+        ['a generator', 0, 0, 'a', () => generated()],
+        ['a stream', 0, 0, 'a', () => chunked(['a'], 0)],
+        [
+          'a Response with JSON',
+          0,
+          0,
+          '{"a":1}',
+          () => Response.json({ a: 1 })
+        ],
+        ['a 204', 0, 0, '', () => new Response(null, { status: 204 })],
+        ['a Response with a text', 0, 0, 'a', () => new Response('a')],
+        ['a Response with stored events', 1, 1, 'data: a\n\n', storedEvents],
+        ['a Blob', 0, 0, 'a', () => new Blob(['a'])],
+        [
+          'a Response over a Blob',
+          1,
+          0,
+          'a',
+          () => new Response(new Blob(['a']))
+        ],
+        [
+          'a Response with a text and a statusText',
+          1,
+          0,
+          'a',
+          () => new Response('a', { statusText: 'Fine' })
+        ],
+        [
+          'a Response with a url',
+          1,
+          0,
+          'a',
+          () => fetch(URL.createObjectURL(new Blob(['a'])))
+        ],
+        [
+          'a Response with a stream',
+          1,
+          0,
+          'a',
+          () => new Response(chunked(['a'], 0))
+        ],
+        [
+          'a Response with an event stream',
+          1,
+          1,
+          'data: a\n\n',
+          () =>
+            new Response(chunked(['data: a\n\n'], 0), {
+              headers: { 'content-type': 'text/event-stream' }
+            })
+        ]
+      ] as [string, number, number, string, () => unknown][]
+    ).flatMap(([name, withId, without, sent, answer]) => [
+      [name, withId, true, sent, answer] as const,
+      [name, without, false, sent, answer] as const
+    ])
+  )(
+    '%s is printed %i times with requestId: %p',
+    async (_name, times, requestId, sent, answer) => {
+      const { options } = createCaptureTransport({ requestId })
       const app = new Elysia().use(logixlysia(options)).get('/', () => answer())
       const inspect = spyOn(Bun, 'inspect')
       try {
         const response = await app.handle(new Request('http://localhost/'))
 
-        expect(await response.text()).toContain('a')
-        expect(response.headers.get('x-request-id')).toBeString()
+        expect(await response.text()).toBe(sent)
+        expect(response.headers.has('x-request-id')).toBe(requestId)
         expect(inspect).toHaveBeenCalledTimes(times)
       } finally {
         inspect.mockRestore()

@@ -38,6 +38,7 @@ import {
   fileAnswer,
   givenHeaders,
   holdsStoredBody,
+  isBodiless,
   withoutPath
 } from './helpers/served-file'
 import {
@@ -351,7 +352,7 @@ const withRequestIdHeader = (
         }
         return response
       }
-      if (!isMadeAnew(answered) && bodyOf(response) === 'none') {
+      if (!isMadeAnew(answered) && isBodiless(response)) {
         return stamp(new Response(null, response))
       }
     }

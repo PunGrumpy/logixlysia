@@ -353,6 +353,36 @@ describe('with a request id the client gets the answer of the app', () => {
     expect(reasons).toEqual(['gone'])
   })
 
+  // Bun before 1.4 counts what came in of it like a text it was made of.
+  test('a client can leave a proxied stream from another route', async () => {
+    const live = Bun.serve({
+      fetch: () =>
+        new Response(
+          new ReadableStream({
+            start: controller => {
+              controller.enqueue('a')
+            }
+          })
+        ),
+      port: 0
+    })
+    const app: AnyElysia = relay(
+      new Elysia().use(createPlugin().plugin()),
+      async () => {
+        const { body } = await fetch(live.url)
+        return new Response(body)
+      },
+      () => app
+    )
+    try {
+      const response = await app.handle(new Request('http://localhost/'))
+      // Of a copy this waits for the original too, which nobody reads.
+      expect(await response.body?.cancel()).toBeUndefined()
+    } finally {
+      await live.stop(true)
+    }
+  })
+
   // Elysia builds the response anew where it skips the wrap, and everywhere
   // once another plugin has set a header.
   test.each(
