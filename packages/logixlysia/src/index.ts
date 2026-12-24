@@ -669,36 +669,38 @@ const observeBody = (
   })
 }
 
-type BodyIterable = AsyncIterable<unknown> | Iterable<unknown>
+type BodyIterator = AsyncIterator<unknown> | Iterator<unknown>
 
-const isIterator = (value: unknown): value is BodyIterable =>
-  isObject(value) &&
-  typeof value.next === 'function' &&
-  (Symbol.asyncIterator in value || Symbol.iterator in value)
+/** Elysia streams whatever has a `next()`. */
+const isIterator = (value: unknown): value is BodyIterator =>
+  isObject(value) && typeof value.next === 'function'
 
 /**
  * Whether no other request can answer with this iterator. Elysia 2 hands the
  * hooks a branch of the generator, which is an object without a prototype.
  */
-const isOneTimeBody = (value: BodyIterable): boolean =>
+const isOneTimeBody = (value: BodyIterator): boolean =>
   types.isGeneratorObject(value) || Object.getPrototypeOf(value) === null
 
-/** Elysia sends a plain object as JSON, even when it is an iterator. */
-const BODY_PROTOTYPE = { constructor: { name: 'Body' } }
-
-/** The iterator one request gets of a body that can answer several. */
-const ownIterator = (body: BodyIterable): object => {
-  const isAsync = Symbol.asyncIterator in body
-  const source = isAsync
-    ? body[Symbol.asyncIterator]()
-    : body[Symbol.iterator]()
-  // Elysia reads markers off the iterator itself: `sse(iterator)` sets the
-  // one that selects event-stream framing.
-  const own: object = Object.assign(Object.create(BODY_PROTOTYPE), body, {
-    next: (...args: [] | [unknown]) => source.next(...args),
-    return: (value?: unknown) => source.return?.(value) ?? { done: true },
-    throw: source.throw?.bind(source),
-    [isAsync ? Symbol.asyncIterator : Symbol.iterator]: () => own
+/**
+ * The iterator one request gets of a body that can answer several. It keeps
+ * the class and the marks of the body, such as the one of `sse(iterator)`, by
+ * which Elysia tells how to send it.
+ */
+const ownIterator = (body: BodyIterator): object => {
+  const own: object = Object.create(Object.getPrototypeOf(body), {
+    ...Object.getOwnPropertyDescriptors(body),
+    [Symbol.asyncIterator in body ? Symbol.asyncIterator : Symbol.iterator]: {
+      value: () => own
+    },
+    next: {
+      configurable: true,
+      value: (...args: [] | [unknown]) => body.next(...args)
+    },
+    return: {
+      configurable: true,
+      value: (value?: unknown) => body.return?.(value) ?? { done: true }
+    }
   })
   return own
 }

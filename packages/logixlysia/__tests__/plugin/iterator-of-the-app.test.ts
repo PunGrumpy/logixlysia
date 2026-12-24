@@ -1,10 +1,12 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test'
 import { Elysia, sse } from 'elysia'
-import type { AnyElysia } from 'elysia'
+import type { AnyElysia, Context } from 'elysia'
 import { logixlysia, useLogger as currentLogger } from '../../src'
 import { createMemoryTransport } from '../../src/testing'
 import type { MemoryTransport } from '../../src/testing'
 import { spyConsole } from '../_helpers/console'
+import { Cursor } from '../_helpers/cursor'
+import { layouts } from '../_helpers/layouts'
 import { seededRandom } from '../_helpers/seeded'
 import { sleep } from '../_helpers/sleep'
 import { waitFor } from '../_helpers/wait-for'
@@ -17,6 +19,19 @@ const logTo = (transport: MemoryTransport) =>
       useTransportsOnly: true
     }
   })
+
+/**
+ * Hooks that read what those of the plugin read. Elysia treats a body as the
+ * hooks of the app ask for: 2.x gives one that reads it a copy of the stream.
+ */
+const readingHooks = (): AnyElysia =>
+  new Elysia()
+    .onAfterHandle({ as: 'global' }, ({ response, responseValue, set }) => {
+      expect([response, responseValue, set]).toHaveLength(3)
+    })
+    .onAfterResponse({ as: 'global' }, ({ response, responseValue, set }) => {
+      expect([response, responseValue, set]).toHaveLength(3)
+    })
 
 let consoleSpy: ReturnType<typeof spyConsole>
 
@@ -157,12 +172,7 @@ test.each(Array.from({ length: 100 }, (_, seed) => seed))(
     const plan = planOf(seed)
     const memory = createMemoryTransport()
 
-    // Elysia 2 treats a body as the hooks of the app ask for, so this app has
-    // the ones that the plugin has.
-    const bare = await visit(
-      plan,
-      new Elysia().onAfterHandle(() => {}).onAfterResponse(() => {})
-    )
+    const bare = await visit(plan, new Elysia().use(readingHooks()))
     const logged = await visit(plan, new Elysia().use(logTo(memory)))
 
     expect(logged).toEqual(bare)
@@ -223,3 +233,174 @@ test('the cleanup of a cancelled generator logs to its own request', async () =>
 
   expect(memory.records.map(({ message }) => message)).toContain('cleaned up')
 })
+
+/** Three letters, as an object literal that has a `next()`. */
+const letters = (): { next: () => Step } => {
+  const left = ['a', 'b', 'c']
+  return {
+    next: () => {
+      const value = left.shift()
+      return value === undefined ? END : { done: false, value }
+    }
+  }
+}
+
+/** Hands on itself, whoever asks for the iterator. */
+const lettersNow = (): Iterable<string> => {
+  const source = {
+    ...letters(),
+    [Symbol.iterator]: () => source as Iterator<string>
+  }
+  return source
+}
+
+const lettersLater = (): AsyncIterable<string> => {
+  const { next } = letters()
+  const source = {
+    [Symbol.asyncIterator]: () => source as AsyncIterator<string>,
+    next: async () => {
+      await Promise.resolve()
+      return next()
+    }
+  }
+  return source
+}
+
+const BODIES = [
+  letters,
+  lettersNow,
+  lettersLater,
+  () =>
+    new Source({
+      failsAt: undefined,
+      hasReturn: false,
+      isAsync: false,
+      isEvents: false,
+      leavesAfter: undefined,
+      leavesBySignal: false,
+      length: 3,
+      waitsAt: undefined
+    }),
+  () => new Cursor([]),
+  () => new Cursor([{ value: 'one' }, { value: 'two' }])
+]
+
+/** Elysia 2 fails a body whose `next()` gives `null`. */
+const textOf = async (response: Response): Promise<string> => {
+  try {
+    return await response.text()
+  } catch (error) {
+    return `fails with ${error}`
+  }
+}
+
+type Answering = Pick<Context, 'set' | 'status'>
+
+/** Elysia sends some bodies as JSON once the answer has a header or a status. */
+const ANSWERS: ((context: Answering, body: unknown) => unknown)[] = [
+  (_context, body) => body,
+  ({ set }, body) => {
+    set.headers['x-kind'] = 'letters'
+    return body
+  },
+  ({ set }, body) => {
+    set.status = 201
+    return body
+  },
+  ({ status }, body) => status(202, body)
+]
+
+// Elysia also looks at which fields a handler or a hook takes, and each of them
+// takes `set` once the plugin is there.
+const HANDLERS = BODIES.flatMap(body =>
+  ANSWERS.map(
+    answer =>
+      ({ set, status }: Context) =>
+        answer({ set, status }, body())
+  )
+)
+
+test.each(layouts)(
+  'an iterator gets the answer that Elysia alone gives (%s)',
+  async (_layout, make) => {
+    const memory = createMemoryTransport()
+    const answersWith = async (plugin: () => AnyElysia) => {
+      const app = make({
+        before: bare => bare,
+        plugin,
+        routes: parent => {
+          for (const [id, handler] of HANDLERS.entries()) {
+            parent.get(`/${id}`, handler as never)
+          }
+          return parent
+        }
+      })
+      return await Array.fromAsync(HANDLERS, async (_handler, id) => {
+        const response = await app.handle(new Request(`http://localhost/${id}`))
+        const { headers, status } = response
+        return [status, headers.get('content-type'), await textOf(response)]
+      })
+    }
+    const bare = await answersWith(readingHooks)
+
+    expect(await answersWith(() => logTo(memory))).toEqual(bare)
+    await memory.waitFor(() => memory.records.length === bare.length)
+    expect(memory.records.map(({ status }) => status)).toEqual(
+      bare.map(([status]) => status as number)
+    )
+  }
+)
+
+// What a hook of the app makes of the iterator that a handler returned.
+const HOOKS: [string, () => unknown, (body: never) => unknown][] = [
+  [
+    'reads it',
+    lettersNow,
+    async function* upper(body: Iterable<string>) {
+      for (const letter of body) {
+        yield letter.toUpperCase()
+      }
+    }
+  ],
+  [
+    'awaits it',
+    lettersLater,
+    async function* upper(body: AsyncIterable<string>) {
+      for await (const letter of body) {
+        yield letter.toUpperCase()
+      }
+    }
+  ],
+  ['takes its first value', lettersNow, ([first]: Iterable<string>) => first]
+]
+
+test.each(HOOKS)(
+  'a hook that %s gives the same answer with and without the plugin',
+  async (_does, body, hook) => {
+    const memory = createMemoryTransport()
+    const answerOf = async (app: AnyElysia) => {
+      const response: Response = await app
+        .onAfterHandle(
+          ({ response: returned, responseValue }) =>
+            hook((responseValue ?? returned) as never) as never
+        )
+        .get('/', () => body() as never)
+        .handle(new Request('http://localhost/'))
+      return {
+        isStream: response.headers.has('transfer-encoding'),
+        linesBefore: memory.records.length,
+        status: response.status,
+        text: await response.text()
+      }
+    }
+    // With such a hook Elysia 2 hands each iterator on as an async one.
+    const bare = await answerOf(new Elysia().onAfterResponse(() => {}))
+
+    expect(await answerOf(new Elysia().use(logTo(memory)))).toEqual({
+      ...bare,
+      linesBefore: bare.isStream ? 0 : 1
+    })
+    await memory.waitFor(() => memory.records.length > 0)
+    expect(memory.records).toMatchObject([{ status: bare.status }])
+  }
+)

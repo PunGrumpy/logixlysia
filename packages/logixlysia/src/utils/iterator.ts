@@ -56,7 +56,10 @@ export const watchIterator = (
   }
   replaceMethods(iterator, (call, method) => {
     const seen = (result: unknown): unknown => {
-      const { done, value } = (result ?? {}) as Partial<IteratorResult<unknown>>
+      // Elysia stops at a `null`, which a database cursor gives at its end.
+      const { done, value } = (result ?? { done: true }) as Partial<
+        IteratorResult<unknown>
+      >
       if (done || method === 'return') {
         end()
       } else {
