@@ -417,8 +417,9 @@ describe('with a request id the client gets the answer of the app', () => {
               }
             }
           )
-          // Elysia turns the 200 of an error hook into the status it has set.
-          const code = place === 'onError' && sent === 200 ? 500 : sent
+          // Elysia 1.x turns the 200 of an error hook into the status it has set.
+          const isTurned = place === 'onError' && sent === 200 && !isElysia2
+          const code = isTurned ? 500 : sent
           expect(answers).toEqual(
             answers.map((_, index) => ({
               code,

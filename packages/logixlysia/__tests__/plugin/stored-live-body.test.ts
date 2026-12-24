@@ -5,6 +5,7 @@ import { Elysia, file } from 'elysia'
 import type { AnyElysia, Context } from 'elysia'
 import { logixlysia } from '../../src'
 import { createMemoryTransport } from '../../src/testing'
+import { laterTurns } from '../_helpers/later-turns'
 import { readingHooks } from '../_helpers/reading-hooks'
 import { createTempDir, removeTempDir } from '../_helpers/tmp'
 
@@ -143,6 +144,7 @@ describe.each<[string, Mount]>([
       expect(await answersOf(logged, route)).toEqual(
         await answersOf(bare, route)
       )
+      await laterTurns()
       expect(memory.records).toHaveLength(REQUESTS.length)
     }
   )
