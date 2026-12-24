@@ -9,7 +9,7 @@ import {
   idValue,
   isPlainObject,
   jsonItems,
-  recordService,
+  stringAt,
   transportError,
   tryParseUrl,
   USER_ID_PATH
@@ -378,7 +378,7 @@ export const createDatadogTransport = (
       ...meta,
       ddsource: source,
       message: defaultBody(entry),
-      service: configuredService ?? recordService(entry) ?? 'logixlysia',
+      service: configuredService ?? stringAt(meta, 'service') ?? 'logixlysia',
       status: entry.level.toLowerCase(),
       timestamp: entry.timestamp.toISOString(),
       ...(traceId && { trace_id: traceId }),
@@ -391,7 +391,7 @@ export const createDatadogTransport = (
         error.kind === undefined && {
           error: {
             ...error,
-            kind: (typeof error.name === 'string' && error.name) || 'Error'
+            kind: stringAt(meta, 'error.name') ?? 'Error'
           }
         }),
       ...(tags && { ddtags: tags }),

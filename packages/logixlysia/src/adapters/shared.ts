@@ -178,11 +178,6 @@ export const snapshotMeta = (
 ): Record<string, unknown> =>
   JSON.parse(fieldsText(meta)) as Record<string, unknown>
 
-export const recordService = (entry: LogEntry): string | undefined => {
-  const { service } = entry.meta
-  return typeof service === 'string' && service !== '' ? service : undefined
-}
-
 export const stripTrailingSlashes = (url: string): string => {
   let end = url.length
   while (end > 0 && url[end - 1] === '/') {
@@ -743,11 +738,7 @@ const reportHeldAtExit = (): void => {
 
 const holdBeforeExit = (queue: HeldQueue): void => {
   heldQueues.add(queue)
-  if (
-    exitListenersAdded ||
-    typeof process === 'undefined' ||
-    typeof process.on !== 'function'
-  ) {
+  if (exitListenersAdded || !globalThis.process?.on) {
     return
   }
   exitListenersAdded = true
@@ -1529,10 +1520,7 @@ export type FlatValue = boolean | number | string
 export const isPlainObject = (
   value: unknown
 ): value is Record<string, unknown> =>
-  typeof value === 'object' &&
-  value !== null &&
-  !Array.isArray(value) &&
-  !(value instanceof Date)
+  isRecord(value) && !(value instanceof Date)
 
 const isFlat = (value: unknown): value is FlatValue =>
   typeof value === 'string' ||
@@ -1587,6 +1575,15 @@ export const getPath = (
   return current
 }
 
+/** The text at `path`, when it holds any. */
+export const stringAt = (
+  meta: Record<string, unknown>,
+  path: string
+): string | undefined => {
+  const value = getPath(meta, path)
+  return typeof value === 'string' && value !== '' ? value : undefined
+}
+
 /** Where the docs put the request's user: `log.mergeContext({ userId })`. */
 export const USER_ID_PATH = 'context.userId'
 
@@ -1612,16 +1609,12 @@ export const idValue = (value: unknown): string | undefined => {
 }
 
 /** The status an error record is judged by: the response's, else the error's own. */
-export const errorStatus = (
-  meta: Record<string, unknown>
-): number | undefined => {
-  if (typeof meta.status === 'number') {
-    return meta.status
-  }
-  const { error } = meta
-  if (isPlainObject(error) && typeof error.status === 'number') {
-    return error.status
-  }
+export const errorStatus = ({
+  error,
+  status
+}: Record<string, unknown>): number | undefined => {
+  const own = typeof status === 'number' ? status : asRecord(error).status
+  return typeof own === 'number' ? own : undefined
 }
 
 /**
@@ -1629,19 +1622,12 @@ export const errorStatus = (
  * line, which has no message. Falls back to the level when neither exists.
  */
 export const defaultBody = (entry: LogEntry): string => {
-  if (entry.message) {
-    return entry.message
+  const { level, message, meta } = entry
+  if (message) {
+    return message
   }
-  const { request } = entry.meta
-  if (isPlainObject(request)) {
-    const method = typeof request.method === 'string' ? request.method : ''
-    const url = typeof request.url === 'string' ? request.url : ''
-    const path =
-      jobPathOfRecord(request.method, url) ?? tryParseUrl(url)?.pathname ?? url
-    const body = `${method} ${path}`.trim()
-    if (body) {
-      return body
-    }
-  }
-  return entry.level
+  const method = stringAt(meta, 'request.method') ?? ''
+  const url = stringAt(meta, 'request.url') ?? ''
+  const path = jobPathOfRecord(method, url) ?? tryParseUrl(url)?.pathname ?? url
+  return `${method} ${path}`.trim() || level
 }

@@ -654,6 +654,19 @@ describe('logixlysia/sentry issues', () => {
     expect(calls.map(itemType).toSorted()).toEqual(['event', 'log'])
   })
 
+  test('the status of the record decides, and that of its error is not read', async () => {
+    const error = Object.defineProperty(new Error('Failed'), 'status', {
+      get: () => {
+        throw new Error('no response')
+      }
+    })
+    const calls = await sentWithIssues(
+      [['ERROR', 'Failed', { error, status: 500 }]],
+      { issues: true }
+    )
+    expect(calls.map(itemType).toSorted()).toEqual(['event', 'log'])
+  })
+
   test('a masked user id sends no user on the event', async () => {
     const calls = await sentWithIssues(
       [

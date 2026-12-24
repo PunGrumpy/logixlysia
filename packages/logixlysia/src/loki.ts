@@ -3,7 +3,7 @@ import {
   defaultBody,
   envString,
   jsonItems,
-  recordService,
+  stringAt,
   stripTrailingSlashes,
   toUnixNanos,
   transportError
@@ -148,7 +148,9 @@ export const createLokiTransport = (
         ...options.labels,
         level: entry.level,
         service_name:
-          configuredServiceName ?? recordService(entry) ?? 'logixlysia'
+          configuredServiceName ??
+          stringAt(entry.meta, 'service') ??
+          'logixlysia'
       }),
       text: JSON.stringify([
         toUnixNanos(entry.timestamp),

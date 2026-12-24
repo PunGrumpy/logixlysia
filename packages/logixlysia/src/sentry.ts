@@ -8,6 +8,7 @@ import {
   idValue,
   isPlainObject,
   jsonItems,
+  stringAt,
   transportError,
   tryParseUrl,
   USER_ID_PATH
@@ -126,14 +127,6 @@ const waitAll = async (work: (Promise<void> | void)[]): Promise<void> => {
       throw result.reason
     }
   }
-}
-
-const stringAt = (
-  meta: Record<string, unknown>,
-  path: string
-): string | undefined => {
-  const value = getPath(meta, path)
-  return typeof value === 'string' && value !== '' ? value : undefined
 }
 
 const PLACEHOLDER_BASE = 'http://placeholder.invalid'
