@@ -48,10 +48,13 @@ const readField = (source: Record<string, unknown>, field: string): unknown => {
   }
 }
 
-/** `undefined` also when `value` cannot be read, such as a revoked Proxy. */
-const plainFieldsOf = (value: unknown): string[] | undefined => {
+/** The keys of `value` if `accepts` takes it and it can be read. A revoked Proxy cannot. */
+const keysIf = (
+  accepts: (value: unknown) => boolean,
+  value: unknown
+): string[] | undefined => {
   try {
-    return isPlainObject(value) ? Object.keys(value as object) : undefined
+    return accepts(value) ? Object.keys(value as object) : undefined
   } catch {
     return undefined
   }
@@ -84,40 +87,32 @@ const mergeValue = (
   if (depth >= MAX_MERGE_DEPTH) {
     return next
   }
-  const previousFields = plainFieldsOf(previous)
+  const previousFields = keysIf(isPlainObject, previous)
   // Most fields are new, so `next` is listed only when there is a merge.
-  const nextFields = previousFields && plainFieldsOf(next)
+  const nextFields = previousFields && keysIf(isPlainObject, next)
   if (!(previousFields && nextFields)) {
     return next
   }
   const merged: Record<string, unknown> = {}
-  for (const field of previousFields) {
-    defineField(
-      merged,
-      field,
-      readField(previous as Record<string, unknown>, field)
-    )
-  }
-  for (const field of nextFields) {
-    defineField(
-      merged,
-      field,
-      mergeValue(
-        Object.hasOwn(merged, field) ? merged[field] : undefined,
-        readField(next as Record<string, unknown>, field),
-        depth + 1
-      )
-    )
-  }
+  mergeFields(merged, previous, previousFields, depth + 1)
+  mergeFields(merged, next, nextFields, depth + 1)
   return merged
 }
 
-// Typed as a record, but callers pass runtime data such as a parsed body.
-const fieldsOf = (partial: unknown): string[] => {
-  try {
-    return isRecord(partial) ? Object.keys(partial) : []
-  } catch {
-    return []
+const mergeFields = (
+  target: Record<string, unknown>,
+  source: unknown,
+  fields: string[],
+  depth: number,
+  pins?: Set<string>
+): void => {
+  for (const field of fields) {
+    if (pins?.has(field)) {
+      continue
+    }
+    const previous = Object.hasOwn(target, field) ? target[field] : undefined
+    const next = readField(source as Record<string, unknown>, field)
+    defineField(target, field, mergeValue(previous, next, depth))
   }
 }
 
@@ -162,25 +157,13 @@ export const createRequestContextStore = (
       return { ...entries.get(dispatchKey(key))?.bag }
     },
     mergeContext(key, partial) {
-      const fields = fieldsOf(partial)
-      if (fields.length === 0) {
+      // Typed as a record, but callers pass runtime data such as a parsed body.
+      const fields = keysIf(isRecord, partial)
+      if (!fields?.length) {
         return
       }
       const { bag, pins } = entryOf(key)
-      for (const field of fields) {
-        if (pins?.has(field)) {
-          continue
-        }
-        defineField(
-          bag,
-          field,
-          mergeValue(
-            Object.hasOwn(bag, field) ? bag[field] : undefined,
-            readField(partial, field),
-            0
-          )
-        )
-      }
+      mergeFields(bag, partial, fields, 0, pins)
     },
     peekContext(key) {
       return entries.get(dispatchKey(key))?.bag ?? EMPTY_CONTEXT
