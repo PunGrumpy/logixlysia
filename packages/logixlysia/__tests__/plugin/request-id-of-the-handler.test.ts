@@ -13,6 +13,12 @@ test.each(layouts)(
         }),
       routes: routed =>
         routed
+          .onAfterHandle(({ request, set }) => {
+            if (request.url.endsWith('/assigned-then-changed')) {
+              set.headers['X-Request-Id'] = 'mine'
+              throw new Error('failed after the plugin')
+            }
+          })
           .get('/kept', () => 'ok')
           .get('/removed', ({ set }) => {
             delete set.headers['X-Request-Id']
@@ -22,9 +28,30 @@ test.each(layouts)(
             set.headers['X-Request-Id'] = 'mine'
             return 'ok'
           })
+          .get('/removed-then-assigned', ({ set }) => {
+            delete set.headers['X-Request-Id']
+            set.headers = { 'x-frame-options': 'DENY' }
+            return 'ok'
+          })
+          .get('/changed-then-assigned', ({ set }) => {
+            set.headers['X-Request-Id'] = 'mine'
+            set.headers = { ...set.headers, 'x-frame-options': 'DENY' }
+            return 'ok'
+          })
+          .get('/assigned-then-changed', ({ set }) => {
+            set.headers = { 'x-frame-options': 'DENY' }
+            return 'ok'
+          })
     })
     const ids = await Array.fromAsync(
-      ['/kept', '/removed', '/changed'],
+      [
+        '/kept',
+        '/removed',
+        '/changed',
+        '/removed-then-assigned',
+        '/changed-then-assigned',
+        '/assigned-then-changed'
+      ],
       async path => {
         const { headers } = await app.handle(
           new Request(`http://localhost${path}`, {
@@ -34,6 +61,6 @@ test.each(layouts)(
         return headers.get('x-request-id')
       }
     )
-    expect(ids).toEqual(['sent', null, 'mine'])
+    expect(ids).toEqual(['sent', null, 'mine', null, 'mine', 'mine'])
   }
 )

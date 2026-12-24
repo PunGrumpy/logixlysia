@@ -195,6 +195,12 @@ interface ChosenRequestId {
   /** The header key, as the instance that chose the id spelled it. */
   header: string
   id: string
+  /**
+   * Whether `withRequestIdHeader` gives the response the id. In `set.headers`
+   * the id is then hidden, so that an object without another header still
+   * counts as empty for Elysia.
+   */
+  isStamped: boolean
 }
 
 /**
@@ -234,7 +240,8 @@ const chooseRequestId = (
   }
   const choice: ChosenRequestId = {
     header: config.header,
-    id: getOrCreateRequestId(request, config)
+    id: getOrCreateRequestId(request, config),
+    isStamped: false
   }
   chosen.set(name, choice)
   chosenRequestIds.set(set, chosen)
@@ -244,14 +251,21 @@ const chooseRequestId = (
 /** On a copy, because an app may assign one object from every request. */
 const withRequestId = (
   headers: ResponseSet['headers'],
-  { header, id }: ChosenRequestId
+  { header, isStamped }: ChosenRequestId,
+  id: number | string
 ): ResponseSet['headers'] | Headers => {
   if (headers instanceof Headers) {
     const copy = new Headers(headers)
-    copy.set(header, id)
+    copy.set(header, `${id}`)
     return copy
   }
-  return { ...headers, [header]: id }
+  const copy = { ...headers }
+  return Object.defineProperty(copy, header, {
+    configurable: true,
+    enumerable: !isStamped || Object.keys(copy).length > 0,
+    value: id,
+    writable: true
+  })
 }
 
 /** The dispatch whose request id a headers object holds. */
@@ -263,14 +277,10 @@ const idHolders = new WeakMap<ResponseSet['headers'], ResponseSet>()
  * a `Headers`, or an object that holds the id of another request because the
  * app shares it. The copy of a frozen object is frozen, so that a later write
  * to it fails as it does without the plugin.
- *
- * With `hidden`, an object without a header still counts as empty for Elysia,
- * and `withRequestIdHeader` gives the response the id.
  */
 const addRequestIdHeader = (
   set: ResponseSet,
-  choice: ChosenRequestId,
-  hidden: boolean
+  choice: ChosenRequestId
 ): void => {
   const { headers } = set
   if (headers?.[choice.header] === choice.id) {
@@ -282,7 +292,7 @@ const addRequestIdHeader = (
     !(headers instanceof Headers) &&
     Reflect.defineProperty(headers, choice.header, {
       configurable: true,
-      enumerable: !hidden || Object.keys(headers).length > 0,
+      enumerable: !choice.isStamped || Object.keys(headers).length > 0,
       value: choice.id,
       writable: true
     })
@@ -290,7 +300,7 @@ const addRequestIdHeader = (
     idHolders.set(headers, set)
     return
   }
-  const copy = withRequestId(headers, choice)
+  const copy = withRequestId(headers, choice, choice.id)
   Reflect.set(
     set,
     'headers',
@@ -1052,16 +1062,13 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     logger.beginRequest(request)
     if (requestIdConfig) {
       const choice = chooseRequestId(request, set, requestIdConfig)
+      // The answer to an upgrade gets its headers from `set` alone.
+      choice.isStamped ||= record.seenByWrap && !request.headers.has('upgrade')
       record.requestId = choice
       contextStore.pinContext(request, { requestId: choice.id })
       // Set at the start: a short-circuited request never reaches the later
       // hooks, and the wrap runs after the Response exists.
-      addRequestIdHeader(
-        set,
-        choice,
-        // The answer to an upgrade gets its headers from `set` alone.
-        record.seenByWrap && !request.headers.has('upgrade')
-      )
+      addRequestIdHeader(set, choice)
     }
     record.setHeaders = set.headers
 
@@ -1072,22 +1079,33 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
 
   /**
    * Puts the request id on the headers object a handler assigned over the one
-   * the id was written to, and shows the id in one that got another header.
+   * the id was written to, and shows the id in one that got another header. The
+   * id is the one in the old object, where the handler can have changed or
+   * removed it.
    */
   const keepRequestIdHeader = (
-    { requestId, setHeaders }: RequestRecord,
+    record: RequestRecord,
     set: ResponseSet
   ): void => {
+    const { requestId, setHeaders } = record
     if (!requestId) {
       return
     }
+    const { header } = requestId
     if (setHeaders !== set.headers) {
-      Reflect.set(set, 'headers', withRequestId(set.headers, requestId))
+      const id =
+        setHeaders instanceof Headers
+          ? (setHeaders.get(header) ?? undefined)
+          : setHeaders?.[header]
+      if (id !== undefined) {
+        Reflect.set(set, 'headers', withRequestId(set.headers, requestId, id))
+      }
+      record.setHeaders = set.headers
     } else if (
       Object.keys(setHeaders).length > 0 &&
-      Object.hasOwn(setHeaders, requestId.header)
+      Object.hasOwn(setHeaders, header)
     ) {
-      Reflect.defineProperty(setHeaders, requestId.header, { enumerable: true })
+      Reflect.defineProperty(setHeaders, header, { enumerable: true })
     }
   }
 

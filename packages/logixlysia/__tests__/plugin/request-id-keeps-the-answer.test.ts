@@ -92,6 +92,11 @@ const PLACES: Record<string, (app: AnyElysia) => AnyElysia> = {
   afterHandle: app => app.onAfterHandle(answer as never).get('/*', () => ''),
   beforeHandle: app => app.onBeforeHandle(answer).get('/*', () => ''),
   handler: app => app.get('/*', answer),
+  'handler that empties set.headers': app =>
+    app.get('/*', ({ request, set }) => {
+      set.headers = {}
+      return answer({ request })
+    }),
   mapResponse: app => app.mapResponse(answer as never).get('/*', () => ''),
   onRequest: app => app.onRequest(answer as never).get('/*', () => '')
 }
