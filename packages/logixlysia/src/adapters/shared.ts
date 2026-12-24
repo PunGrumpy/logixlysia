@@ -10,6 +10,7 @@ import { createPrinter, createThrottle } from '../utils/report'
 import { sanitizeLogText } from '../utils/sanitize'
 import { settle } from '../utils/settle'
 import { onlyReads, writeOnce } from '../utils/shared-text'
+import type { RecordText } from '../utils/shared-text'
 import { jobPathOfRecord } from '../utils/synthetic-request'
 
 export const OTEL_SEVERITY: Record<LogLevel, number> = {
@@ -539,26 +540,30 @@ const postSplittingOn413 = async <T>(
     : (first ?? second)
 }
 
-/**
- * An entry as the queue keeps it. Its meta is JSON text: objects take twice
- * the memory, and nobody can change a text, so all transports hold the same.
- */
+const textOf = ({ message, meta }: LogEntry): RecordText => ({
+  meta: fieldsText(meta),
+  // Through JSON as well: JavaScript callers log numbers, errors and objects.
+  message: snapshotMeta({ message }).message as string
+})
+
+/** An entry as the queue keeps it. */
 class HeldEntry implements LogEntry {
-  readonly json: string
   readonly level: LogLevel
-  readonly message: string
+  readonly text: RecordText
   readonly time: number
 
-  constructor(entry: LogEntry, json: string) {
-    this.json = json
-    this.level = entry.level
-    // Through JSON as well: JavaScript callers log numbers, errors and objects.
-    this.message = snapshotMeta({ message: entry.message }).message as string
-    this.time = entry.timestamp.getTime()
+  constructor({ level, timestamp }: LogEntry, text: RecordText) {
+    this.level = level
+    this.text = text
+    this.time = timestamp.getTime()
+  }
+
+  get message(): string {
+    return this.text.message
   }
 
   get meta(): Record<string, unknown> {
-    return JSON.parse(this.json) as Record<string, unknown>
+    return JSON.parse(this.text.meta) as Record<string, unknown>
   }
 
   get timestamp(): Date {
@@ -1225,7 +1230,7 @@ export const createBatchQueue = (input: {
     // none, and this is the expensive part of logging. It runs the caller's
     // getters and `toJSON`, which can throw or log here themselves, so nothing
     // is evicted before it and the place is checked again after.
-    const json = writeOnce(entry.meta, fieldsText)
+    const text = writeOnce(entry, textOf)
     if (!admits(entry.level)) {
       return
     }
@@ -1234,7 +1239,7 @@ export const createBatchQueue = (input: {
       buffer.splice(evicted, 1)
     }
     quietest = Math.min(quietest, levelRank(entry.level))
-    buffer.push(new HeldEntry(entry, json))
+    buffer.push(new HeldEntry(entry, text))
     if (evicted !== undefined) {
       countDropped()
     }
