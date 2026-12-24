@@ -516,6 +516,19 @@ const INDEX_FRAME = {
   lineno: 2
 }
 
+const unreadableStatus = () =>
+  Object.defineProperty(new Error('Failed'), 'status', {
+    get: () => {
+      throw new Error('no response')
+    }
+  })
+
+const revokedProxy = () => {
+  const { proxy, revoke } = Proxy.revocable(new Error('Failed'), {})
+  revoke()
+  return proxy
+}
+
 describe('logixlysia/sentry issues', () => {
   test('sends a server error as an event envelope beside its log', async () => {
     const traceId = 'ab'.repeat(16)
@@ -655,16 +668,22 @@ describe('logixlysia/sentry issues', () => {
   })
 
   test('the status of the record decides, and that of its error is not read', async () => {
-    const error = Object.defineProperty(new Error('Failed'), 'status', {
-      get: () => {
-        throw new Error('no response')
-      }
-    })
     const calls = await sentWithIssues(
-      [['ERROR', 'Failed', { error, status: 500 }]],
+      [['ERROR', 'Failed', { error: unreadableStatus(), status: 500 }]],
       { issues: true }
     )
     expect(calls.map(itemType).toSorted()).toEqual(['event', 'log'])
+  })
+
+  test.each([
+    ['an unreadable status', unreadableStatus],
+    ['a revoked Proxy', revokedProxy]
+  ])('%s as the error sends the log alone', async (_name, createError) => {
+    const calls = await sentWithIssues(
+      [['ERROR', 'Failed', { error: createError() }]],
+      { issues: true }
+    )
+    expect(calls.map(itemType)).toEqual(['log'])
   })
 
   test('a masked user id sends no user on the event', async () => {

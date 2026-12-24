@@ -24,6 +24,7 @@ import type { LogLevel } from './interfaces'
 import { isRecord } from './utils/is-record'
 import { onlyReads } from './utils/shared-text'
 import { frameLines } from './utils/stack'
+import { readOrUnserializable } from './utils/unserializable'
 
 // V8 and Bun print `at fn (file:line:col)`, or `at file:line:col` without a
 // name; V8 puts `async ` before both. In `at async (file:line:col)` the function
@@ -330,7 +331,8 @@ export const createSentryTransport = (
       waitAll([logs.flush(flushOptions), issues.flush(flushOptions)]),
     log: onlyReads((level, message, meta, details) => {
       const logged = logs.log(level, message, meta, details)
-      return opensIssue(level, meta)
+      // An error that cannot be read opens no issue, and its log is still sent.
+      return readOrUnserializable(() => opensIssue(level, meta)) === true
         ? waitAll([logged, issues.log(level, message, meta, details)])
         : logged
     }),
