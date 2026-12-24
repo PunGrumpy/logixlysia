@@ -329,11 +329,7 @@ export class FileSink {
       }
     } catch (error) {
       this.rotationFailed = true
-      reportRotationError(
-        `[logixlysia] Failed to rotate log file ${this.filePath}:`,
-        error,
-        options.onRotationError
-      )
+      reportRotationError(error, options.onRotationError)
     }
   }
 

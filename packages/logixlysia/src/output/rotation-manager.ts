@@ -75,20 +75,19 @@ const archiveLock = createKeyedMutex()
 
 type RotationErrorReporter = (error: unknown) => void
 
+const printRotationError: RotationErrorReporter = error =>
+  printFailure(`[logixlysia] log rotation failed: ${describeFailure(error)}`)
+
 export const reportRotationError = (
-  message: string,
   error: unknown,
-  onError?: RotationErrorReporter
+  onError = printRotationError
 ): void => {
-  if (onError) {
-    try {
-      onError(error)
-      return
-    } catch {
-      // A reporter that throws must not stop the archive queue behind it.
-    }
+  try {
+    onError(error)
+  } catch {
+    // A reporter that throws must not stop the archive queue behind it.
+    printRotationError(error)
   }
-  printFailure(`${message} ${describeFailure(error)}`)
 }
 
 export const getRotatedFileName = (filePath: string, date: Date): string => {
@@ -128,11 +127,7 @@ export const compressFile = async (
     await fs.utimes(archivePath, source.atime, source.mtime)
     await fs.rm(filePath, { force: true })
   } catch (error) {
-    reportRotationError(
-      `[logixlysia] Failed to compress file ${filePath}:`,
-      error,
-      onError
-    )
+    reportRotationError(error, onError)
   }
 }
 
@@ -229,13 +224,9 @@ const cleanupRotated = async (
     paths.map(p => fs.rm(p, { force: true }))
   )
 
-  for (const [idx, result] of deleteResults.entries()) {
+  for (const result of deleteResults) {
     if (result.status === 'rejected') {
-      reportRotationError(
-        `[logixlysia] Failed to delete rotated log ${paths[idx]}:`,
-        result.reason,
-        onError
-      )
+      reportRotationError(result.reason, onError)
     }
   }
 }
@@ -261,11 +252,7 @@ export const queueArchive = async (
       await cleanupRotated(filePath, rotated, retention, onError)
     }
   } catch (error) {
-    reportRotationError(
-      `[logixlysia] Failed to archive rotated log ${filePath}:`,
-      error,
-      onError
-    )
+    reportRotationError(error, onError)
   } finally {
     release()
   }
