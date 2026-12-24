@@ -1,8 +1,10 @@
 import { stringifyForLog } from './json'
 
-/** Every character `sanitizeLogText` drops or escapes. */
+/** What `sanitizeLogText` drops or escapes, but for the byte order mark. */
 const UNSAFE =
-  /[\p{Cc}\u061C\u200B\u200E\u200F\u2028-\u202E\u2060\u2066-\u2069\uFEFF]/u
+  /[\p{Cc}\u061C\u200B\u200E\u200F\u2028-\u202E\u2060\u2066-\u2069]+/gu
+/** No pattern finds it on Bun 1.3 when half a surrogate pair is before it. */
+const BYTE_ORDER_MARK = '\uFEFF'
 const SHORT_ESCAPES: Record<string, string> = {
   '\t': String.raw`\t`,
   '\n': String.raw`\n`,
@@ -10,16 +12,19 @@ const SHORT_ESCAPES: Record<string, string> = {
 }
 const LAST_CONTROL_CODE = 0x9f
 const LAST_SINGLE_UNIT_CODE_POINT = 0xff_ff
+/** A text is cleaned in parts, as only the start of a long one may be printed. */
+const PART_LENGTH = 512
 
-const escapeUnsafe = (character: string): string => {
-  const code = character.codePointAt(0) ?? 0
-  if (code > LAST_CONTROL_CODE) {
-    return UNSAFE.test(character)
-      ? `\\u${code.toString(16).padStart(4, '0')}`
-      : character
+const escapeUnsafe = (characters: string): string => {
+  let out = ''
+  for (const character of characters) {
+    const code = character.codePointAt(0) ?? 0
+    out +=
+      code > LAST_CONTROL_CODE
+        ? `\\u${code.toString(16).padStart(4, '0')}`
+        : (SHORT_ESCAPES[character] ?? '')
   }
-  const isControl = code < 32 || code > 126
-  return isControl ? (SHORT_ESCAPES[character] ?? '') : character
+  return out
 }
 
 export const toText = (value: unknown): string => {
@@ -40,13 +45,17 @@ export const sanitizeLogText = (value: unknown, maxLength = 2048): string => {
   const text = toText(value)
   // One unit past the limit lets `cutTo` see a surrogate pair at the cut.
   let out = text.slice(0, maxLength + 1)
-  if (UNSAFE.test(out)) {
+  if (out.search(UNSAFE) !== -1 || out.includes(BYTE_ORDER_MARK)) {
     out = ''
-    for (const character of text) {
-      out += escapeUnsafe(character)
-      if (out.length > maxLength) {
-        break
-      }
+    for (
+      let start = 0;
+      start < text.length && out.length <= maxLength;
+      start += PART_LENGTH
+    ) {
+      out += text
+        .slice(start, start + PART_LENGTH)
+        .replaceAll(UNSAFE, escapeUnsafe)
+        .replaceAll(BYTE_ORDER_MARK, String.raw`\ufeff`)
     }
   }
   return out.length > maxLength ? `${cutTo(out, maxLength)}…` : out
