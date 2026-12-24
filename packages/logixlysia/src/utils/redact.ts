@@ -1164,7 +1164,8 @@ const pairValueSpans = (
     }
     if (end > from) {
       spans.push([from, end])
-      next = end
+      // A value cut at a quote can end in a name, as in `$secret=@{key="abc"}`.
+      next = text.charAt(end - 1) === '=' ? end - 1 : end
     }
   }
   return spans
