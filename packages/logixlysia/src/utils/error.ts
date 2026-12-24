@@ -3,7 +3,7 @@ import { isObject, isRecord } from './is-record'
 import {
   aggregatedErrors,
   errorBudget,
-  firstErrors,
+  firstItems,
   unboxPrimitive
 } from './json'
 import { REDACTED_TEXT } from './redact'
@@ -284,7 +284,7 @@ const normalizeReadable = (
     const { left } = budget
     if (depth < MAX_CAUSE_DEPTH) {
       safe.errors = readOrUnserializable(() => {
-        const listed = firstErrors(held, budget)
+        const listed = firstItems(held, budget)
         return Array.isArray(listed)
           ? listed.map(entry =>
               readOrUnserializable(() => normalizeNested(entry))

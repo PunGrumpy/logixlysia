@@ -6,8 +6,8 @@ import { configuredService } from '../output'
 import { stdoutWantsColor } from '../utils/color'
 import { isStructuredError, parseError } from '../utils/error'
 import { isObject, isRecord } from '../utils/is-record'
-import { aggregatedErrors, errorBudget, firstErrors } from '../utils/json'
-import type { ErrorBudget } from '../utils/json'
+import { aggregatedErrors, errorBudget, firstItems } from '../utils/json'
+import type { ItemBudget } from '../utils/json'
 import type { LoggedRequest } from '../utils/redact'
 import { sanitizeLogText } from '../utils/sanitize'
 import { frameLines } from '../utils/stack'
@@ -461,13 +461,13 @@ const isErrorLike = (
     ('name' in value && typeof value.name === 'string'))
 
 /** What an AggregateError holds, from the error itself or from its record. */
-const heldErrors = (error: unknown, budget: ErrorBudget): unknown[] => {
+const heldErrors = (error: unknown, budget: ItemBudget): unknown[] => {
   let errors: unknown
   if (error instanceof Error) {
-    errors = firstErrors(aggregatedErrors(error), budget)
+    errors = firstItems(aggregatedErrors(error), budget)
   } else if (isRecord(error) && error.name === 'AggregateError') {
     // A normalized record may hold one entry more: how many were left out.
-    errors = firstErrors(error.errors, { left: errorBudget().left + 1 })
+    errors = firstItems(error.errors, { left: errorBudget().left + 1 })
   }
   return errors === undefined ? [] : [errors].flat()
 }

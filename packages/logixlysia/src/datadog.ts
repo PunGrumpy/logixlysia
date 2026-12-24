@@ -20,7 +20,7 @@ import type {
 } from './adapters/shared'
 import { traceIds } from './adapters/trace-ids'
 import { isRecord } from './utils/is-record'
-import { stringifyForLog } from './utils/json'
+import { firstItems, stringifyForLog } from './utils/json'
 import { cutTo } from './utils/sanitize'
 
 const DEFAULT_SITE = 'datadoghq.com'
@@ -109,11 +109,7 @@ const fitToLimit = (event: Record<string, unknown>) => {
   }
   const removed: string[] = []
   const fits = (): boolean => {
-    const unlisted = removed.length - MAX_LISTED_FIELDS
-    const names = removed.slice(0, MAX_LISTED_FIELDS)
-    if (unlisted > 0) {
-      names.push(`... and ${unlisted} more`)
-    }
+    const names = firstItems(removed, { left: MAX_LISTED_FIELDS })
     text = stringifyForLog({ ...event, [TRIMMED_FIELDS_KEY]: names })
     return Buffer.byteLength(text) <= MAX_LOG_BYTES
   }

@@ -32,27 +32,27 @@ export const aggregatedErrors = (error: Error): unknown => {
  * How many more errors one line may list. Every AggregateError in it draws on
  * the same count, or each level of nesting would multiply the line.
  */
-export interface ErrorBudget {
+export interface ItemBudget {
   left: number
 }
 
-export const errorBudget = (): ErrorBudget => ({ left: MAX_LISTED_ERRORS })
+export const errorBudget = (): ItemBudget => ({ left: MAX_LISTED_ERRORS })
 
 /**
- * The first of `errors`, as many as `budget` has left, and how many were left
+ * The first of `items`, as many as `budget` has left, and how many were left
  * out. Anything but an array is returned as it is.
  */
-export const firstErrors = (errors: unknown, budget: ErrorBudget): unknown => {
-  if (!Array.isArray(errors)) {
-    return errors
+export const firstItems = (items: unknown, budget: ItemBudget): unknown => {
+  if (!Array.isArray(items)) {
+    return items
   }
-  const count = Math.min(errors.length, budget.left)
+  const count = Math.min(items.length, budget.left)
   budget.left -= count
   const listed = Array.from({ length: count }, (_, index) =>
-    readOrUnserializable(() => errors[index])
+    readOrUnserializable(() => items[index])
   )
-  return errors.length > count
-    ? [...listed, `... and ${errors.length - count} more`]
+  return items.length > count
+    ? [...listed, `... and ${items.length - count} more`]
     : listed
 }
 
@@ -60,7 +60,7 @@ export const firstErrors = (errors: unknown, budget: ErrorBudget): unknown => {
  * What JSON would lose entirely: an Error's own fields are not enumerable,
  * and a Map or Set has no enumerable fields at all, so each would be `{}`.
  */
-const toJsonShape = (value: object, budget: ErrorBudget): object => {
+const toJsonShape = (value: object, budget: ItemBudget): object => {
   if (value instanceof Error) {
     const shape: Record<string, unknown> = {
       ...copyFields(value),
@@ -72,7 +72,7 @@ const toJsonShape = (value: object, budget: ErrorBudget): object => {
     }
     const errors = aggregatedErrors(value)
     if (errors !== undefined) {
-      shape.errors = firstErrors(errors, budget)
+      shape.errors = firstItems(errors, budget)
     }
     return shape
   }
