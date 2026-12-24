@@ -215,14 +215,11 @@ interface ResponseSet {
 }
 
 /**
- * Keyed by a dispatch's `set`, then by the lower-cased header name. Not by
- * the Request: a handler can pass its Request to another app's `handle()`, a
- * new dispatch whose plugin chooses its own id.
+ * One for each header name, by a dispatch's `set`. Not by the Request: a
+ * handler can pass its Request to another app's `handle()`, a new dispatch
+ * whose plugin chooses its own id.
  */
-const chosenRequestIds = new WeakMap<
-  ResponseSet,
-  Map<string, ChosenRequestId>
->()
+const chosenRequestIds = new WeakMap<ResponseSet, ChosenRequestId[]>()
 
 /**
  * The id another instance in this dispatch already chose for the header name,
@@ -234,9 +231,9 @@ const chooseRequestId = (
   config: ResolvedRequestIdConfig
 ): ChosenRequestId => {
   const name = config.header.toLowerCase()
-  const chosen = chosenRequestIds.get(set) ?? new Map<string, ChosenRequestId>()
-  const existing = chosen.get(name)
-  if (existing !== undefined) {
+  const chosen = chosenRequestIds.get(set) ?? []
+  const existing = chosen.find(({ header }) => header.toLowerCase() === name)
+  if (existing) {
     return existing
   }
   const choice: ChosenRequestId = {
@@ -244,8 +241,7 @@ const chooseRequestId = (
     id: getOrCreateRequestId(request, config),
     isStamped: false
   }
-  chosen.set(name, choice)
-  chosenRequestIds.set(set, chosen)
+  chosenRequestIds.set(set, [...chosen, choice])
   return choice
 }
 
