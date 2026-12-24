@@ -442,7 +442,7 @@ export const aiMiddleware = (
     const target = resolveLog(log)
     const startedAt = performance.now()
     const recordEnd = (
-      toolCalls: string[],
+      readToolCalls: () => string[],
       finish?: AIFinish,
       msToFirstChunk?: number
     ): void =>
@@ -455,13 +455,13 @@ export const aiMiddleware = (
           model: model.modelId,
           msToFinish,
           provider: model.provider,
-          toolCalls
+          toolCalls: readToolCalls()
         }
       })
     try {
       return { recordEnd, result: await run(), startedAt }
     } catch (error) {
-      recordEnd([])
+      recordEnd(() => [])
       throw error
     }
   }
@@ -469,11 +469,11 @@ export const aiMiddleware = (
   return {
     wrapGenerate: async ({ doGenerate, model }) => {
       const { recordEnd, result } = await observe(model, doGenerate)
-      const { content } = result
-      const toolCalls = Array.isArray(content)
-        ? content.filter(isToolCall).map(({ toolName }) => toolName)
-        : []
-      recordEnd(toolCalls, result)
+      const readToolCalls = (): string[] =>
+        Array.isArray(result.content)
+          ? result.content.filter(isToolCall).map(({ toolName }) => toolName)
+          : []
+      recordEnd(readToolCalls, result)
       return result
     },
     wrapStream: async ({ doStream, model }) => {
@@ -486,7 +486,7 @@ export const aiMiddleware = (
       const settle = (): void => {
         if (!settled) {
           settled = true
-          recordEnd(toolCalls, finish, msToFirstChunk)
+          recordEnd(() => toolCalls, finish, msToFirstChunk)
         }
       }
       // Bun 1.3 never calls a TransformStream's cancel, so a transformer cannot
@@ -517,14 +517,18 @@ export const aiMiddleware = (
             return
           }
           const chunk = next.value
-          if (msToFirstChunk === undefined && chunk.type === 'text-delta') {
-            msToFirstChunk = performance.now() - startedAt
-          }
-          if (chunk.type === 'finish') {
-            finish = chunk as AIFinish
-          }
-          if (isToolCall(chunk)) {
-            toolCalls.push(chunk.toolName)
+          try {
+            if (msToFirstChunk === undefined && chunk.type === 'text-delta') {
+              msToFirstChunk = performance.now() - startedAt
+            }
+            if (chunk.type === 'finish') {
+              finish = chunk as AIFinish
+            }
+            if (isToolCall(chunk)) {
+              toolCalls.push(chunk.toolName)
+            }
+          } catch {
+            // It is not a chunk as the SDK types it, and still goes to the app.
           }
           controller.enqueue(chunk)
         }
