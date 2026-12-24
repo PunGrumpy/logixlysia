@@ -1,7 +1,8 @@
 import { copyPlain } from '../utils/copy-plain'
+import { defineField } from '../utils/define-field'
 import { isObject, isRecord } from '../utils/is-record'
 import { copyFields } from '../utils/stack'
-import { UNSERIALIZABLE_TEXT } from '../utils/unserializable'
+import { readKey } from '../utils/unserializable'
 
 export type ContextKey = Request | object
 
@@ -39,16 +40,6 @@ const isPlainObject = (value: unknown): boolean => {
   return proto === Object.prototype || proto === null
 }
 
-// Not `readOrUnserializable`: this runs for every field of every merge, and a
-// closure for each one shows in the benchmark.
-const readField = (source: Record<string, unknown>, field: string): unknown => {
-  try {
-    return source[field]
-  } catch {
-    return UNSERIALIZABLE_TEXT
-  }
-}
-
 /** The keys of `value` if `accepts` takes it and it can be read. A revoked Proxy cannot. */
 const keysIf = (
   accepts: (value: unknown) => boolean,
@@ -59,20 +50,6 @@ const keysIf = (
   } catch {
     return undefined
   }
-}
-
-// defineProperty, not assignment: a `__proto__` key must become an own property.
-const defineField = (
-  target: Record<string, unknown>,
-  field: string,
-  value: unknown
-): void => {
-  Object.defineProperty(target, field, {
-    configurable: true,
-    enumerable: true,
-    value,
-    writable: true
-  })
 }
 
 /**
@@ -112,7 +89,7 @@ const mergeFields = (
       continue
     }
     const previous = Object.hasOwn(target, field) ? target[field] : undefined
-    const next = readField(source as Record<string, unknown>, field)
+    const next = readKey(source as object, field)
     defineField(target, field, mergeValue(previous, next, depth))
   }
 }

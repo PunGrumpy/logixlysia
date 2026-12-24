@@ -1,3 +1,4 @@
+import { defineField } from './define-field'
 import {
   DEPTH_TEXT,
   readOrUnserializable,
@@ -87,14 +88,7 @@ const copyValue = (
   const names = Object.keys(value)
   copies.set(value, fields)
   for (const field of names) {
-    // defineProperty, not assignment: a `__proto__` key must become an own
-    // property.
-    Object.defineProperty(fields, field, {
-      configurable: true,
-      enumerable: true,
-      value: copyField(field),
-      writable: true
-    })
+    defineField(fields, field, copyField(field))
   }
   return fields
 }
