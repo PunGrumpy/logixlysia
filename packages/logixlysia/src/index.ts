@@ -10,8 +10,21 @@ import {
 import { LINE_SETTLED } from './context/line-settled'
 import { createRequestContextStore, keyOf } from './context/request-context'
 import { REQUEST_LOGGER } from './context/request-logger'
-import { sharedRequest, startRequest } from './context/shared-request'
-import type { InstanceRecord } from './context/shared-request'
+import {
+  currentRequest,
+  findRequest,
+  isWrapOnly,
+  markUpgraded,
+  openRequest,
+  startRequest
+} from './context/shared-request'
+import type {
+  ChosenRequestId,
+  InstanceRecord,
+  ResponseSet,
+  SharedRequest,
+  Visit
+} from './context/shared-request'
 import {
   assertForkArguments,
   loggerStorage,
@@ -114,23 +127,15 @@ const resolveHandledStatus = (
 }
 
 /**
- * What `log.discard()` was called for: a dispatch, keyed like `lineOwners`
- * below so a Request forwarded to another app's `handle()` keeps its line
- * there, or the record itself for a job and for a call made before the
- * dispatch is known. Shared by every instance: the instance that writes the
- * line is not always the one whose `log` the handler held.
+ * On what a wrap returns, the same for a dispatch that has started: Elysia 2 can
+ * run the wraps of several instances, one inside the other.
  */
-const discarded = new WeakSet<object>()
+const VISIT = Symbol('logixlysia.visit')
 
-/**
- * The instance that writes a dispatch's line, keyed like `chosenRequestIds`
- * below: a Request forwarded to another app's `handle()` gets a line there
- * and keeps its own here.
- */
-const lineOwners = new WeakMap<object, string>()
-
-/** The instance of each wrap. Elysia 2 can run several, one inside the other. */
-const wrapOwners = new WeakMap<object, string>()
+interface Fetch {
+  (request: Request, server: unknown): unknown
+  [VISIT]?: Visit
+}
 
 /**
  * The state in which each instance of an app leaves its name. Elysia merges the
@@ -140,15 +145,12 @@ const INSTANCES = '~logixlysia'
 
 let instanceCount = 0
 
-/**
- * What the client got, as the wrap of one instance saw it, for each dispatch
- * whose line another instance writes from its hooks. They do not see it all.
- */
-const answersSeen = new WeakMap<object, { headers?: Headers; status: number }>()
-
 /** Whether another instance on the app can write the line of a wrapped request. */
-const isContested = ({ instances = {}, seenByWrap }: RequestRecord): boolean =>
-  seenByWrap && Object.keys(instances).length > 1
+const isContested = ({
+  seenByWrap,
+  shared: { instances = {}, set }
+}: RequestRecord): boolean =>
+  seenByWrap && set !== undefined && Object.keys(instances).length > 1
 
 /**
  * Records each request the server upgrades to a WebSocket. After an upgrade
@@ -167,66 +169,29 @@ const trackUpgrades = (server: unknown): void => {
       const upgraded: unknown = Reflect.apply(original, this, args)
       const [request] = args
       if (upgraded === true && request instanceof Request) {
-        const shared = sharedRequest(request) ?? startRequest(request)
-        shared.isUpgraded = true
+        markUpgraded(request)
       }
       return upgraded
     }
   )
 }
 
-interface ChosenRequestId {
-  /** The header key, as the instance that chose the id spelled it. */
-  header: string
-  id: string
-  /**
-   * Whether `withRequestIdHeader` gives the response the id. In `set.headers`
-   * the id is then hidden, so that an object without another header still
-   * counts as empty for Elysia.
-   */
-  isStamped: boolean
-  /**
-   * The id of an earlier request that a headers object of the app shows. A
-   * handler can assign a copy of that object.
-   */
-  leftover?: number | string
-}
-
-/**
- * Elysia makes one for every dispatch and hands it to each instance in it. An
- * app can assign one `headers` object from every request, so that object
- * stands for no dispatch.
- */
-interface ResponseSet {
-  headers: Record<string, string | number>
-  status?: number | string
-}
-
-/**
- * One for each header name, by a dispatch's `set`. Not by the Request: a
- * handler can pass its Request to another app's `handle()`, a new dispatch
- * whose plugin chooses its own id.
- */
-const chosenRequestIds = new WeakMap<ResponseSet, ChosenRequestId[]>()
-
 /** The id another instance in this dispatch already chose for the header name. */
 const findRequestId = (
-  set: ResponseSet,
+  { requestIds }: SharedRequest,
   config: ResolvedRequestIdConfig
 ): ChosenRequestId | undefined => {
   const name = config.header.toLowerCase()
-  return chosenRequestIds
-    .get(set)
-    ?.find(({ header }) => header.toLowerCase() === name)
+  return requestIds?.find(({ header }) => header.toLowerCase() === name)
 }
 
 /** That one, else one this instance chooses now under its own header key. */
 const chooseRequestId = (
   request: Request,
-  set: ResponseSet,
+  shared: SharedRequest,
   config: ResolvedRequestIdConfig
 ): ChosenRequestId => {
-  const existing = findRequestId(set, config)
+  const existing = findRequestId(shared, config)
   if (existing) {
     return existing
   }
@@ -235,7 +200,8 @@ const chooseRequestId = (
     id: getOrCreateRequestId(request, config),
     isStamped: false
   }
-  chosenRequestIds.set(set, [...(chosenRequestIds.get(set) ?? []), choice])
+  shared.requestIds ??= []
+  shared.requestIds.push(choice)
   return choice
 }
 
@@ -321,7 +287,7 @@ const PLAIN_ANSWERS = new Set<unknown>([Array, Object])
  * body hardly ever has the status of `set`, nor the type that Elysia gives.
  */
 const isMadeAnew = (
-  { set, shared: { returned } }: RequestRecord,
+  { shared: { returned, set } }: RequestRecord,
   response: Response
 ): boolean =>
   (returned instanceof ReadableStream ||
@@ -418,7 +384,7 @@ const readyAnswer = (
   if (requestId) {
     dropTransferEncoding(set, returned)
   }
-  if (shared.wraps > 0) {
+  if (shared.wrapper) {
     shared.returned = returned
     shared.returnedStored = isStoredEvents(returned, set.headers)
   }
@@ -434,7 +400,7 @@ const readyLater = async (
   try {
     const returned = await pending
     // A later hook can have answered before the promise settled.
-    if (shared.wraps === 0 || shared.returned === pending) {
+    if (!shared.wrapper || shared.returned === pending) {
       readyAnswer(record, set, returned)
     }
   } catch {
@@ -463,14 +429,8 @@ interface RequestRecord extends InstanceRecord {
    * which needs a flush of its own.
    */
   finalFlush: 'due' | 'waiting' | 'started'
-  /** Finishes a request that waits for another instance to take its line. */
-  finishLate?: () => void
   /** The app logged through this instance during the request. */
   hasOwnLines: boolean
-  /** The state of the app under `INSTANCES`. An app can drop it. */
-  instances?: object
-  /** Elysia ran a hook that it runs for the routes of this instance alone. */
-  isOwn: boolean
   lateFlushQueued: boolean
   log?: RequestScopedLogger
   /** The promise a handler returned unawaited; the line waits for it. */
@@ -479,7 +439,6 @@ interface RequestRecord extends InstanceRecord {
   requestId?: ChosenRequestId
   scopeOpen: boolean
   seenByWrap: boolean
-  set?: ResponseSet
   /** The `set.headers` the scope opened with, the request id in it. */
   setHeaders?: ResponseSet['headers']
   streamHeaders?: Headers
@@ -491,6 +450,44 @@ interface RequestRecord extends InstanceRecord {
 const rememberRoute = ({ shared }: RequestRecord, route: unknown): void => {
   if (typeof route === 'string' && route.length > 0) {
     shared.route = route
+  }
+}
+
+/**
+ * Puts the request id on the headers object a handler assigned over the one
+ * the id was written to, if the handler gave it none, and shows the id in one
+ * that got another header. The id is the one in the old object, where the
+ * handler can have changed or removed it.
+ */
+const keepRequestIdHeader = (record: RequestRecord, set: ResponseSet): void => {
+  const { requestId, setHeaders } = record
+  if (!requestId) {
+    return
+  }
+  const { header } = requestId
+  if (setHeaders !== set.headers) {
+    const id =
+      setHeaders instanceof Headers
+        ? (setHeaders.get(header) ?? undefined)
+        : setHeaders?.[header]
+    const given = writtenHeader(set.headers, header.toLowerCase())
+    const isGiven =
+      (given ?? requestId.leftover) !== requestId.leftover &&
+      !idHolders.has(set.headers)
+    if (id !== undefined && !isGiven) {
+      Reflect.set(set, 'headers', withRequestId(set.headers, requestId, id))
+    }
+    record.setHeaders = set.headers
+    return
+  }
+  const names = Object.keys(setHeaders)
+  if (
+    names.length > 0 &&
+    !names.includes(header) &&
+    Object.hasOwn(setHeaders, header)
+  ) {
+    Reflect.defineProperty(setHeaders, header, { enumerable: true })
+    idHolders.set(setHeaders, set)
   }
 }
 
@@ -936,12 +933,12 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
   rawOptions: Options = {}
 ): LogixlysiaPlugin<TFields> => {
   const options = resolveOptions(rawOptions)
-  const previousBySet = new WeakMap<object, RequestRecord>()
   const instance = `instance ${(instanceCount += 1)}`
   /** Each `Response` that this instance gave the id of a request. */
   const stamped = new WeakSet<object>()
-  const openRecord = (request: Request): RequestRecord => {
-    const shared = sharedRequest(request) ?? startRequest(request)
+  const findWaitUntil = (): WaitUntil | undefined =>
+    options.config?.waitUntil ?? platformWaitUntil()
+  const recordIn = (shared: SharedRequest): RequestRecord => {
     const existing = shared.records[instance] as RequestRecord | undefined
     if (existing) {
       return existing
@@ -951,53 +948,34 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       error: undefined,
       finalFlush: 'due',
       hasOwnLines: false,
-      instances: undefined,
-      isOwn: false,
       lateFlushQueued: false,
       log: undefined,
       phase: 'open',
       requestId: undefined,
       scopeOpen: false,
       seenByWrap: false,
-      set: undefined,
       setHeaders: undefined,
       shared,
       streamPulled: false,
-      waitUntil: undefined
+      // Late lines and abort listeners may run in a different invocation.
+      waitUntil: findWaitUntil()
     }
     shared.records[instance] = record
     return record
   }
-  const findWaitUntil = (): WaitUntil | undefined =>
-    options.config?.waitUntil ?? platformWaitUntil()
+  const currentRecord = (request: Request): RequestRecord =>
+    recordIn(currentRequest(request, instance))
   const contextStore = createRequestContextStore(key =>
-    key instanceof Request ? openRecord(key) : keyOf(key)
+    key instanceof Request ? currentRecord(key) : keyOf(key)
   )
-
-  // Late hooks must still see the closed record. Only a new dispatch replaces it.
-  const openDispatch = (request: Request, set?: ResponseSet): RequestRecord => {
-    let record = openRecord(request)
-    record.finishLate?.()
-    // An instance whose sibling wrote the line can still have an open record.
-    const isNext = set && record.set && record.set !== set
-    if (record.phase === 'closed' || (isNext && record.phase !== 'streaming')) {
-      // An unwrapped error may still be waiting for its afterResponse hook.
-      if (record.set) {
-        previousBySet.set(record.set, record)
-      }
-      const { shared } = record
-      shared.records[instance] = undefined
-      // A later instance finds the new dispatch started.
-      if (sharedRequest(request) === shared) {
-        startRequest(request, shared.records)
-      }
-      record = openRecord(request)
-    }
-    record.set ??= set
-    // Late lines and abort listeners may run in a different invocation.
-    record.waitUntil ??= findWaitUntil()
-    return record
-  }
+  const recordOf = (
+    request: Request,
+    set: ResponseSet,
+    store: { [INSTANCES]?: object }
+  ): RequestRecord =>
+    recordIn(
+      findRequest(request, set) ?? openRequest(request, set, store[INSTANCES])
+    )
   const sinks = resolveSinks(options.config)
   const baseLogger = createPluginLogger(options, contextStore, sinks)
   const wrapWs = createWsHandlerWrapper(
@@ -1097,16 +1075,13 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
   }
   const logFilter = options.config?.logFilter
   const hidesAccessLinePath = resolveAccessLineFilter(logFilter?.accessLine)
-  const isDiscarded = (record: RequestRecord): boolean =>
-    discarded.has(record) ||
-    (record.set !== undefined && discarded.has(record.set))
   const hidesAccessLine = (
     request: Request,
     record: RequestRecord,
     status: number
   ): boolean =>
     status < CLIENT_ERROR_STATUS &&
-    (isDiscarded(record) ||
+    (record.shared.isDiscarded ||
       hidesAccessLinePath?.(parseRequestUrlOnce(request).pathname) === true)
   const emitCustomLog = (
     level: LogLevel,
@@ -1120,7 +1095,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       return
     }
 
-    const record = dispatch ?? openRecord(request)
+    const record = dispatch ?? currentRecord(request)
     const timing = { beforeTime: record.shared.startedAt, dispatch: record }
     const outcome = baseLogger.log(
       level,
@@ -1164,7 +1139,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       debug: (message, context) =>
         emitCustomLog('DEBUG', request, message, context, undefined, record),
       discard: () => {
-        discarded.add(record.set ?? record)
+        record.shared.isDiscarded = true
       },
       error: (error, context) => {
         if (typeof error === 'string') {
@@ -1200,8 +1175,10 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     })
     return log
   }
-  const getRequestScopedLogger = (request: Request): RequestScopedLogger => {
-    const record = openRecord(request)
+  const getRequestScopedLogger = (
+    request: Request,
+    record = currentRecord(request)
+  ): RequestScopedLogger => {
     record.log ??= createRequestLogger(request, record)
     return record.log
   }
@@ -1225,24 +1202,24 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       return
     }
     record.scopeOpen = true
-    if (!record.seenByWrap && record.set) {
+    if (!record.seenByWrap && record.shared.set) {
       flushedAfterHooks.add(options)
       // From JavaScript this can be `false`, which keeps every default.
       if (isObject(rawOptions)) {
         flushedAfterHooks.add(rawOptions)
       }
     }
-    logger.beginRequest(request)
+    logger.beginRequest(request, record)
     const choice =
       requestIdConfig &&
       (isAnswered
-        ? findRequestId(set, requestIdConfig)
-        : chooseRequestId(request, set, requestIdConfig))
+        ? findRequestId(record.shared, requestIdConfig)
+        : chooseRequestId(request, record.shared, requestIdConfig))
     if (choice) {
       // The answer to an upgrade gets its headers from `set` alone.
       choice.isStamped ||= record.seenByWrap && !request.headers.has('upgrade')
       record.requestId = choice
-      contextStore.pinContext(request, { requestId: choice.id })
+      contextStore.pinContext(record, { requestId: choice.id })
       if (!isAnswered) {
         // Set at the start: a short-circuited request never reaches the later
         // hooks, and the wrap runs after the Response exists.
@@ -1252,68 +1229,33 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     record.setHeaders = set.headers
 
     if (enrichers && !isExcludedRequest(sinks, request)) {
-      applyRequestEnrichers(enrichers, contextStore, request, onSinkError)
+      applyRequestEnrichers(
+        enrichers,
+        contextStore,
+        request,
+        onSinkError,
+        record
+      )
     }
   }
 
   const openLogger = (
     request: Request,
+    record: RequestRecord,
     set: ResponseSet
   ): RequestScopedLogger => {
-    const record = openDispatch(request, set)
     openRequestScope(request, record, set)
-    claimAmongWraps(record, set)
-    return getRequestScopedLogger(request)
+    claimAmongWraps(record)
+    return getRequestScopedLogger(request, record)
   }
 
   const routeLogger = (
     request: Request,
-    set: ResponseSet,
+    record: RequestRecord,
     route: unknown
   ): RequestScopedLogger => {
-    rememberRoute(openDispatch(request, set), route)
-    return getRequestScopedLogger(request)
-  }
-
-  /**
-   * Puts the request id on the headers object a handler assigned over the one
-   * the id was written to, if the handler gave it none, and shows the id in one
-   * that got another header. The id is the one in the old object, where the
-   * handler can have changed or removed it.
-   */
-  const keepRequestIdHeader = (
-    record: RequestRecord,
-    set: ResponseSet
-  ): void => {
-    const { requestId, setHeaders } = record
-    if (!requestId) {
-      return
-    }
-    const { header } = requestId
-    if (setHeaders !== set.headers) {
-      const id =
-        setHeaders instanceof Headers
-          ? (setHeaders.get(header) ?? undefined)
-          : setHeaders?.[header]
-      const given = writtenHeader(set.headers, header.toLowerCase())
-      const isGiven =
-        (given ?? requestId.leftover) !== requestId.leftover &&
-        !idHolders.has(set.headers)
-      if (id !== undefined && !isGiven) {
-        Reflect.set(set, 'headers', withRequestId(set.headers, requestId, id))
-      }
-      record.setHeaders = set.headers
-      return
-    }
-    const names = Object.keys(setHeaders)
-    if (
-      names.length > 0 &&
-      !names.includes(header) &&
-      Object.hasOwn(setHeaders, header)
-    ) {
-      Reflect.defineProperty(setHeaders, header, { enumerable: true })
-      idHolders.set(setHeaders, set)
-    }
+    rememberRoute(record, route)
+    return getRequestScopedLogger(request, record)
   }
 
   /**
@@ -1336,10 +1278,9 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       enrichers.response.length > 0 &&
       !isExcludedRequest(sinks, request)
     ) {
-      const { set } = record
+      const { answer, set } = record.shared
       // A wrap sees the final response, `set.headers` merged into it.
-      const isFinal =
-        record.seenByWrap || (set !== undefined && answersSeen.get(set))
+      const isFinal = record.seenByWrap || answer !== undefined
       applyResponseEnrichers(
         enrichers,
         contextStore,
@@ -1373,47 +1314,20 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
   }
 
   /**
-   * Takes the dispatch's line for an instance the wrap did not see, unless
-   * another instance took it first. An instance whose wrap saw the request
-   * then only finalizes its record. The `set` a hook gets stands for the
-   * dispatch until the record holds one.
+   * Takes the dispatch's line, unless another instance took it first, which
+   * then only finalizes its record.
    */
-  const claimLine = (record: RequestRecord, set: object): void => {
-    const dispatch = record.set ?? set
-    if (!lineOwners.has(dispatch)) {
-      lineOwners.set(dispatch, instance)
-    }
-  }
-
-  /**
-   * Elysia can run the wrap of one instance and the hooks of another, which
-   * alone get the `set` of the dispatch. Another app that a hook handed the
-   * request to has a `set` of its own.
-   */
-  const tellSiblings = (
-    { instances = {}, seenByWrap, shared }: RequestRecord,
-    set: ResponseSet
-  ): void => {
-    if (shared.wraps <= (seenByWrap ? 1 : 0)) {
-      return
-    }
-    for (const key of Object.keys(instances)) {
-      const sibling = shared.records[key] as RequestRecord | undefined
-      if (sibling) {
-        sibling.set ??= set
-        sibling.instances ??= instances
-      }
-    }
+  const claimLine = ({ shared }: RequestRecord): void => {
+    shared.owner ??= instance
   }
 
   /**
    * Called from the hooks that Elysia runs for the routes of this instance
    * alone, while the wrap of each instance sees every request of the app.
    */
-  const claimAmongWraps = (record: RequestRecord, set: object): void => {
-    record.isOwn = true
-    if (record.seenByWrap && record.shared.wraps > 1) {
-      claimLine(record, set)
+  const claimAmongWraps = (record: RequestRecord): void => {
+    if (record.seenByWrap) {
+      claimLine(record)
     }
   }
 
@@ -1440,44 +1354,36 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     if (record.phase === 'closed') {
       return
     }
-    const { set } = record
-    if (set && isContested(record)) {
-      if (record.isOwn) {
-        // Elysia runs the last hook of another instance even after an error.
-        claimLine(record, set)
-      } else {
-        const headers = keptHeaders(responseHeaders)
-        answersSeen.set(set, { headers, status: givenStatus })
-        if (!lineOwners.has(set)) {
-          // Elysia skipped the hooks from which another instance takes the
-          // line, all but the last.
-          record.finishLate = () => {
-            claimLine(record, set)
-            finishRequest(request, record, givenStatus, headers)
-          }
-          const finishAfterHooks = async (): Promise<void> => {
-            await afterResponseHooks()
-            record.finishLate?.()
-          }
-          handOffEarly(record, holdFlushes(finishAfterHooks()))
-          return
+    const { shared } = record
+    // Elysia runs the last hook of another instance even after an error.
+    if (isContested(record) && shared.owner !== instance) {
+      const headers = keptHeaders(responseHeaders)
+      shared.answer = { headers, status: givenStatus }
+      if (!shared.owner) {
+        // Elysia skipped the hooks from which another instance takes the
+        // line, all but the last.
+        const finishAfterHooks = async (): Promise<void> => {
+          await afterResponseHooks()
+          claimLine(record)
+          finishRequest(request, record, givenStatus, headers)
         }
+        handOffEarly(record, holdFlushes(finishAfterHooks()))
+        return
       }
     }
-    const status = record.shared.isUpgraded
-      ? SWITCHING_PROTOCOLS_STATUS
-      : givenStatus
+    claimLine(record)
+    const status = shared.isUpgraded ? SWITCHING_PROTOCOLS_STATUS : givenStatus
     record.phase = 'closed'
+    shared.isOver = true
     const { error: thrown } = record
     record.error = undefined
     const answered = threwAnswer(thrown)
     const error = answered ? undefined : thrown
-    const owner = lineOwners.get(set ?? record)
-    if (owner !== undefined && owner !== instance) {
+    if (shared.owner !== instance) {
       try {
         logger.finalizeRequest(
           request,
-          { beforeTime: record.shared.startedAt },
+          { beforeTime: shared.startedAt },
           status,
           error
         )
@@ -1551,7 +1457,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     record.phase = 'streaming'
     const finish = finishOnAbort(request, () => settleStream(request, record))
     const log = useAsyncLocalStorage
-      ? getRequestScopedLogger(request)
+      ? getRequestScopedLogger(request, record)
       : undefined
     let isFirst = true
     watchIterator(body, {
@@ -1585,12 +1491,16 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
    * it: with `aot: false` Elysia then skips the app's later hooks. An iterator
    * can answer several requests, so its methods are replaced only once.
    */
-  const scopeBody = (request: Request, handled: unknown): void => {
+  const scopeBody = (
+    request: Request,
+    record: RequestRecord,
+    handled: unknown
+  ): void => {
     const body = asStatusResponse(handled)?.response ?? handled
     if (!useAsyncLocalStorage || !isIterator(body)) {
       return
     }
-    const log = getRequestScopedLogger(request)
+    const log = getRequestScopedLogger(request, record)
     if (!bodyLoggers.has(body)) {
       replaceMethods(
         body,
@@ -1615,15 +1525,13 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     responseHeaders?: Headers
   ): void => {
     // Only the last hook of this instance may have run.
-    record.set ??= set
     openRequestScope(request, record, set, true)
-    claimLine(record, set)
-    const seen = answersSeen.get(set)
+    const { answer } = record.shared
     finishRequest(
       request,
       record,
-      seen?.status ?? status,
-      seen ? seen.headers : responseHeaders
+      answer?.status ?? status,
+      answer ? answer.headers : responseHeaders
     )
     exitRequestScope(record)
   }
@@ -1642,14 +1550,14 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
   ): Promise<void> => {
     record.pendingHandler = pending
     const hooksRan = holdFlushes(afterResponseHooks())
-    claimLine(record, set)
+    claimLine(record)
     exitRequestScope(record)
     let status = SERVER_ERROR_STATUS
     let headers: Headers | undefined
     let failure: unknown
     try {
       const handled = await pending
-      scopeBody(request, handled)
+      scopeBody(request, record, handled)
       status = resolveHandledStatus(set.status, handled)
       headers = keptHeaders(headersToMap(handled, set.headers))
     } catch (error) {
@@ -1672,7 +1580,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     set: ResponseSet,
     returned: unknown
   ): void => {
-    scopeBody(request, returned)
+    scopeBody(request, record, returned)
     if (returned instanceof Promise) {
       handOffEarly(record, finishWhenSettled(request, record, set, returned))
       return
@@ -1703,13 +1611,13 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
 
   const openJob = (name: string) => {
     const request = syntheticRequest('JOB', name)
-    const record = openDispatch(request)
+    const record = currentRecord(request)
     try {
       openRequestScope(request, record, { headers: {} })
     } catch (failure) {
       reportFormatError(failure, onSinkError)
     }
-    return { log: getRequestScopedLogger(request), record, request }
+    return { log: getRequestScopedLogger(request, record), record, request }
   }
 
   /** Runs `fn` in the scope of a job and writes the job's final line. */
@@ -1724,7 +1632,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
         const store = closeRequest(request, record, status, undefined, error)
         if (status >= CLIENT_ERROR_STATUS) {
           logger.handleHttpError(request, error, { ...store, status })
-        } else if (successLine && !isDiscarded(record)) {
+        } else if (successLine && !record.shared.isDiscarded) {
           logger.log(levelForStatus(status), request, { status }, store)
         }
       } catch (failure) {
@@ -1838,24 +1746,18 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     return followed
   }
 
-  const wrapFetch = (fetch: (request: Request, server: unknown) => unknown) => {
-    const inner = wrapOwners.get(fetch)
-    const wrapped = (request: Request, server: unknown): unknown => {
-      const record = openDispatch(request)
-      const { shared } = record
+  const createWrap = (fetch: Fetch) => {
+    const inner = fetch[VISIT] ?? ((request, server) => fetch(request, server))
+    const visit: Visit = (request, server, shared) => {
+      const record = recordIn(shared)
       record.seenByWrap = true
-      shared.wraps += 1
-      if (inner) {
-        // No instance learns the `set` of a request that an earlier `onRequest`
-        // hook answers.
-        lineOwners.set(record, inner)
-      }
+      shared.wrapper = instance
       const respond = async (): Promise<unknown> => {
         let response: unknown
         try {
           response = withRequestIdHeader(
             record,
-            await fetch(request, server),
+            await inner(request, server, shared),
             stamped
           )
         } catch (error) {
@@ -1865,8 +1767,9 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
           finishRequest(request, record, SERVER_ERROR_STATUS)
           throw error
         }
-        const { returned } = shared
-        shared.returned = undefined
+        // The first hook can have given the record to another wrap's dispatch.
+        const { returned, returnedStored } = record.shared
+        record.shared.returned = undefined
         // The runtime neither reads nor cancels the body of a HEAD response, so
         // waiting for its end would leave the request without a line. Bun 1.3
         // does the same once the client has left.
@@ -1885,11 +1788,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
         }
         // Elysia 2 hands an `sse()` body over before its first pull, and a
         // later hook can have put another body in the place of that one.
-        if (
-          sendsBody &&
-          response instanceof Response &&
-          !shared.returnedStored
-        ) {
+        if (sendsBody && response instanceof Response && !returnedStored) {
           const live = liveStreamBody(response, isPulled)
           if (live) {
             return finishWhenBodyEnds(request, record, response, live)
@@ -1914,11 +1813,21 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
         return response
       }
       return useAsyncLocalStorage
-        ? loggerStorage.run(getRequestScopedLogger(request), respond)
+        ? loggerStorage.run(getRequestScopedLogger(request, record), respond)
         : respond()
     }
-    wrapOwners.set(wrapped, instance)
-    return wrapped
+    const wrapped: Fetch = (request, server) =>
+      startRequest(request, server, visit)
+    wrapped[VISIT] = visit
+    return { fetch, wrapped }
+  }
+  let wrap: ReturnType<typeof createWrap> | undefined
+  const wrapFetch = (fetch: Fetch): Fetch => {
+    // Elysia 1.x wraps the same function again for every request.
+    if (wrap?.fetch !== fetch) {
+      wrap = createWrap(fetch)
+    }
+    return wrap.wrapped
   }
 
   const app = new Elysia({
@@ -1942,12 +1851,14 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     // merged global hook, which would remove the per-module derive below.
     .use(
       new Elysia({ name: 'Logixlysia/log' })
-        .derive(({ request, route, set }) => ({
-          log: routeLogger(request, set, route)
+        .derive(({ request, route, set, store }) => ({
+          log: routeLogger(request, recordOf(request, set, store), route)
         }))
         .as('global')
     )
-    .derive(({ request, set }) => ({ log: openLogger(request, set) }))
+    .derive(({ request, set, store }) => ({
+      log: openLogger(request, recordOf(request, set, store), set)
+    }))
     .onStart(({ server }): void => {
       startedServer = server
       trackUpgrades(server)
@@ -1960,30 +1871,29 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       await shutdownWithin(options, flushTimeoutMs, { close: false })
     })
     .onRequest(({ request, set, store }) => {
-      const record = openDispatch(request, set)
+      const record = recordOf(request, set, store)
       const { shared } = record
       store.beforeTime = shared.startedAt
-      record.instances = store[INSTANCES]
-      tellSiblings(record, set)
+      shared.instances = store[INSTANCES]
       openRequestScope(request, record, set)
 
       if (useAsyncLocalStorage && !record.seenByWrap) {
-        if (record.shared.callerLogger === undefined) {
+        if (shared.callerLogger === undefined) {
           const caller = loggerStorage.getStore()
-          record.shared.callerLogger = caller ? new WeakRef(caller) : null
+          shared.callerLogger = caller ? new WeakRef(caller) : null
         }
-        loggerStorage.enterWith(getRequestScopedLogger(request))
+        loggerStorage.enterWith(getRequestScopedLogger(request, record))
         queueMicrotask(() => {
           // Until it has run a microtask, Bun before 1.4 keeps what a server
           // callback entered for whatever comes next: a timer or a request.
         })
       }
     })
-    .onAfterHandle(({ request, response, responseValue, set }) => {
+    .onAfterHandle(({ request, response, responseValue, set, store }) => {
       // Elysia 2 fills only `responseValue`, and 1.x with `aot: false` only
       // `response`.
       const handled = responseValue ?? response
-      const record = openRecord(request)
+      const record = recordOf(request, set, store)
       keepRequestIdHeader(record, set)
       readyAnswer(record, set, handled)
       if (handled instanceof Promise) {
@@ -2009,19 +1919,20 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
         return own
       }
     })
-    .onError(({ request, error, route, set }) => {
+    .onError(({ request, error, route, set, store }) => {
       // The socket's hook wrote a line for it. The upgrade did not fail, and
       // can still be open here.
       if (isLoggedFailure(request, error)) {
         return
       }
       // A body that fails to parse ends the request before any derive runs.
-      const record = openRecord(request)
+      const record = recordOf(request, set, store)
       rememberRoute(record, route)
       const isRepeated = record.error === error
       record.error = error
       keepRequestIdHeader(record, set)
       if (record.seenByWrap) {
+        claimAmongWraps(record)
         return
       }
       if (record.phase === 'closed') {
@@ -2040,7 +1951,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
         // and not earlier, in the derive: an error hook registered before
         // this instance can throw, and then no hook of this instance runs
         // again to write the line it took.
-        claimLine(record, set)
+        claimLine(record)
         // Compiled Elysia 1.x skips a scoped afterResponse after an error, so
         // the close onAfterResponse would do is also scheduled here.
         closeUnwrappedLater(request, record, set)
@@ -2048,13 +1959,16 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     })
     .onAfterResponse(context => {
       const { request, response, responseValue, set, store } = context
-      const record = previousBySet.get(set) ?? openRecord(request)
-      if (record.seenByWrap || record.phase === 'closed') {
-        claimAmongWraps(record, set)
+      const instances = store[INSTANCES]
+      const known = findRequest(request, set)
+      if (!known && isWrapOnly(request, instances)) {
         return
       }
-      record.instances ??= store[INSTANCES]
-      tellSiblings(record, set)
+      const record = recordIn(known ?? openRequest(request, set, instances))
+      if (record.seenByWrap || record.phase === 'closed') {
+        claimAmongWraps(record)
+        return
+      }
       const answered = responseValue ?? response
       if (
         record.pendingHandler !== undefined &&

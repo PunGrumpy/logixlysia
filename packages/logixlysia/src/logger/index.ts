@@ -20,7 +20,13 @@ import { isObject } from '../utils/is-record'
 import { buildPinoRedactPaths } from '../utils/redact'
 import { parseRequestUrlOnce } from '../utils/request-url'
 import { createFormatContext, toPinoPrettyTranslateTime } from './create-logger'
-import { emit, isExcludedRequest, isSuppressed, resolveSinks } from './emit'
+import {
+  emit,
+  isExcludedRequest,
+  isSuppressed,
+  recordKey,
+  resolveSinks
+} from './emit'
 import type { EmitOutcome, Sinks } from './emit'
 import { handleHttpError } from './handle-http-error'
 import { loadPino, loadPretty } from './load-pino.cjs'
@@ -194,6 +200,7 @@ const createLazyPino = (
 
 /** The logger the plugin builds on: it also learns what sampling did. */
 export interface PluginLogger extends Logger {
+  beginRequest: (request: RequestInfo, dispatch?: InstanceRecord) => void
   /** Returns the number of buffered records the tail verdict replayed. */
   finalizeRequest: (
     request: RequestInfo,
@@ -256,7 +263,7 @@ const buildLogger = (
       return 0
     }
 
-    const key = store.dispatch ?? contextStore.dispatchKey?.(request) ?? request
+    const key = recordKey(contextStore, request, store.dispatch)
     const outcome: RequestOutcome = {
       context: config?.sampling?.tail?.keep
         ? contextStore.getContext(key)
@@ -304,9 +311,9 @@ const buildLogger = (
   }
 
   return {
-    beginRequest: request => {
+    beginRequest: (request, dispatch) => {
       if (sampling && !isExcludedRequest(sinks, request)) {
-        sampling.begin(contextStore.dispatchKey?.(request) ?? request)
+        sampling.begin(recordKey(contextStore, request, dispatch))
       }
     },
     debug: (request, message, context) => {

@@ -1,6 +1,5 @@
 import { captureLogData, mergeLogDataContext } from '../context/request-context'
 import type { RequestContextStore } from '../context/request-context'
-import { sharedRequest } from '../context/shared-request'
 import type { InstanceRecord } from '../context/shared-request'
 import type {
   LogFilter,
@@ -160,28 +159,28 @@ export const loggedRequest = (
   return copy
 }
 
-/** Looked up by `request`: its redacted copy is a different object. */
-const loggedRoute = ({
-  request,
-  sinks: { redaction },
-  store
-}: EmitInput): string | undefined => {
-  const route = (store.dispatch?.shared ?? sharedRequest(request))?.route
+/** What the context of a request and its sampled lines are kept under. */
+export const recordKey = (
+  { dispatchKey }: RequestContextStore,
+  request: RequestInfo,
+  dispatch?: InstanceRecord
+): object => dispatch ?? dispatchKey?.(request) ?? request
+
+const loggedRoute = (key: object, { redaction }: Sinks): string | undefined => {
+  const route = (key as Partial<InstanceRecord>).shared?.route
   return route !== undefined && redaction
     ? redactString(route, redaction.rules.patterns)
     : route
 }
 
 const writeRecord = (input: EmitInput): void => {
-  const { formatContext, level, options, sinks, store } = input
+  const { contextStore, formatContext, level, options, sinks, store } = input
   const { redaction } = sinks
 
+  const key = recordKey(contextStore, input.request, store.dispatch)
   const ownData = input.replayed
     ? input.data
-    : mergeLogDataContext(
-        input.data,
-        input.contextStore.peekContext(store.dispatch ?? input.request)
-      )
+    : mergeLogDataContext(input.data, contextStore.peekContext(key))
   const data = redaction ? redact(ownData, redaction.rules) : ownData
   const request = loggedRequest(sinks, input.request)
 
@@ -190,7 +189,7 @@ const writeRecord = (input: EmitInput): void => {
   const precomputed = {
     durationMs,
     pathname: url?.pathname ?? '',
-    route: loggedRoute(input),
+    route: loggedRoute(key, sinks),
     search: url?.search ?? '',
     time: new Date(input.loggedAt ?? Date.now())
   }
@@ -230,7 +229,7 @@ export const emit = (input: EmitInput): EmitOutcome => {
   }
 
   if (sampling && !input.replayed) {
-    const key = store.dispatch ?? contextStore.dispatchKey?.(request) ?? request
+    const key = recordKey(contextStore, request, store.dispatch)
     const decision = sampling.decide(level, key)
     if (decision === 'drop') {
       return 'dropped'

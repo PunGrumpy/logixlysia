@@ -109,12 +109,12 @@ describe.each(layouts)('%s', (layout, build) => {
       const flushed = statuses()
       await laterTurns()
 
-      expect(flushed).toEqual([
+      expect(flushed).toStrictEqual([
         HIDDEN.has(`${layout}: ${ending}`)
           ? expect.any(Number)
           : response.status
       ])
-      expect(statuses()).toEqual(flushed)
+      expect(statuses()).toStrictEqual(flushed)
     }
   )
 
@@ -157,7 +157,7 @@ describe.each(layouts)('%s', (layout, build) => {
       await laterTurns()
 
       expect(body).toBe('instead')
-      expect(statuses()).toEqual([200])
+      expect(statuses()).toStrictEqual([200])
     }
   )
 
@@ -193,6 +193,14 @@ const OWN_ENDINGS: [
     (module, plugin) =>
       module
         .derive(() => status(401) as never)
+        .use(plugin)
+        .get('/', () => 'late')
+  ],
+  [
+    'a derive before the plugin that throws',
+    (module, plugin) =>
+      module
+        .derive(fail)
         .use(plugin)
         .get('/', () => 'late')
   ],
@@ -239,7 +247,7 @@ describe.each(PLACES)('an instance in %s', (first, placeFirst) => {
       const isSeen =
         isElysia2 ||
         [first, second].some(place => !['group()', 'guard()'].includes(place))
-      expect(memory.records.map(({ meta }) => meta?.status)).toEqual(
+      expect(memory.records.map(({ meta }) => meta?.status)).toStrictEqual(
         isSeen ? [401] : []
       )
     })
@@ -251,15 +259,22 @@ describe.each(PLACES)('an instance in %s', (first, placeFirst) => {
       const isMerged = which === 'second' && second === 'the app after it'
       const plugin = (transport: typeof own) =>
         logixlysia({
-          config: { transports: [transport], useTransportsOnly: true }
+          config: {
+            requestId: true,
+            transports: [transport],
+            useTransportsOnly: true
+          }
         })
       const fillOther: Fill = module =>
         module.use(plugin(other)).get('/other', () => 'ok')
-      const appWith = (routes: (typeof OWN_ENDINGS)[number][1]) => {
+      const appWith = (
+        routes: (typeof OWN_ENDINGS)[number][1],
+        between: Fill = app => app
+      ) => {
         const fillOwn: Fill = module => routes(module, plugin(own))
-        return which === 'first'
-          ? placeSecond(placeFirst(new Elysia(), fillOwn), fillOther)
-          : placeSecond(placeFirst(new Elysia(), fillOther), fillOwn)
+        const [one, two] =
+          which === 'first' ? [fillOwn, fillOther] : [fillOther, fillOwn]
+        return placeSecond(between(placeFirst(new Elysia(), one)), two)
       }
 
       beforeEach(() => {
@@ -280,13 +295,49 @@ describe.each(PLACES)('an instance in %s', (first, placeFirst) => {
             ? [...own.records, ...other.records]
             : own.records
           expect(isMerged ? [] : other.records).toEqual([])
-          expect(lines.map(({ meta }) => meta?.status)).toEqual([
+          expect(lines.map(({ meta }) => meta?.status)).toStrictEqual([
             HIDDEN.has(`${hookLayout(which)}: ${ending}`)
               ? expect.any(Number)
               : response.status
           ])
         }
       )
+
+      test.each(OWN_ENDINGS)(
+        '%s has one line for each time its Request is sent',
+        async (_, routes) => {
+          const app = appWith(routes)
+          const request = new Request('http://localhost/')
+
+          await app.handle(request)
+          await laterTurns()
+          await app.handle(request)
+          await laterTurns()
+
+          expect(isMerged ? [] : other.records).toEqual([])
+          expect(
+            own.records.length + (isMerged ? other.records.length : 0)
+          ).toBe(2)
+        }
+      )
+
+      test('has one line with the wrap of another plugin between the two', async () => {
+        const { headers } = await appWith(
+          (module, plugged) => module.use(plugged).get('/', () => 'ok'),
+          app =>
+            app.wrap(
+              fetch => (request: Request, server: unknown) =>
+                fetch(request, server)
+            )
+        ).handle(new Request('http://localhost/'))
+        await laterTurns()
+
+        expect(isMerged ? [] : other.records).toEqual([])
+        // For toEqual() a last line without an id is not there.
+        expect(
+          [...own.records, ...other.records].map(({ requestId }) => requestId)
+        ).toStrictEqual([headers.get('x-request-id') as string])
+      })
 
       test('has its line when handle() resolves', async () => {
         await appWith((module, plugged) =>
@@ -300,6 +351,40 @@ describe.each(PLACES)('an instance in %s', (first, placeFirst) => {
     })
   })
 })
+
+test.each(PLACES)(
+  'each of three instances in %s has the lines of its routes with the wrap of another plugin between them',
+  async (_, place) => {
+    const memories = [1, 2, 3].map(() => createMemoryTransport())
+    let app: AnyElysia = new Elysia()
+    for (const [index, memory] of memories.entries()) {
+      const plugin = logixlysia({
+        config: {
+          requestId: true,
+          transports: [memory],
+          useTransportsOnly: true
+        }
+      })
+      app = place(app, module =>
+        module.use(plugin).get(`/${index}`, () => 'ok')
+      ).wrap(
+        fetch => (request: Request, server: unknown) => fetch(request, server)
+      )
+    }
+
+    const sent = await Array.fromAsync(memories.keys(), async index => {
+      const { headers } = await app.handle(
+        new Request(`http://localhost/${index}`)
+      )
+      await laterTurns()
+      return headers.get('x-request-id') as string
+    })
+
+    expect(
+      memories.map(({ records }) => records.map(({ requestId }) => requestId))
+    ).toStrictEqual(sent.map(id => [id]))
+  }
+)
 
 test.each([
   ['hangs', () => neverSettles()],
@@ -321,6 +406,6 @@ test.each([
     await waitFor(() => statuses().length > 1)
     await laterTurns()
 
-    expect(statuses()).toEqual([403, 403])
+    expect(statuses()).toStrictEqual([403, 403])
   }
 )

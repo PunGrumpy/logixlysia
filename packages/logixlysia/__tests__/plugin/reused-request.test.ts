@@ -4,6 +4,9 @@ import { Elysia } from 'elysia'
 import { logixlysia } from '../../src'
 import { createMemoryTransport } from '../../src/testing'
 import type { MemoryTransport } from '../../src/testing'
+import { laterTurns } from '../_helpers/later-turns'
+import { layouts } from '../_helpers/layouts'
+import { sleep } from '../_helpers/sleep'
 
 const buildApp = (memory: MemoryTransport, aot: boolean) => {
   let generated = 0
@@ -35,6 +38,28 @@ const buildApp = (memory: MemoryTransport, aot: boolean) => {
 }
 
 describe('a Request dispatched again after it finished', () => {
+  test.each(layouts)('is timed from its new start, %s', async (_, build) => {
+    const memory = createMemoryTransport()
+    const app = build({
+      before: each => each,
+      plugin: () =>
+        logixlysia({
+          config: { transports: [memory], useTransportsOnly: true }
+        }),
+      routes: each => each.get('/', () => 'ok')
+    })
+    const request = new Request('http://localhost/')
+
+    await app.handle(request)
+    await sleep(30)
+    const start = performance.now()
+    await app.handle(request)
+    await laterTurns()
+
+    expect(memory.records).toHaveLength(2)
+    expect(memory.last()?.durationMs).toBeLessThan(performance.now() - start)
+  })
+
   test.each([true, false])(
     'a deferred error keeps the failed visit and its buffered line (aot: %p)',
     async aot => {

@@ -77,8 +77,9 @@ export const applyRequestEnrichers = (
   enrichers: ResolvedEnrichers,
   contextStore: RequestContextStore,
   request: Request,
-  onError?: (context: SinkErrorContext) => void
-): void => runPhase(enrichers.request, request, contextStore, request, onError)
+  onError: ((context: SinkErrorContext) => void) | undefined,
+  dispatch: object
+): void => runPhase(enrichers.request, request, contextStore, dispatch, onError)
 
 export const applyResponseEnrichers = (
   enrichers: ResolvedEnrichers,
