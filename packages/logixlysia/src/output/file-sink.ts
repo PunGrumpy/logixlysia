@@ -27,6 +27,7 @@ export interface FileSinkOptions {
   logRotation?: LogRotationConfig
   /** A network disk may report a lost write only when its file is closed. */
   onCloseError?: (error: unknown) => void
+  onLostLine?: (error: unknown) => void
   onRotationError?: (error: unknown) => void
 }
 
@@ -39,7 +40,8 @@ interface Block {
   bytes: Buffer
   /** Where each line ends in `bytes`. */
   ends: number[]
-  written: PromiseWithResolvers<void>[]
+  /** What each line came with, which has the hook to call if it is lost. */
+  options: FileSinkOptions[]
 }
 
 const MAX_WRITE_BYTES = 1024 * 1024
@@ -134,7 +136,24 @@ export class FileSink {
   }
 
   /** Resolves after `line` has been written to the file. */
-  write(line: string, options: FileSinkOptions): Promise<void> {
+  async write(line: string, options: FileSinkOptions): Promise<void> {
+    const { promise: lost, reject }: PromiseWithResolvers<never> =
+      Promise.withResolvers()
+    this.add(line, {
+      ...options,
+      onLostLine: error => {
+        options.onLostLine?.(error)
+        reject(error)
+      }
+    })
+    await Promise.race([this.flushChain, lost])
+  }
+
+  /**
+   * Adds `line` to the next write. Nothing here waits for the disk, because a
+   * promise for each line of a slow one adds up.
+   */
+  add(line: string, options: FileSinkOptions): void {
     // Always use the latest call's options, in case config differs between
     // calls to the same path (e.g. in tests).
     this.latestOptions = options
@@ -144,9 +163,7 @@ export class FileSink {
     const block = this.blockFor(line.length * 3)
     const start = block.ends.at(-1) ?? 1
     block.ends.push(start + block.bytes.write(line, start))
-    const written: PromiseWithResolvers<void> = Promise.withResolvers()
-    block.written.push(written)
-    return written.promise
+    block.options.push(options)
   }
 
   /** The open block, or a new one when `size` more bytes may not fit in it. */
@@ -161,7 +178,7 @@ export class FileSink {
       size < MAX_WRITE_BYTES
         ? (this.spares.pop() ?? Buffer.allocUnsafe(MAX_WRITE_BYTES))
         : Buffer.allocUnsafe(size + 1)
-    this.block = { bytes, ends: [], written: [] }
+    this.block = { bytes, ends: [], options: [] }
     this.flushChain = this.flushAfter(this.flushChain, this.block)
     return this.block
   }
@@ -209,7 +226,7 @@ export class FileSink {
   }
 
   private async flushPart(
-    { bytes, ends, written }: Block,
+    { bytes, ends, options: given }: Block,
     start: number,
     end: number
   ): Promise<void> {
@@ -241,7 +258,7 @@ export class FileSink {
       // fail as well.
       for (let index = start; index < end; index += 1) {
         if ((ends[index] ?? 0) > taken) {
-          written[index]?.reject(error)
+          given[index]?.onLostLine?.(error)
         }
       }
     }
@@ -249,11 +266,6 @@ export class FileSink {
     // After a failed write too. A file that was cut short past maxSize takes no
     // more lines, so waiting for a write that works would never rotate it.
     await this.maybeRotate(options, 'size')
-
-    // Changes nothing for the lines that are lost.
-    for (const line of written.slice(start, end)) {
-      line.resolve()
-    }
   }
 
   // A failed rotation starts the count over, and a file at its limit takes

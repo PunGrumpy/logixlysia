@@ -10,7 +10,8 @@ import type {
   StoreData
 } from '../interfaces'
 import { logToTransports } from '../output'
-import { logToFile } from '../output/file'
+import { addToFile, fileOptions } from '../output/file'
+import type { FileSinkOptions } from '../output/file-sink'
 import { formatJsonLine } from '../output/json-line'
 import type { SamplingRuntime } from '../sampling'
 import { elapsedMs } from '../utils/duration'
@@ -18,7 +19,6 @@ import { redact, redactRequest, redactString } from '../utils/redact'
 import type { LoggedRequest, RedactRules } from '../utils/redact'
 import { reportFormatError } from '../utils/report'
 import { parseRequestUrlOnce } from '../utils/request-url'
-import { settle } from '../utils/settle'
 import { formatLogOutput } from './create-logger'
 import type { FormatContext } from './create-logger'
 import { resolvePathFilter } from './path-filter'
@@ -31,7 +31,7 @@ interface Redaction {
 }
 
 export interface Sinks {
-  hasFileLogging: boolean
+  file?: FileSinkOptions
   hasInternalLogger: boolean
   hasTransports: boolean
   isEffectivelyDisabled: boolean
@@ -51,7 +51,7 @@ export const resolveSinks = (config: Options['config']): Sinks => {
   const hasTransports = (config?.transports?.length ?? 0) > 0
 
   return {
-    hasFileLogging,
+    file: hasFileLogging ? fileOptions(config) : undefined,
     hasInternalLogger,
     hasTransports,
     isEffectivelyDisabled: !(
@@ -198,10 +198,11 @@ const writeRecord = (input: EmitInput): void => {
   if (sinks.hasTransports) {
     logToTransports({ data, level, options, precomputed, request, store })
   }
-  const filePath = sinks.hasFileLogging && options.config?.logFilePath
-  if (filePath) {
-    settle(
-      logToFile({ data, filePath, level, options, precomputed, request, store })
+  const filePath = options.config?.logFilePath
+  if (sinks.file && filePath) {
+    addToFile(
+      { data, filePath, level, options, precomputed, request, store },
+      sinks.file
     )
   }
   if (sinks.hasInternalLogger) {
