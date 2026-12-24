@@ -172,6 +172,22 @@ const newestFirst = (a: FileStat, b: FileStat): number => {
   return byOrder > 0n ? 1 : -1
 }
 
+/** What `work` gives for each path. A failure is reported and left out. */
+const forEachPath = async <T>(
+  paths: string[],
+  work: (path: string) => Promise<T>,
+  onError?: RotationErrorReporter
+): Promise<T[]> => {
+  const results = await Promise.allSettled(paths.map(work))
+  return results.flatMap(result => {
+    if (result.status === 'fulfilled') {
+      return [result.value]
+    }
+    reportRotationError(result.reason, onError)
+    return []
+  })
+}
+
 const cleanupRotated = async (
   filePath: string,
   justRotated: string,
@@ -185,12 +201,15 @@ const cleanupRotated = async (
     p => !(p.endsWith('.gz') && found.has(p.slice(0, -'.gz'.length)))
   )
 
-  const statsResults = await Promise.allSettled(
-    rotated.map(async p => ({ path: p, stat: await fs.stat(p) }))
+  const files = await forEachPath(
+    rotated,
+    async p => ({ path: p, stat: await ifThere(fs.stat(p)) }),
+    onError
   )
-  const stats = statsResults
-    .filter(result => result.status === 'fulfilled')
-    .map(({ value }) => value)
+  // Another process may have deleted one since the directory was read.
+  const stats = files.filter(
+    (file): file is FileStat => file.stat !== undefined
+  )
 
   let toDelete: FileStat[]
   if (retention.type === 'count') {
@@ -216,15 +235,7 @@ const cleanupRotated = async (
   if (found.has(justRotated) && found.has(`${justRotated}.gz`)) {
     paths.push(`${justRotated}.gz`)
   }
-  const deleteResults = await Promise.allSettled(
-    paths.map(p => fs.rm(p, { force: true }))
-  )
-
-  for (const result of deleteResults) {
-    if (result.status === 'rejected') {
-      reportRotationError(result.reason, onError)
-    }
-  }
+  await forEachPath(paths, p => fs.rm(p, { force: true }), onError)
 }
 
 /**
