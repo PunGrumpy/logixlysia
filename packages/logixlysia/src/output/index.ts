@@ -59,7 +59,10 @@ export interface LogToTransportsInput {
   store: StoreData
 }
 
-const QUERY_START_REGEX = /[?#]/u
+const textBefore = (mark: string, text: string): string => {
+  const end = text.indexOf(mark)
+  return end === -1 ? text : text.slice(0, end)
+}
 
 const recordUrl = (
   request: LoggedRequest,
@@ -70,8 +73,7 @@ const recordUrl = (
     return jobUrl(path)
   }
   const { url } = request
-  const end = logQueryParams ? -1 : url.search(QUERY_START_REGEX)
-  return end === -1 ? url : url.slice(0, end)
+  return logQueryParams ? url : textBefore('?', textBefore('#', url))
 }
 
 /** `config.service` when it names something, else `undefined`. */
@@ -85,8 +87,6 @@ export const toRecordMeta = ({
   precomputed,
   request
 }: Omit<LogToTransportsInput, 'level' | 'store'>): Record<string, unknown> => {
-  // The record's request wins over a `request` key in the data.
-  const { request: _dataRequest, ...ownData } = data
   const recordRequest: { method: string; route?: string; url: string } = {
     method: request.method,
     url: recordUrl(request, options.config?.logQueryParams)
@@ -95,14 +95,13 @@ export const toRecordMeta = ({
     recordRequest.route = precomputed.route
   }
   const service = configuredService(options)
-  const meta: Record<string, unknown> = {
-    request: recordRequest,
-    ...(service && { service }),
-    ...ownData,
-    durationMs: precomputed.durationMs
-  }
+  const { durationMs } = precomputed
+  const meta: Record<string, unknown> = service
+    ? { request: recordRequest, service, ...data, durationMs }
+    : { request: recordRequest, ...data, durationMs }
+  // Both win over a key of the same name in the data.
+  meta.request = recordRequest
   if (service) {
-    // It wins over a `service` key in the data.
     meta.service = service
   }
   return meta
