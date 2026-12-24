@@ -241,6 +241,20 @@ const stringifyWithReplacer = (value: unknown, isolate: boolean): string => {
 }
 
 /**
+ * What plain `JSON.stringify` writes, or `undefined` for a value that needs
+ * the care of `stringifyForLog`. That costs a call into JS per value, several
+ * times the plain stringify.
+ */
+export const plainJson = (value: unknown): string | undefined => {
+  try {
+    return isPlainJson(value, []) ? JSON.stringify(value) : undefined
+  } catch {
+    // A getter or `toJSON` threw. `stringifyForLog` replaces only that value.
+    return undefined
+  }
+}
+
+/**
  * `JSON.stringify` for log output that never throws. A BigInt becomes its
  * decimal string and a reference back to one of the value's own ancestors
  * becomes "[Circular]". A value shared by two siblings is written twice, as
@@ -254,14 +268,9 @@ const stringifyWithReplacer = (value: unknown, isolate: boolean): string => {
  * (`undefined`, a function, a symbol).
  */
 export const stringifyForLog = (value: unknown): string => {
-  // The replacer costs a call into JS per value, several times the plain
-  // stringify, so it runs only for values that need it.
-  try {
-    if (isPlainJson(value, [])) {
-      return JSON.stringify(value) ?? ''
-    }
-  } catch {
-    // A getter or `toJSON` threw. The passes below replace only that value.
+  const plain = plainJson(value)
+  if (plain !== undefined) {
+    return plain
   }
   try {
     return stringifyWithReplacer(value, false)

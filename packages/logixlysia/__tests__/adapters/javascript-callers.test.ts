@@ -160,6 +160,29 @@ describe.each([
   })
 })
 
+test.each([
+  ['a list', ['a', 'b'], { 0: 'a', 1: 'b' }],
+  ['a text', 'ab', { 0: 'a', 1: 'b' }],
+  ['a date', new Date(0), {}]
+])('%s given as the fields is still an object', async (_, given, fields) => {
+  const stub = stubFetch([])
+  try {
+    const transport = createHttpTransport({
+      body: ([entry]) => JSON.stringify(entry?.meta),
+      headers: {},
+      name: 'Test',
+      options: {},
+      url: 'https://ingest.example/v1'
+    })
+    transport.log('INFO', 'one', given as never)
+    await transport.flush()
+
+    expect(stub.calls.map(({ body }) => body)).toEqual([JSON.stringify(fields)])
+  } finally {
+    stub.restore()
+  }
+})
+
 test('a header in a list that cannot be sent is named, without its value', () => {
   const headers = [['X-Key', 'fake\nsecret']] as never
 

@@ -4,7 +4,7 @@ import { describeType } from '../utils/describe'
 import { entryTime } from '../utils/entry-time'
 import { catchRejection, runHook } from '../utils/hook'
 import { isRecord } from '../utils/is-record'
-import { stringifyForLog } from '../utils/json'
+import { plainJson, stringifyForLog } from '../utils/json'
 import { REDACTED_TEXT } from '../utils/redact'
 import { createPrinter, createThrottle } from '../utils/report'
 import { sanitizeLogText } from '../utils/sanitize'
@@ -164,6 +164,11 @@ const withoutHalves = (json: string): string =>
     : json
 
 const fieldsText = (meta: Record<string, unknown>): string => {
+  const plain = plainJson(meta)
+  // From JavaScript it can be a list or a text, whose fields are its indexes.
+  if (plain?.startsWith('{')) {
+    return withoutHalves(plain)
+  }
   const fields: string[] = []
   // Each field is written on its own, so one that fails costs no other.
   for (const [key, value] of Object.entries(meta)) {
@@ -540,11 +545,12 @@ const postSplittingOn413 = async <T>(
     : (first ?? second)
 }
 
-const textOf = ({ message, meta }: LogEntry): RecordText => ({
-  meta: fieldsText(meta),
+const textOf = ({ message, meta }: LogEntry): RecordText => {
+  const fields = fieldsText(meta)
   // Through JSON as well: JavaScript callers log numbers, errors and objects.
-  message: snapshotMeta({ message }).message as string
-})
+  const [text] = JSON.parse(withoutHalves(`[${stringifyForLog(message)}]`))
+  return { message: text as string, meta: fields }
+}
 
 /** An entry as the queue keeps it. */
 class HeldEntry implements LogEntry {
