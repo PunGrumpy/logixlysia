@@ -1255,7 +1255,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
 
   const exitRequestScope = ({ shared }: RequestRecord): void => {
     if (useAsyncLocalStorage) {
-      loggerStorage.enterWith(shared.callerLogger ?? noopRequestLogger)
+      loggerStorage.enterWith(shared.callerLogger?.deref() ?? noopRequestLogger)
     }
   }
 
@@ -1817,7 +1817,8 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
 
       if (useAsyncLocalStorage && !record.seenByWrap) {
         if (record.shared.callerLogger === undefined) {
-          record.shared.callerLogger = loggerStorage.getStore() ?? null
+          const caller = loggerStorage.getStore()
+          record.shared.callerLogger = caller ? new WeakRef(caller) : null
         }
         loggerStorage.enterWith(getRequestScopedLogger(request))
         queueMicrotask(() => {

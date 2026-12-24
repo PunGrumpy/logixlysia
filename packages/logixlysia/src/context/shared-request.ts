@@ -18,9 +18,11 @@ export interface SharedRequest {
    * The logger current when the hook path entered the request's scope, `null`
    * for none, given back when it leaves: `enterWith` runs in the caller's async
    * context, which for `app.handle()` from another handler is that handler's.
-   * Set by the first instance, so all of them give back the same one.
+   * Set by the first instance, so all of them give back the same one. Held
+   * weakly, because in a loop of such calls it is that of the request before,
+   * which has one of its own.
    */
-  callerLogger?: RequestScopedLogger | null
+  callerLogger?: WeakRef<RequestScopedLogger> | null
   isUpgraded: boolean
   /** The latest of each instance. One can still be of the dispatch before. */
   readonly records: Record<symbol, InstanceRecord | undefined>
