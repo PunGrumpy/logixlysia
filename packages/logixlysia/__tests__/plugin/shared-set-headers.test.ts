@@ -299,3 +299,49 @@ test.each(layouts)(
     expect(timings).toEqual(['db;desc=a', 'db;desc=b', 'db;desc=c'])
   }
 )
+
+test.each(layouts)(
+  'a handler can assign the object that requests share, or a copy (%s)',
+  async (_layout, build) => {
+    const shared = { 'x-frame-options': 'DENY' }
+    const { plugin } = memoryPlugin()
+    const app = build({
+      before: root =>
+        root.onRequest(({ request, set }) => {
+          if (!request.url.endsWith('/late')) {
+            set.headers = shared
+          }
+        }),
+      plugin,
+      routes: module =>
+        module
+          .get('/copy', ({ set }) => {
+            set.headers = { ...shared, 'cache-control': 'no-store' }
+            return 'ok'
+          })
+          .get('/late', ({ set }) => {
+            set.headers = shared
+            return 'ok'
+          })
+    })
+
+    const ids = await Array.fromAsync(
+      [
+        ['/copy', 'a'],
+        ['/copy', 'b'],
+        ['/late', 'c'],
+        ['/copy', 'd']
+      ],
+      async ([path, id]) => {
+        const { headers } = await app.handle(
+          new Request(`http://localhost${path}`, {
+            headers: { 'x-request-id': id ?? '' }
+          })
+        )
+        return `${headers.get('x-request-id')} ${headers.get('x-frame-options')}`
+      }
+    )
+
+    expect(ids).toEqual(['a DENY', 'b DENY', 'c DENY', 'd DENY'])
+  }
+)

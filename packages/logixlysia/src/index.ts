@@ -185,6 +185,11 @@ interface ChosenRequestId {
    * counts as empty for Elysia.
    */
   isStamped: boolean
+  /**
+   * The id of an earlier request that a headers object of the app shows. A
+   * handler can assign a copy of that object.
+   */
+  leftover?: number | string
 }
 
 /**
@@ -273,10 +278,13 @@ const addRequestIdHeader = (
   }
   const names = Object.keys(headers ?? {})
   const isShown = !isStamped || names.length > 0
+  const isLeftover = (idHolders.get(headers) ?? set) !== set
+  if (isLeftover) {
+    choice.leftover = written
+  }
   if (
     headers &&
-    (written === undefined ||
-      (names.includes(header) && (idHolders.get(headers) ?? set) === set)) &&
+    (written === undefined || (names.includes(header) && !isLeftover)) &&
     !(headers instanceof Headers) &&
     Reflect.defineProperty(headers, header, {
       configurable: true,
@@ -1215,9 +1223,9 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
 
   /**
    * Puts the request id on the headers object a handler assigned over the one
-   * the id was written to, and shows the id in one that got another header. The
-   * id is the one in the old object, where the handler can have changed or
-   * removed it.
+   * the id was written to, if the handler gave it none, and shows the id in one
+   * that got another header. The id is the one in the old object, where the
+   * handler can have changed or removed it.
    */
   const keepRequestIdHeader = (
     record: RequestRecord,
@@ -1233,7 +1241,11 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
         setHeaders instanceof Headers
           ? (setHeaders.get(header) ?? undefined)
           : setHeaders?.[header]
-      if (id !== undefined) {
+      const given = writtenHeader(set.headers, header.toLowerCase())
+      const isGiven =
+        (given ?? requestId.leftover) !== requestId.leftover &&
+        !idHolders.has(set.headers)
+      if (id !== undefined && !isGiven) {
         Reflect.set(set, 'headers', withRequestId(set.headers, requestId, id))
       }
       record.setHeaders = set.headers
