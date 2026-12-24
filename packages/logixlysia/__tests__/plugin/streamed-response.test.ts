@@ -1,4 +1,4 @@
-import { describe, expect, mock, test } from 'bun:test'
+import { describe, expect, mock, spyOn, test } from 'bun:test'
 import { Elysia } from 'elysia'
 import { logixlysia } from '../../src'
 import type { Options } from '../../src/interfaces'
@@ -172,6 +172,25 @@ describe('a returned streamed response', () => {
     expect(transport).toHaveBeenCalledTimes(1)
   })
 
+  test('a body the client cancels is cancelled at its source', async () => {
+    const { options } = createCaptureTransport()
+    const reasons: unknown[] = []
+    const app = new Elysia().use(logixlysia(options)).get('/s', () =>
+      eventStream(
+        new ReadableStream<Uint8Array>({
+          cancel: reason => {
+            reasons.push(reason)
+          }
+        })
+      )
+    )
+
+    const response = await app.handle(get('/s'))
+    await response.body?.cancel('left')
+
+    expect(reasons).toEqual(['left'])
+  })
+
   test('a request aborted while the body waits is logged', async () => {
     const { options, transport } = createCaptureTransport()
     const app = new Elysia().use(logixlysia(options)).get('/s', () =>
@@ -217,6 +236,33 @@ describe('a returned streamed response', () => {
     expect(transport).toHaveBeenCalledTimes(1)
   })
 
+  test('a request that is over leaves nothing on its signal', async () => {
+    const { options } = createCaptureTransport()
+    const app = new Elysia()
+      .use(logixlysia(options))
+      .get('/s', () => eventStream(chunked(['data: a\n\n'], 0)))
+    // Bun gives a request the very signal its caller made, and one caller can
+    // send many requests with it.
+    const request = get('/s', new AbortController().signal)
+    const listeners = new Set<unknown>()
+    spyOn(request.signal, 'addEventListener').mockImplementation(
+      (_type: string, listener: unknown) => {
+        listeners.add(listener)
+      }
+    )
+    spyOn(request.signal, 'removeEventListener').mockImplementation(
+      (_type: string, listener: unknown) => {
+        listeners.delete(listener)
+      }
+    )
+
+    const response = await app.handle(request)
+    expect(listeners.size).toBe(1)
+    await response.text()
+
+    expect(listeners.size).toBe(0)
+  })
+
   test('context merged while the body runs reaches the line', async () => {
     const { options, transport } = createCaptureTransport()
     const app = new Elysia().use(logixlysia(options)).get('/s', ({ log }) =>
@@ -238,6 +284,19 @@ describe('a returned streamed response', () => {
 
     expect(transport).toHaveBeenCalledTimes(1)
     expect(recordAt(transport, 0).meta.context?.streamed).toBe(true)
+  })
+
+  test('a stream of another type is logged at once', async () => {
+    const { options, transport } = createCaptureTransport()
+    const app = new Elysia()
+      .use(logixlysia(options))
+      .get('/s', () => new Response(chunked(['a', 'b'], 1)))
+
+    const response = await app.handle(get('/s'))
+
+    expect(transport).toHaveBeenCalledTimes(1)
+    expect(await response.text()).toBe('ab')
+    expect(transport).toHaveBeenCalledTimes(1)
   })
 
   test('a generator that a hook sends in a stream of its own is logged when it fails', async () => {
