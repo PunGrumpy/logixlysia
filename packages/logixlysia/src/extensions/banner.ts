@@ -1,105 +1,52 @@
 import { createRequire } from 'node:module'
 
-const elysiaPkg: { version?: string } = (() => {
+// The path is a literal in the call, so that a bundler can inline the file.
+const elysiaVersion = ((): string | undefined => {
   try {
     const require = createRequire(import.meta.url)
-    return require('elysia/package.json') as { version?: string }
+    return (require('elysia/package.json') as { version?: string }).version
   } catch {
-    return {}
+    // Not there to read: the banner goes without a version.
   }
 })()
 
-const OWN_PACKAGE_PATHS = ['../package.json', '../../package.json']
-
-const logixlysiaPkg: { version?: string } = (() => {
-  let require: NodeJS.Require
-  try {
-    require = createRequire(import.meta.url)
-  } catch {
-    // A CommonJS bundle leaves import.meta.url undefined.
-    return {}
-  }
-  for (const path of OWN_PACKAGE_PATHS) {
+const ownVersion = ((): string | undefined => {
+  let require: NodeJS.Require | undefined
+  for (const path of ['../package.json', '../../package.json']) {
     try {
+      // A CommonJS bundle leaves import.meta.url undefined, so this throws there.
+      require ??= createRequire(import.meta.url)
       const pkg = require(path) as { name?: string; version?: string }
       if (pkg.name === 'logixlysia') {
-        return pkg
+        return pkg.version
       }
     } catch {
       // Not at this depth; try the next one.
     }
   }
-  return {}
 })()
 
-const centerText = (text: string, width: number): string => {
-  const left = Math.floor((width - text.length) / 2)
-  const right = width - text.length - left
-  return `${' '.repeat(left)}${text}${' '.repeat(right)}`
-}
+export const renderBanner = (url: string | null): string => {
+  const title = elysiaVersion ? `Elysia v${elysiaVersion}` : 'Elysia'
+  const urlLine = url ? `🦊  ${url}` : ''
+  const ownLine = ownVersion ? `     logixlysia v${ownVersion}` : ''
+  const width = Math.max(title.length, urlLine.length, ownLine.length) + 4
 
-type RowSpec =
-  | { kind: 'empty' }
-  | { kind: 'center'; text: string }
-  | { kind: 'left'; text: string }
-
-export const renderBanner = (
-  urlDisplayLine: string | null,
-  logixlysiaLine: string | null
-): string => {
-  const { version } = elysiaPkg
-  const versionLine = version ? `Elysia v${version}` : 'Elysia'
-
-  const rows: RowSpec[] = [
-    { kind: 'empty' },
-    { kind: 'center', text: versionLine },
-    { kind: 'empty' }
-  ]
-  if (urlDisplayLine) {
-    rows.push({ kind: 'left', text: urlDisplayLine })
+  const center = (text: string): string =>
+    `${' '.repeat(Math.floor((width - text.length) / 2))}${text}`
+  const rows = ['', center(title), '']
+  if (urlLine) {
+    rows.push(`  ${urlLine}`)
   }
-  if (logixlysiaLine) {
-    rows.push(
-      urlDisplayLine
-        ? { kind: 'left', text: logixlysiaLine }
-        : { kind: 'center', text: logixlysiaLine.trim() }
-    )
+  if (ownLine) {
+    rows.push(urlLine ? `  ${ownLine}` : center(ownLine.trim()))
   }
-  rows.push({ kind: 'empty' })
+  rows.push('')
 
-  const contentWidth = Math.max(
-    versionLine.length,
-    urlDisplayLine?.length ?? 0,
-    ...(logixlysiaLine ? [logixlysiaLine.length] : [0])
-  )
-  const innerWidth = contentWidth + 4
-
-  const top = `┌${'─'.repeat(innerWidth)}┐`
-  const bot = `└${'─'.repeat(innerWidth)}┘`
-  const emptyRow = `│${' '.repeat(innerWidth)}│`
-
-  const out: string[] = [top]
-  for (const row of rows) {
-    if (row.kind === 'empty') {
-      out.push(emptyRow)
-      continue
-    }
-    if (row.kind === 'center') {
-      out.push(`│${centerText(row.text, innerWidth)}│`)
-      continue
-    }
-    const { text } = row
-    const padding = Math.max(0, innerWidth - text.length - 4)
-    out.push(`│  ${text}${' '.repeat(padding)}  │`)
-  }
-  out.push(bot)
-  return out.join('\n')
-}
-
-export const getLogixlysiaVersionLine = (): string | null => {
-  const v = logixlysiaPkg.version
-  if (!v) {
-    return null
-  }
-  return `     logixlysia v${v}`
+  const edge = '─'.repeat(width)
+  return [
+    `┌${edge}┐`,
+    ...rows.map(row => `│${row.padEnd(width)}│`),
+    `└${edge}┘`
+  ].join('\n')
 }
