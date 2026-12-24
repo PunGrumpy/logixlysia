@@ -209,18 +209,24 @@ interface ResponseSet {
  */
 const chosenRequestIds = new WeakMap<ResponseSet, ChosenRequestId[]>()
 
-/**
- * The id another instance in this dispatch already chose for the header name,
- * else one this instance chooses now under its own header key.
- */
+/** The id another instance in this dispatch already chose for the header name. */
+const findRequestId = (
+  set: ResponseSet,
+  config: ResolvedRequestIdConfig
+): ChosenRequestId | undefined => {
+  const name = config.header.toLowerCase()
+  return chosenRequestIds
+    .get(set)
+    ?.find(({ header }) => header.toLowerCase() === name)
+}
+
+/** That one, else one this instance chooses now under its own header key. */
 const chooseRequestId = (
   request: Request,
   set: ResponseSet,
   config: ResolvedRequestIdConfig
 ): ChosenRequestId => {
-  const name = config.header.toLowerCase()
-  const chosen = chosenRequestIds.get(set) ?? []
-  const existing = chosen.find(({ header }) => header.toLowerCase() === name)
+  const existing = findRequestId(set, config)
   if (existing) {
     return existing
   }
@@ -229,7 +235,7 @@ const chooseRequestId = (
     id: getOrCreateRequestId(request, config),
     isStamped: false
   }
-  chosenRequestIds.set(set, [...chosen, choice])
+  chosenRequestIds.set(set, [...(chosenRequestIds.get(set) ?? []), choice])
   return choice
 }
 
@@ -1175,12 +1181,15 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
 
   /**
    * Opened once per request: from `onRequest`, from `runJob`, or, for a later
-   * instance whose `onRequest` Elysia drops, from its derive.
+   * instance whose `onRequest` Elysia drops, from its derive. A request that is
+   * answered before that derive runs opens it for its line, too late to send
+   * the client an id.
    */
   const openRequestScope = (
     request: Request,
     record: RequestRecord,
-    set: ResponseSet
+    set: ResponseSet,
+    isAnswered = false
   ): void => {
     if (record.scopeOpen) {
       return
@@ -1194,15 +1203,21 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       }
     }
     logger.beginRequest(request)
-    if (requestIdConfig) {
-      const choice = chooseRequestId(request, set, requestIdConfig)
+    const choice =
+      requestIdConfig &&
+      (isAnswered
+        ? findRequestId(set, requestIdConfig)
+        : chooseRequestId(request, set, requestIdConfig))
+    if (choice) {
       // The answer to an upgrade gets its headers from `set` alone.
       choice.isStamped ||= record.seenByWrap && !request.headers.has('upgrade')
       record.requestId = choice
       contextStore.pinContext(request, { requestId: choice.id })
-      // Set at the start: a short-circuited request never reaches the later
-      // hooks, and the wrap runs after the Response exists.
-      addRequestIdHeader(set, choice)
+      if (!isAnswered) {
+        // Set at the start: a short-circuited request never reaches the later
+        // hooks, and the wrap runs after the Response exists.
+        addRequestIdHeader(set, choice)
+      }
     }
     record.setHeaders = set.headers
 
@@ -1571,6 +1586,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
   ): void => {
     // Only the last hook of this instance may have run.
     record.set ??= set
+    openRequestScope(request, record, set, true)
     claimLine(record, set)
     const seen = answersSeen.get(set)
     finishRequest(

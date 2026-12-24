@@ -1,5 +1,5 @@
 import { describe, expect, mock, test } from 'bun:test'
-import { Elysia } from 'elysia'
+import { Elysia, status as answerWith } from 'elysia'
 import type { AnyElysia } from 'elysia'
 import { HttpError, logixlysia, useLogger } from '../../src'
 import type { Options } from '../../src/interfaces'
@@ -806,4 +806,98 @@ describe('logixlysia plugin - several instances, an error before the handler', (
       ])
     }
   )
+})
+
+/** Each ends a request before the plugin of its module sees it. */
+const EARLY_ENDINGS: [
+  string,
+  (module: AnyElysia, plugin: AnyElysia) => AnyElysia
+][] = [
+  [
+    'a derive that answers',
+    (module, plugin) =>
+      module
+        .derive(() => answerWith(403) as never)
+        .use(plugin)
+        .post('/', () => 'late')
+  ],
+  [
+    'a derive that throws',
+    (module, plugin) =>
+      module
+        .derive(failEarly)
+        .use(plugin)
+        .post('/', () => 'late')
+  ],
+  [
+    'a body that fails to parse',
+    (module, plugin) => module.use(plugin).post('/', ({ body }) => body)
+  ]
+]
+
+describe.each(EARLY_ENDINGS)(
+  "logixlysia plugin - several instances, %s before a later module's plugin",
+  (_, routes) => {
+    const send = async (first: Options['config']) => {
+      const later = createCaptureTransport({
+        enrichers: [{ request: () => ({ tenant: 'acme' }) }],
+        requestId: true
+      })
+      const app = new Elysia()
+        .use(
+          new Elysia()
+            .use(logixlysia(createCaptureTransport(first).options))
+            .get('/first', () => 'ok')
+        )
+        .use(routes(new Elysia(), logixlysia(later.options)))
+
+      const response = await app.handle(
+        new Request('http://localhost/', {
+          body: '{',
+          headers: { 'content-type': 'application/json' },
+          method: 'POST'
+        })
+      )
+      await waitFor(() => hasLines(later.transport, 1))
+      return {
+        contexts: metas(later.transport).map(({ context }) => context),
+        id: response.headers.get('x-request-id')
+      }
+    }
+
+    test('its line has the id the client got', async () => {
+      const { contexts, id } = await send({ requestId: true })
+
+      expect(id).toBeString()
+      expect(contexts).toEqual([{ requestId: id, tenant: 'acme' }])
+    })
+
+    test('its line has no id when the client got none', async () => {
+      const { contexts, id } = await send({})
+
+      expect(id).toBeNull()
+      expect(contexts).toEqual([{ tenant: 'acme' }])
+    })
+  }
+)
+
+test('the line of a request a derive answers leaves the headers the app shares alone', async () => {
+  const { options, transport } = createCaptureTransport({ requestId: true })
+  const shared = { 'x-app': 'a' }
+  const app = new Elysia()
+    .use(new Elysia().use(logixlysia(options)).get('/first', () => 'ok'))
+    .use(
+      new Elysia()
+        .derive(({ set }) => {
+          set.headers = shared
+          return answerWith(403) as never
+        })
+        .use(logixlysia({ config: { ...options.config } }))
+        .get('/', () => 'late')
+    )
+
+  await app.handle(new Request('http://localhost/'))
+  await waitFor(() => hasLines(transport, 1))
+
+  expect(Reflect.ownKeys(shared)).toEqual(['x-app'])
 })
