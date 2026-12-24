@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, mock, test } from 'bun:test'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { Elysia } from 'elysia'
+import type { AnyElysia } from 'elysia'
 import { logixlysia } from '../../src'
 import type {
   LogLevel,
+  Options,
   RequestScopedLogger,
   SinkErrorContext,
   Transport
@@ -72,6 +74,120 @@ const loggingEnricherPlugin = (promises: Promise<void>[]) => {
     }
   })
   return plugin
+}
+
+/**
+ * A plugin on a platform that freezes the function once the answer is out and
+ * every promise `waitUntil` got has settled. `answer` ends at that moment.
+ */
+const freezingPlatform = () => {
+  const promises: Promise<void>[] = []
+  const settleAll = async (): Promise<void> => {
+    const { length } = promises
+    await Promise.all(promises)
+    if (promises.length > length) {
+      await settleAll()
+    }
+  }
+  return {
+    answer: async (app: AnyElysia, request: Request): Promise<void> => {
+      try {
+        const response: Response = await app.handle(request)
+        await response.text()
+      } catch {
+        // Bun answers 500 for it.
+      }
+      await settleAll()
+    },
+    plugin: (transport: Transport, config?: Options['config']) =>
+      logixlysia({
+        config: {
+          ...baseConfig,
+          ...config,
+          transports: [transport],
+          waitUntil: promise => promises.push(promise)
+        }
+      }),
+    promises
+  }
+}
+
+const throwing = (): never => {
+  throw new Error('boom')
+}
+
+/** What Elysia tells some layouts too late for a line before the answer. */
+const lateEndings: [string, (app: AnyElysia) => AnyElysia, RequestInit?][] = [
+  ['an error', app => app.get('/', throwing)],
+  [
+    'a body that does not parse',
+    app => app.post('/', ({ body }) => body),
+    {
+      body: '{',
+      headers: { 'content-type': 'application/json' },
+      method: 'POST'
+    }
+  ],
+  [
+    'a promise from an unawaited branch',
+    app => app.get('/', ({ query }) => (query.a ? 'a' : Promise.resolve('b')))
+  ],
+  [
+    'a rejected one',
+    app =>
+      app.get('/', ({ query }) =>
+        query.a ? 'a' : Promise.reject(new Error('boom'))
+      )
+  ]
+]
+
+const modules = (first: AnyElysia, second: AnyElysia): AnyElysia =>
+  new Elysia()
+    .use(new Elysia().use(first).get('/first', () => 'ok'))
+    .use(new Elysia().use(second).get('/second', () => 'ok'))
+
+const twoInstances: [
+  string,
+  (first: AnyElysia, second: AnyElysia) => AnyElysia
+][] = [
+  ['two modules', modules],
+  [
+    'a group and a module',
+    (first, second) =>
+      new Elysia()
+        .group('', group => group.use(first).get('/first', () => 'ok'))
+        .use(new Elysia().use(second).get('/second', () => 'ok'))
+  ],
+  [
+    'the app and a module',
+    (first, second) =>
+      new Elysia()
+        .use(first)
+        .use(new Elysia().use(second).get('/second', () => 'ok'))
+  ]
+]
+
+/** Serves a route of a second instance, which logs through the first one. */
+const serveSecond = async (
+  handle: (say: () => void) => unknown,
+  config?: Options['config']
+) => {
+  const { answer, plugin, promises } = freezingPlatform()
+  const first = batchingTransport()
+  const second = batchingTransport()
+  const firstPlugin = plugin(first.transport, config)
+  const app = new Elysia()
+    .use(new Elysia().use(firstPlugin).get('/first', () => 'ok'))
+    .use(
+      new Elysia()
+        .use(plugin(second.transport))
+        .get('/second', ({ request }) =>
+          handle(() => firstPlugin.store.logger.info(request, 'mine'))
+        )
+    )
+  await answer(app, new Request('http://localhost/second'))
+  expect(second.sent).toHaveLength(1)
+  return { calls: promises.length, sent: first.sent }
 }
 
 describe('waitUntil', () => {
@@ -175,6 +291,95 @@ describe('waitUntil', () => {
       expect(sent).toHaveLength(1)
     }
   )
+
+  test.each(
+    layouts.flatMap(([layout, build]) =>
+      lateEndings.map(([ending, routes, init]) => ({
+        build,
+        ending,
+        init,
+        layout,
+        routes
+      }))
+    )
+  )(
+    'knows of the line of $ending before the answer is out, $layout',
+    async ({ build, init, routes }) => {
+      const { answer, plugin } = freezingPlatform()
+      const { sent, transport } = batchingTransport()
+      const app = build({
+        before: elysia => elysia,
+        plugin: () => plugin(transport),
+        routes
+      })
+      await answer(app, new Request('http://localhost/', init))
+      expect(sent).toHaveLength(1)
+    }
+  )
+
+  test.each(
+    twoInstances.flatMap(([layout, build]) =>
+      ['/own', '/own-error', '/missing'].map(path => ({ build, layout, path }))
+    )
+  )(
+    'knows of the line of $path before the answer is out, $layout',
+    async ({ build, path }) => {
+      const { answer, plugin } = freezingPlatform()
+      const { sent, transport } = batchingTransport()
+      const app = build(plugin(transport), plugin(transport))
+        .get('/own', () => 'ok')
+        .get('/own-error', throwing)
+      await answer(app, new Request(`http://localhost${path}`))
+      expect(sent).toHaveLength(1)
+    }
+  )
+
+  describe("a route of another instance that logs through the first one's logger", () => {
+    const mine: Delivered = { level: 'INFO', message: 'mine' }
+
+    test('from its handler', async () => {
+      const served = await serveSecond(say => {
+        say()
+        return 'ok'
+      })
+      expect(served).toEqual({ calls: 2, sent: [mine] })
+    })
+
+    test('from its body, after the line', async () => {
+      const served = await serveSecond(say => {
+        const chunks = [encoder.encode('a')]
+        const body = new ReadableStream<Uint8Array>({
+          pull: controller => {
+            const chunk = chunks.pop()
+            if (chunk) {
+              controller.enqueue(chunk)
+              return
+            }
+            say()
+            controller.close()
+          }
+        })
+        return new Response(body, { headers: { 'content-type': 'text/plain' } })
+      })
+      expect(served).toEqual({ calls: 2, sent: [mine] })
+    })
+
+    test('and sampling holds the line until the end', async () => {
+      const served = await serveSecond(
+        say => {
+          say()
+          return 'ok'
+        },
+        { sampling: { head: { INFO: 0 }, tail: { paths: ['/second'] } } }
+      )
+      expect(served).toEqual({ calls: 2, sent: [mine] })
+    })
+
+    test('not at all', async () => {
+      const served = await serveSecond(() => 'ok')
+      expect(served).toEqual({ calls: 1, sent: [] })
+    })
+  })
 
   test('is called after a job', async () => {
     const gate: PromiseWithResolvers<void> = Promise.withResolvers()
