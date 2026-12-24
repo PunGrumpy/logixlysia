@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test'
+import { existsSync } from 'node:fs'
 import {
   lstat,
   mkdir,
@@ -10,6 +11,7 @@ import {
 import path from 'node:path'
 import { gunzipSync } from 'node:zlib'
 import { closeAllFileSinks, getFileSink } from '../../src/output/file-sink'
+import { CHILD_PROCESS_TIMEOUT_MS } from '../_helpers/child-process'
 import { seededRandom } from '../_helpers/seeded'
 import { createTempDir, removeTempDir } from '../_helpers/tmp'
 
@@ -120,19 +122,95 @@ test.each(Object.entries(starts))(
   }
 )
 
-test('a rotation moves a link that is the only name of its file', async () => {
+test('a link that rotates first still leads to the file of another name', async () => {
   await mkdir(at('real'))
   const link = at('current.log')
   await getFileSink(link).write('one\n', { logRotation: { maxSize: 1 } })
   await getFileSink(link).write('two\n', {})
-  const moved = await lstat(link)
-  expect(moved.isSymbolicLink()).toBe(false)
-
-  // From here on they are two files, so they need two writers.
   await getFileSink(at(DIRECT)).write('three\n', {})
-  expect(await read('current.log')).toBe('two\n')
-  expect(await read(DIRECT)).toBe('one\nthree\n')
+
+  const entry = await lstat(link)
+  expect(entry.isSymbolicLink()).toBe(true)
+  expect(await read(DIRECT)).toBe('two\nthree\n')
+  expect(await linesOnDisk()).toEqual(['one', 'three', 'two'])
 })
+
+test('a name that joins while the file rotates keeps its lines in that file', async () => {
+  const wrong: unknown[] = []
+  for await (const turns of Array.from({ length: 60 }).keys()) {
+    await stop()
+    await start()
+    await mkdir(at('real'))
+    const rotated = getFileSink(at('current.log')).write('one\n', {
+      logRotation: { maxSize: 1 }
+    })
+    // Each round joins a little later, so some of them meet the rename.
+    for await (const _ of Array.from({ length: turns * 4 })) {
+      await Promise.resolve()
+    }
+    await (turns % 3 === 0 ? undefined : Bun.sleep(turns % 3 === 1 ? 0 : 1))
+    await getFileSink(at(DIRECT)).write('two\n', {})
+    await rotated
+    await getFileSink(at('current.log')).write('three\n', {})
+    const live = await read(DIRECT)
+    const lines = await linesOnDisk()
+    if (!live.endsWith('three\n') || !lines.includes('two')) {
+      wrong.push({ lines, live, turns })
+    }
+  }
+  expect(wrong).toEqual([])
+})
+
+test('a `..` behind a link leads out of the folder that link points to', async () => {
+  await mkdir(at('deep/real'), { recursive: true })
+  await symlink('deep/real', at('inner'))
+  await symlink('inner/../app.log', at('odd.log'))
+  await getFileSink(at('odd.log')).write('one\n', {
+    logRotation: { maxSize: 1 }
+  })
+  await getFileSink(at('odd.log')).write('two\n', {})
+
+  expect(getFileSink(at('deep/app.log'))).toBe(getFileSink(at('odd.log')))
+  expect(await read('deep/app.log')).toBe('two\n')
+})
+
+test('links that lead to each other fail the write and block nothing', async () => {
+  await symlink('loop-b.log', at('loop-a.log'))
+  await symlink('loop-a.log', at('loop-b.log'))
+  // Each of these goes through the one before it twice.
+  await mkdir(at('step-0'))
+  for await (const index of Array.from({ length: 30 }).keys()) {
+    const target = `step-${index}/../step-${index}`
+    await symlink(target, at(`step-${index + 1}`))
+  }
+
+  const began = performance.now()
+  const writes = ['loop-a.log', 'step-30/app.log'].map(name =>
+    getFileSink(at(name)).write('one\n', {})
+  )
+  expect(performance.now() - began).toBeLessThan(1000)
+  const [loop] = await Promise.allSettled(writes)
+  expect(loop.status).toBe('rejected')
+})
+
+test.skipIf(!existsSync('/dev/stdout'))(
+  '/dev/stdout is a log file, also when it is a pipe',
+  () => {
+    const sinks = path.resolve(import.meta.dir, '../../src/output/file-sink')
+    const script = `
+      const { getFileSink } = await import(${JSON.stringify(sinks)})
+      const options = { logRotation: { maxSize: 1 } }
+      await getFileSink('/dev/stdout').write('one\\n', options)
+      await getFileSink('/dev/stdout').write('two\\n', options)`
+    // Bun gives a child a socket for its output, which no path can open.
+    const { stderr, stdout } = Bun.spawnSync(
+      ['sh', '-c', '"$0" -e "$1" | cat', process.execPath, script],
+      { timeout: CHILD_PROCESS_TIMEOUT_MS }
+    )
+    expect(stderr.toString()).toBe('')
+    expect(stdout.toString()).toBe('one\ntwo\n')
+  }
+)
 
 interface Step {
   compress: boolean

@@ -1,4 +1,4 @@
-import { promises as fs, readlinkSync } from 'node:fs'
+import { existsSync, promises as fs, readlinkSync } from 'node:fs'
 import type { FileHandle } from 'node:fs/promises'
 import path from 'node:path'
 import type { LogRotationConfig } from '../interfaces'
@@ -71,33 +71,44 @@ const endsInsideLine = async (
   }
 }
 
-/**
- * `name` with its links followed, also to what is not there yet. Links can form
- * a loop, so it stops after 40 of them, as Linux does.
- */
-const realPath = (name: string, hops = 40): string => {
+/** `name` with the first link on the way replaced by what it points to. */
+const followLink = (name: string): string | undefined => {
   const parent = path.dirname(name)
-  if (parent === name || hops === 0) {
-    return name
+  if (parent === name) {
+    return
   }
-  const dir = realPath(parent, hops)
-  const file = path.join(dir, path.basename(name))
+  const before = followLink(parent)
+  if (before !== undefined) {
+    return `${before}/${path.basename(name)}`
+  }
   try {
-    const target = readlinkSync(file)
+    const target = readlinkSync(name)
     // Joined as text, because a `..` after a link leads out of its target.
-    const next = path.isAbsolute(target) ? target : `${dir}/${target}`
-    return realPath(next, hops - 1)
+    return path.isAbsolute(target) ? target : `${parent}/${target}`
   } catch {
-    return file
+    // Not a link, or not there yet.
   }
+}
+
+/** The file that `name` leads to, also when it is not there yet. */
+const realPath = (name: string): string => {
+  let real = name
+  // Links can form a loop, so it stops after 40 of them, as Linux does.
+  for (let links = 0; links < 40; links += 1) {
+    const next = followLink(real)
+    // The link behind /dev/stdout can name a pipe, which has no path.
+    if (next === undefined || (existsSync(real) && !existsSync(next))) {
+      break
+    }
+    real = next
+  }
+  return path.normalize(real)
 }
 
 const sinks = new Map<string, FileSink>()
 
 export class FileSink {
-  filePath: string
-  /** Another configured path leads to the same file. */
-  shared = false
+  readonly filePath: string
   private handle: FileHandle | null = null
   private bytesWritten = 0
   private openedAt = 0
@@ -251,7 +262,7 @@ export class FileSink {
     }
 
     const { logDirMode: mode = 0o700, logFileMode = 0o600 } = options
-    await fs.mkdir(path.dirname(this.livePath()), { mode, recursive: true })
+    await fs.mkdir(path.dirname(this.filePath), { mode, recursive: true })
     const handle = await fs.open(this.filePath, 'a', logFileMode)
     try {
       const { birthtimeMs, size } = await handle.stat()
@@ -265,12 +276,6 @@ export class FileSink {
     }
     this.rotationFailed = false
     this.handle = handle
-  }
-
-  // Renaming the configured path moves the link when it is one. A second path
-  // to the file would then stay on the old lines, so the file is renamed.
-  private livePath(): string {
-    return this.shared ? realPath(this.filePath) : this.filePath
   }
 
   private async maybeRotate(
@@ -314,13 +319,10 @@ export class FileSink {
       this.handle = null
       this.bytesWritten = 0
       await handle?.close()
-      const live = this.livePath()
-      const rotated = await rotateFile(live)
+      const rotated = await rotateFile(this.filePath)
       if (rotated) {
-        // A link that is moved from here on does not move the log with it.
-        this.filePath = live
         this.archive = queueArchive(
-          live,
+          this.filePath,
           rotated,
           rotation,
           options.onRotationError,
@@ -367,21 +369,18 @@ export class FileSink {
 }
 
 export const getFileSink = (filePath: string): FileSink => {
-  const resolved = path.resolve(filePath)
-  const known = sinks.get(resolved)
+  const name = path.resolve(filePath)
+  const known = sinks.get(name)
   if (known) {
     return known
   }
   // Two sinks on one file lose lines: the one that does not rotate keeps
-  // writing to a file the other compresses and deletes. The links are read
-  // again each time, because a rotation may have moved one.
-  const file = realPath(resolved)
-  const other = [...sinks.values()].find(
-    ({ filePath: name }) => realPath(name) === file
-  )
-  const sink = other ?? new FileSink(resolved)
-  sink.shared = other !== undefined
-  sinks.set(resolved, sink)
+  // writing to a file the other compresses and deletes. The links are followed
+  // once, so a link stays one: a rotation renames the file it leads to.
+  const file = realPath(name)
+  const sink = sinks.get(file) ?? new FileSink(file)
+  sinks.set(file, sink)
+  sinks.set(name, sink)
   return sink
 }
 

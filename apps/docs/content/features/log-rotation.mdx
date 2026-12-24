@@ -80,6 +80,8 @@ When a log file is rotated, it's renamed with a timestamp and a high-resolution 
 app.log → app.log.2026-07-27-14-30-05-123-45678901234567
 ```
 
+If `logFilePath` is a symlink, the file it leads to is renamed. The link stays, and the rotated files lie beside that file.
+
 The suffix is `<YYYY-MM-DD-HH-MM-SS-SSS>-<hrtime>`. If compression is enabled, a `.gz` extension is appended after rotation:
 
 ```
