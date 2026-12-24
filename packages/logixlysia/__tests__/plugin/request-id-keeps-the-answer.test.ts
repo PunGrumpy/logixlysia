@@ -101,6 +101,21 @@ const PLACES: Record<string, (app: AnyElysia) => AnyElysia> = {
   onRequest: app => app.onRequest(answer as never).get('/*', () => '')
 }
 
+/** Answers with what `app` answers to a request of its own, twice over. */
+const relay = (
+  routes: AnyElysia,
+  last: typeof answer,
+  app: () => AnyElysia
+): AnyElysia =>
+  routes.get('/*', ({ request }) => {
+    const left = Number(request.headers.get('x-hops') ?? 2)
+    return left === 0
+      ? last({ request })
+      : app().handle(
+          new Request(request.url, { headers: { 'x-hops': `${left - 1}` } })
+        )
+  })
+
 const isCrossOrigin = (request: Request) => request.headers.has('origin')
 
 /** The places where an app can answer with a `Response` it keeps. */
@@ -206,6 +221,50 @@ describe('with a request id the client gets the answer of the app', () => {
     } finally {
       await Promise.all([bare.stop(true), logged.stop(true)])
     }
+  })
+
+  test.each(wrapped)(
+    'from another route of the app, %s',
+    async (_layout, build) => {
+      const start = (plugin: () => AnyElysia) => {
+        const app: AnyElysia = build({
+          before: outer => outer,
+          plugin,
+          routes: routes => relay(routes, answer, () => app)
+        })
+        return app.listen(0)
+      }
+      const bare = start(() => new Elysia())
+      const logged = start(createPlugin().plugin)
+      try {
+        const expected = await answersOf(bare)
+        expect(await answersOf(logged)).toEqual(
+          expected.map(sent => ({ ...sent, id: `r${sent.index}` }))
+        )
+      } finally {
+        await Promise.all([bare.stop(true), logged.stop(true)])
+      }
+    }
+  )
+
+  test('a client that leaves ends a stream from another route', async () => {
+    const reasons: unknown[] = []
+    const app: AnyElysia = relay(
+      new Elysia().use(createPlugin().plugin()),
+      () =>
+        new Response(
+          new ReadableStream({
+            cancel: reason => {
+              reasons.push(reason)
+            },
+            pull: controller => controller.enqueue('a')
+          })
+        ),
+      () => app
+    )
+    const response = await app.handle(new Request('http://localhost/'))
+    await response.body?.cancel('gone')
+    expect(reasons).toEqual(['gone'])
   })
 
   // Elysia builds the response anew where it skips the wrap, and everywhere

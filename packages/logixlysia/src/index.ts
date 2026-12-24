@@ -316,7 +316,8 @@ const isMadeAnew = (
  * An app can answer every request with one `Response`. An id written into it
  * would go out with every later answer that Elysia builds from it, so one
  * without a body is copied. A body can be sent once, so any other `Response`
- * gets the id itself, and `stamped` holds the ones that did.
+ * gets the id itself. One in `stamped` has the id of a request already: it is
+ * sent again, or the app got it from its own `handle()`.
  */
 const withRequestIdHeader = (
   record: RequestRecord,
@@ -331,11 +332,12 @@ const withRequestIdHeader = (
   const { header } = requestId
   const stamp = (answer: Response): Response => {
     answer.headers.set(header, `${id}`)
+    stamped.add(answer)
     return answer
   }
   try {
     if (stamped.has(response)) {
-      return stamp(response.clone())
+      return stamp(bodyOf(response) === 'stream' ? response : response.clone())
     }
     // What Elysia builds from a stamped one has the id of an earlier request.
     if (!stamped.has(record.returned as object)) {
@@ -346,8 +348,7 @@ const withRequestIdHeader = (
         return stamp(new Response(null, response))
       }
     }
-    stamped.add(stamp(response))
-    return response
+    return stamp(response)
   } catch {
     // On Node the headers of a `fetch()` response cannot be changed.
   }
@@ -864,8 +865,9 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
 ): LogixlysiaPlugin<TFields> => {
   const options = resolveOptions(rawOptions)
   const previousBySet = new WeakMap<object, RequestRecord>()
-  const stamped = new WeakSet<Response>()
   const instance = Symbol('logixlysia')
+  /** Each `Response` that this instance gave the id of a request. */
+  const stamped = new WeakSet<object>()
   const openRecord = (request: Request): RequestRecord => {
     const shared = sharedRequest(request) ?? startRequest(request)
     const existing = shared.records[instance] as RequestRecord | undefined
@@ -1690,7 +1692,11 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       finishRequest(request, record, status, headers)
     })
     const body = observeBody(reader, finish)
-    return new Response(body, { headers, status, statusText })
+    const followed = new Response(body, { headers, status, statusText })
+    if (stamped.has(response)) {
+      stamped.add(followed)
+    }
+    return followed
   }
 
   const wrapFetch =
