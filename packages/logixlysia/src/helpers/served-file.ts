@@ -1,4 +1,6 @@
 import { accessSync, constants, statSync } from 'node:fs'
+import { isErrored, isReadable } from 'node:stream'
+import type { ReadableStream as NodeStream } from 'node:stream/web'
 import { asStatusResponse } from './status'
 
 const [bunMajor = 0, bunMinor = 0] = (process.versions.bun ?? '')
@@ -23,6 +25,9 @@ const PARTIAL_CONTENT_STATUS = 206
 /** Bun prints a file, or bytes it has, under the headers: `  FileRef ("a")`. */
 const STORED_BODY = /^ {2}\w+ \(/mu
 
+/** Responses that hold no stored body. They never get one later. */
+const unstored = new WeakSet<Response>()
+
 /**
  * Whether Bun already has the whole body, or opens a file for it. It then
  * answers a range and gives the length itself. Reading `body` turns the
@@ -30,12 +35,18 @@ const STORED_BODY = /^ {2}\w+ \(/mu
  * printing the response is the only way to see this and change nothing.
  */
 export const holdsStoredBody = (response: Response): boolean => {
-  try {
-    return STORED_BODY.test(Bun.inspect(response))
-  } catch {
-    // Not Bun, or a response with an inspector of its own.
+  if (!process.versions.bun || unstored.has(response)) {
     return false
   }
+  try {
+    if (STORED_BODY.test(Bun.inspect(response))) {
+      return true
+    }
+  } catch {
+    // A response with an inspector of its own.
+  }
+  unstored.add(response)
+  return false
 }
 
 /**
@@ -46,15 +57,10 @@ export const bodyOf = (response: Response): 'none' | 'stored' | 'stream' => {
   if (holdsStoredBody(response)) {
     return 'stored'
   }
-  const { body } = response
-  if (body === null) {
-    return 'none'
-  }
-  try {
-    return Bun.inspect(body).includes("state: 'closed'") ? 'none' : 'stream'
-  } catch {
-    return 'stream'
-  }
+  const body = response.body as NodeStream | null
+  return body === null || (isReadable(body) === false && !isErrored(body))
+    ? 'none'
+    : 'stream'
 }
 
 /**

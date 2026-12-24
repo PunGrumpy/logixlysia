@@ -41,6 +41,10 @@ const recordAt = (
 
 const encoder = new TextEncoder()
 
+const generated = function* generated() {
+  yield 'a'
+}
+
 /** A body that sends `chunks` with `gapMs` between them, then ends or fails. */
 const chunked = (
   chunks: string[],
@@ -262,6 +266,38 @@ describe('a returned streamed response', () => {
 
     expect(listeners.size).toBe(0)
   })
+
+  // A print of a stream costs up to 10 µs. Nothing else tells a stream from a
+  // text that Bun already has.
+  test.each([
+    ['a generator', 0, () => generated()],
+    ['a stream', 0, () => chunked(['a'], 0)],
+    ['a Response with a stream', 1, () => new Response(chunked(['a'], 0))],
+    [
+      'a Response with an event stream',
+      1,
+      () =>
+        new Response(chunked(['data: a\n\n'], 0), {
+          headers: { 'content-type': 'text/event-stream' }
+        })
+    ]
+  ])(
+    '%s is printed %i times to give it a request id',
+    async (_name, times, answer) => {
+      const { options } = createCaptureTransport({ requestId: true })
+      const app = new Elysia().use(logixlysia(options)).get('/', () => answer())
+      const inspect = spyOn(Bun, 'inspect')
+      try {
+        const response = await app.handle(new Request('http://localhost/'))
+
+        expect(await response.text()).toContain('a')
+        expect(response.headers.get('x-request-id')).toBeString()
+        expect(inspect).toHaveBeenCalledTimes(times)
+      } finally {
+        inspect.mockRestore()
+      }
+    }
+  )
 
   test('context merged while the body runs reaches the line', async () => {
     const { options, transport } = createCaptureTransport()
