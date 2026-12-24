@@ -7,7 +7,6 @@ import {
   errorStatus,
   getPath,
   idValue,
-  isPlainObject,
   jsonItems,
   stringAt,
   transportError,
@@ -20,6 +19,7 @@ import type {
   LogEntry
 } from './adapters/shared'
 import { traceIds } from './adapters/trace-ids'
+import { isRecord } from './utils/is-record'
 import { stringifyForLog } from './utils/json'
 import { cutTo } from './utils/sanitize'
 
@@ -83,7 +83,7 @@ const trimCandidates = (event: Record<string, unknown>) =>
         !(KEPT_FIELDS.has(key) && jsonBytes(value) <= MAX_KEPT_FIELD_BYTES)
     )
     .flatMap(([key, value]) =>
-      isPlainObject(value)
+      isRecord(value)
         ? [
             // Its name can be what is large, and stays after its last child goes.
             trimCandidate(event, key, key, {}),
@@ -387,7 +387,7 @@ export const createDatadogTransport = (
       // error.stack, so a client error gets no kind.
       ...(entry.level === 'ERROR' &&
         !isClientError(errorStatus(meta)) &&
-        isPlainObject(error) &&
+        isRecord(error) &&
         error.kind === undefined && {
           error: {
             ...error,

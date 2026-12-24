@@ -6,7 +6,6 @@ import {
   flattenMeta,
   getPath,
   idValue,
-  isPlainObject,
   jsonItems,
   stringAt,
   transportError,
@@ -22,6 +21,7 @@ import type {
 } from './adapters/shared'
 import { traceIds } from './adapters/trace-ids'
 import type { LogLevel } from './interfaces'
+import { isRecord } from './utils/is-record'
 import { onlyReads } from './utils/shared-text'
 import { frameLines } from './utils/stack'
 
@@ -116,7 +116,8 @@ const opensIssue = (
   meta: Record<string, unknown> | undefined
 ): boolean =>
   level === 'ERROR' &&
-  isPlainObject(meta?.error) &&
+  isRecord(meta?.error) &&
+  !(meta.error instanceof Date) &&
   (errorStatus(meta) ?? 500) >= 500
 
 // Settles only once every queue has, so a failed event send cannot end a

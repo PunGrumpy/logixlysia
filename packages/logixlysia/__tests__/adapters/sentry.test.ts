@@ -686,6 +686,7 @@ describe('logixlysia/sentry issues', () => {
     ['a 4xx error', ['ERROR', 'nope', { ...SERVER_ERROR, status: 404 }], true],
     ['a warning', ['WARNING', 'slow', SERVER_ERROR], true],
     ['an error record with no error', ['ERROR', 'down', { status: 500 }], true],
+    ['a Date as the error', ['ERROR', 'due', { error: new Date(0) }], true],
     ['a server error with issues off', ['ERROR', 'boom', SERVER_ERROR], false]
   ])('sends no event for %s', async (_name, record, issues) => {
     const calls = await sentWithIssues([record], { issues })

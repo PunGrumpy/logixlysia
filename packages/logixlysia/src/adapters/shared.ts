@@ -669,10 +669,8 @@ const resetIfStillRunning = (): void => {
   clearTimeout(stillRunning)
   stillRunning = setTimeout(() => {
     exitBudget.spent = false
-    if (!exitBudget.over) {
-      exitBudget.deadlineAt = 0
-      exitBudget.sends = 0
-    }
+    exitBudget.deadlineAt = 0
+    exitBudget.sends = 0
   }, 1)
   stillRunning.unref?.()
 }
@@ -730,7 +728,6 @@ const reportHeldAtExit = (): void => {
   // counts are taken before any of its hooks run, so what they log is never
   // reported, whatever the order of the queues, and a hook cannot run forever.
   const late = [...lateEntries]
-  lateEntries.clear()
   for (const [queue, count] of late) {
     queue.lose(count)
   }
@@ -883,7 +880,7 @@ export const createBatchQueue = (input: {
     }
     sleepers.add(sleeper)
     holdOpenWhileAwaited()
-    signal.addEventListener('abort', wake, { once: true })
+    signal.addEventListener('abort', wake)
     await promise
     sleepers.delete(sleeper)
     signal.removeEventListener('abort', wake)
@@ -1069,7 +1066,7 @@ export const createBatchQueue = (input: {
     if (signal?.aborted) {
       stop()
     }
-    signal?.addEventListener('abort', stop, { once: true })
+    signal?.addEventListener('abort', stop)
     await promise
     signal?.removeEventListener('abort', stop)
     return waiter.failure
@@ -1113,9 +1110,6 @@ export const createBatchQueue = (input: {
       const count = release(true)
       lost += count
       notifyDropped(count, 'closed')
-    }
-    if (options?.signal?.aborted) {
-      giveUp()
     }
     const failure = await settleHeld(true, options?.signal, giveUp)
     if (lost > 0) {
@@ -1517,11 +1511,6 @@ export const createHttpTransport = (
 
 export type FlatValue = boolean | number | string
 
-export const isPlainObject = (
-  value: unknown
-): value is Record<string, unknown> =>
-  isRecord(value) && !(value instanceof Date)
-
 const isFlat = (value: unknown): value is FlatValue =>
   typeof value === 'string' ||
   typeof value === 'number' ||
@@ -1534,10 +1523,10 @@ const flattenInto = (
   path: string,
   depth: number
 ): void => {
-  if (value === null || value === undefined) {
+  if (value === null) {
     return
   }
-  if (isPlainObject(value) && depth < FLATTEN_MAX_DEPTH) {
+  if (isRecord(value) && depth < FLATTEN_MAX_DEPTH) {
     const children = Object.entries(value)
     for (const [key, child] of children) {
       flattenInto(fields, child, path ? `${path}.${key}` : key, depth + 1)
@@ -1567,7 +1556,7 @@ export const getPath = (
 ): unknown => {
   let current: unknown = meta
   for (const segment of path.split('.')) {
-    if (!isPlainObject(current)) {
+    if (!isRecord(current)) {
       return
     }
     current = current[segment]
