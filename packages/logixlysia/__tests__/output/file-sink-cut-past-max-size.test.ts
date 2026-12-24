@@ -4,6 +4,7 @@ import type { FileHandle } from 'node:fs/promises'
 import { open, readdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { getFileSink } from '../../src/output/file-sink'
+import type { FileSink } from '../../src/output/file-sink'
 import { seededRandom } from '../_helpers/seeded'
 import { createTempDir, removeTempDir } from '../_helpers/tmp'
 
@@ -173,6 +174,36 @@ test('a rotation that fails once is tried again when the file takes no more', as
     expect(onDisk).toEqual(resolved)
   } finally {
     rename.mockRestore()
+  }
+})
+
+test('a line that is lost is reported before the rotation that fails after it', async () => {
+  const dir = await createTempDir()
+  const rename = spyOn(fs, 'rename').mockRejectedValue(new Error('EPERM'))
+  const reported: string[] = []
+  const onRotationError = (): void => {
+    reported.push('rotation')
+  }
+  const write = async (sink: FileSink, size: number): Promise<void> => {
+    try {
+      await sink.write(lineOf(0, size), {
+        logRotation: { maxSize: 5120 },
+        onRotationError
+      })
+    } catch {
+      reported.push('line')
+    }
+  }
+  try {
+    await withFileSizeLimit(dir, 8192, async () => {
+      const sink = getFileSink(path.join(dir, 'app.log'))
+      await Promise.all([write(sink, 100), write(sink, 9000)])
+      await sink.close()
+    })
+    expect(reported).toEqual(['line', 'rotation'])
+  } finally {
+    rename.mockRestore()
+    await removeTempDir(dir)
   }
 })
 

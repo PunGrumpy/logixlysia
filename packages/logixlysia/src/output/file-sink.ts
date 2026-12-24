@@ -216,7 +216,6 @@ export class FileSink {
     const options = this.latestOptions
     let from = ends[start - 1] ?? 1
     let taken = from
-    let failure: unknown
 
     try {
       await this.ensureOpen(options)
@@ -236,22 +235,24 @@ export class FileSink {
       })
       this.midLine = false
     } catch (error) {
-      failure = error
       await settle(this.countRefused((ends[end - 1] ?? 0) - taken))
+      // A full disk takes what fits first, so the lines that are whole in the
+      // file are not lost. The others are reported before a rotation, which can
+      // fail as well.
+      for (let index = start; index < end; index += 1) {
+        if ((ends[index] ?? 0) > taken) {
+          written[index]?.reject(error)
+        }
+      }
     }
 
     // After a failed write too. A file that was cut short past maxSize takes no
     // more lines, so waiting for a write that works would never rotate it.
     await this.maybeRotate(options, 'size')
 
-    // A full disk takes what fits first, so the lines that are whole in the
-    // file are not lost.
-    for (let index = start; index < end; index += 1) {
-      if ((ends[index] ?? 0) > taken) {
-        written[index]?.reject(failure)
-      } else {
-        written[index]?.resolve()
-      }
+    // Changes nothing for the lines that are lost.
+    for (const line of written.slice(start, end)) {
+      line.resolve()
     }
   }
 
