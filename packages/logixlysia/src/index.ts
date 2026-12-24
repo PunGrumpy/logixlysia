@@ -146,13 +146,9 @@ let instanceCount = 0
  */
 const answersSeen = new WeakMap<object, { headers?: Headers; status: number }>()
 
-/** Whether the route of a request can be one of another instance on the app. */
-const canBeOfAnother = ({
-  instances = {},
-  isOwn,
-  seenByWrap
-}: RequestRecord): boolean =>
-  seenByWrap && !isOwn && Object.keys(instances).length > 1
+/** Whether another instance on the app can write the line of a wrapped request. */
+const isContested = ({ instances = {}, seenByWrap }: RequestRecord): boolean =>
+  seenByWrap && Object.keys(instances).length > 1
 
 /**
  * Records each request the server upgrades to a WebSocket. After an upgrade
@@ -1292,6 +1288,27 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
   }
 
   /**
+   * Elysia can run the wrap of one instance and the hooks of another, which
+   * alone get the `set` of the dispatch. Another app that a hook handed the
+   * request to has a `set` of its own.
+   */
+  const tellSiblings = (
+    { instances = {}, seenByWrap, shared }: RequestRecord,
+    set: ResponseSet
+  ): void => {
+    if (shared.wraps <= (seenByWrap ? 1 : 0)) {
+      return
+    }
+    for (const key of Object.keys(instances)) {
+      const sibling = shared.records[key] as RequestRecord | undefined
+      if (sibling) {
+        sibling.set ??= set
+        sibling.instances ??= instances
+      }
+    }
+  }
+
+  /**
    * Called from the hooks that Elysia runs for the routes of this instance
    * alone, while the wrap of each instance sees every request of the app.
    */
@@ -1326,22 +1343,27 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       return
     }
     const { set } = record
-    if (set && canBeOfAnother(record)) {
-      const headers = keptHeaders(responseHeaders)
-      answersSeen.set(set, { headers, status: givenStatus })
-      if (!lineOwners.has(set)) {
-        // Elysia skipped the hooks from which another instance takes the line,
-        // all but the last.
-        record.finishLate = () => {
-          claimLine(record, set)
-          finishRequest(request, record, givenStatus, headers)
+    if (set && isContested(record)) {
+      if (record.isOwn) {
+        // Elysia runs the last hook of another instance even after an error.
+        claimLine(record, set)
+      } else {
+        const headers = keptHeaders(responseHeaders)
+        answersSeen.set(set, { headers, status: givenStatus })
+        if (!lineOwners.has(set)) {
+          // Elysia skipped the hooks from which another instance takes the
+          // line, all but the last.
+          record.finishLate = () => {
+            claimLine(record, set)
+            finishRequest(request, record, givenStatus, headers)
+          }
+          const finishAfterHooks = async (): Promise<void> => {
+            await afterResponseHooks()
+            record.finishLate?.()
+          }
+          holdFlushes(finishAfterHooks())
+          return
         }
-        const finishAfterHooks = async (): Promise<void> => {
-          await afterResponseHooks()
-          record.finishLate?.()
-        }
-        holdFlushes(finishAfterHooks())
-        return
       }
     }
     const status = record.shared.isUpgraded
@@ -1490,10 +1512,12 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
   const finishUnwrapped = (
     request: Request,
     record: RequestRecord,
-    set: object,
+    set: ResponseSet,
     status: number,
     responseHeaders?: Headers
   ): void => {
+    // Only the last hook of this instance may have run.
+    record.set ??= set
     claimLine(record, set)
     const seen = answersSeen.get(set)
     finishRequest(
@@ -1566,7 +1590,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
   const closeUnwrappedLater = (
     request: Request,
     record: RequestRecord,
-    set: { status?: number | string }
+    set: ResponseSet
   ): void => {
     const closeIfStillOpen = async (): Promise<void> => {
       await afterResponseHooks()
@@ -1855,17 +1879,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       const { shared } = record
       store.beforeTime = shared.startedAt
       record.instances = store[INSTANCES]
-      if (shared.wraps > (record.seenByWrap ? 1 : 0)) {
-        // Elysia can run the wrap of one instance and this hook of another. An
-        // app that got the request from a hook of this one has its own `set`.
-        for (const key of Object.keys(record.instances ?? {})) {
-          const sibling = shared.records[key] as RequestRecord | undefined
-          if (sibling) {
-            sibling.set ??= set
-            sibling.instances ??= record.instances
-          }
-        }
-      }
+      tellSiblings(record, set)
       openRequestScope(request, record, set)
 
       if (useAsyncLocalStorage && !record.seenByWrap) {
@@ -1949,12 +1963,14 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       }
     })
     .onAfterResponse(context => {
-      const { request, response, responseValue, set } = context
+      const { request, response, responseValue, set, store } = context
       const record = previousBySet.get(set) ?? openRecord(request)
       if (record.seenByWrap || record.phase === 'closed') {
         claimAmongWraps(record, set)
         return
       }
+      record.instances ??= store[INSTANCES]
+      tellSiblings(record, set)
       const answered = responseValue ?? response
       if (
         record.pendingHandler !== undefined &&

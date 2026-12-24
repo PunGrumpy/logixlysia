@@ -203,7 +203,10 @@ const OWN_ENDINGS: [
 ]
 
 describe.each(PLACES)('an instance in %s', (first, placeFirst) => {
-  describe.each(PLACES)('and another in %s', (second, placeSecond) => {
+  describe.each([
+    ...PLACES,
+    ['the app after it', (app, fill) => fill(app)] satisfies (typeof PLACES)[0]
+  ])('and another in %s', (second, placeSecond) => {
     /** Where the plugin has its line from hooks alone in the tests above. */
     const hookLayout = (which: string): string | undefined => {
       if (first !== 'a module' && second !== 'a module') {
@@ -231,7 +234,9 @@ describe.each(PLACES)('an instance in %s', (first, placeFirst) => {
       await Bun.sleep(5)
 
       // Elysia 1.x runs nothing of a plugin in a group or a guard for it.
-      const isSeen = isElysia2 || [first, second].includes('a module')
+      const isSeen =
+        isElysia2 ||
+        [first, second].some(place => !['group()', 'guard()'].includes(place))
       expect(memory.records.map(({ meta }) => meta?.status)).toEqual(
         isSeen ? [401] : []
       )
@@ -240,6 +245,8 @@ describe.each(PLACES)('an instance in %s', (first, placeFirst) => {
     describe.each(['first', 'second'])('a route of the %s', which => {
       const own = createMemoryTransport()
       const other = createMemoryTransport()
+      // Elysia 2.0.0-beta.32 drops the plugin of an app whose module has one.
+      const isMerged = which === 'second' && second === 'the app after it'
       const plugin = (transport: typeof own) =>
         logixlysia({
           config: { transports: [transport], useTransportsOnly: true }
@@ -267,8 +274,11 @@ describe.each(PLACES)('an instance in %s', (first, placeFirst) => {
           await response.text()
           await Bun.sleep(5)
 
-          expect(other.records).toEqual([])
-          expect(own.records.map(({ meta }) => meta?.status)).toEqual([
+          const lines = isMerged
+            ? [...own.records, ...other.records]
+            : own.records
+          expect(isMerged ? [] : other.records).toEqual([])
+          expect(lines.map(({ meta }) => meta?.status)).toEqual([
             HIDDEN.has(`${hookLayout(which)}: ${ending}`)
               ? expect.any(Number)
               : response.status
@@ -281,7 +291,9 @@ describe.each(PLACES)('an instance in %s', (first, placeFirst) => {
           module.use(plugged).get('/', () => 'ok')
         ).handle(new Request('http://localhost/'))
 
-        expect(own.records).toHaveLength(1)
+        expect(own.records.length + (isMerged ? other.records.length : 0)).toBe(
+          1
+        )
       })
     })
   })
