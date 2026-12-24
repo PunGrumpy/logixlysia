@@ -44,7 +44,8 @@ interface Block {
   options: FileSinkOptions[]
 }
 
-const MAX_WRITE_BYTES = 1024 * 1024
+const FIRST_BLOCK_BYTES = 64 * 1024
+const MAX_BLOCK_BYTES = 1024 * 1024
 
 const NEWLINE = 10
 
@@ -123,7 +124,9 @@ export class FileSink {
   /** Takes the next lines, until the write before it has ended. */
   private block: Block | null = null
   /** Two take turns: one fills while the other is written. */
-  private readonly spares: Buffer[] = []
+  private spares: Buffer[] = []
+  /** Doubled when a block is full, so that a quiet app holds little. */
+  private blockBytes = FIRST_BLOCK_BYTES
   // Serializes writes per path: every block, and the rename of a rotation
   // it triggers, is chained onto this so at most one holder of the file
   // handle is doing I/O at a time. Compression and retention of the renamed
@@ -168,15 +171,17 @@ export class FileSink {
 
   /** The open block, or a new one when `size` more bytes may not fit in it. */
   private blockFor(size: number): Block {
-    if (
-      this.block &&
-      (this.block.ends.at(-1) ?? 1) + size <= this.block.bytes.length
-    ) {
-      return this.block
+    const { block } = this
+    if (block && (block.ends.at(-1) ?? 1) + size <= block.bytes.length) {
+      return block
+    }
+    if (block && this.blockBytes < MAX_BLOCK_BYTES) {
+      this.blockBytes *= 2
+      this.spares = []
     }
     const bytes =
-      size < MAX_WRITE_BYTES
-        ? (this.spares.pop() ?? Buffer.allocUnsafe(MAX_WRITE_BYTES))
+      size < this.blockBytes
+        ? (this.spares.pop() ?? Buffer.allocUnsafe(this.blockBytes))
         : Buffer.allocUnsafe(size + 1)
     this.block = { bytes, ends: [], options: [] }
     this.flushChain = this.flushAfter(this.flushChain, this.block)
@@ -191,7 +196,7 @@ export class FileSink {
       this.block = null
     }
     await this.flushInParts(block)
-    if (block.bytes.length === MAX_WRITE_BYTES && this.spares.length < 2) {
+    if (block.bytes.length === this.blockBytes && this.spares.length < 2) {
       this.spares.push(block.bytes)
     }
   }
