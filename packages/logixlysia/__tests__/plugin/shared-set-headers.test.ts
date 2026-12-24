@@ -181,6 +181,64 @@ describe('one headers object assigned from every request before the plugin', () 
   })
 })
 
+// Elysia does not see an id that is alone in the object. `/adds` shows it.
+test.each(
+  layouts.flatMap(([layout, build]) =>
+    ['/waits', '/adds'].map(path => [layout, path, build] as const)
+  )
+)(
+  'requests that share an empty headers object keep their own ids (%s, %s)',
+  async (_layout, path, build) => {
+    const { memory, plugin } = memoryPlugin()
+    const reached = Promise.withResolvers<boolean>()
+    const held = Promise.withResolvers<boolean>()
+    const hold = async () => {
+      reached.resolve(true)
+      await held.promise
+    }
+    const app = build({
+      before: assigning({}),
+      plugin,
+      routes: module =>
+        module
+          .onAfterHandle(async ({ request }) => {
+            if (request.url.endsWith('/adds')) {
+              await hold()
+            }
+          })
+          .get('/ok', () => 'ok')
+          .get('/waits', async () => {
+            await hold()
+            return 'ok'
+          })
+          .get('/adds', ({ set }) => {
+            set.headers['x-frame-options'] = 'DENY'
+            return 'ok'
+          })
+    })
+    const send = async (target: string, id: string) => {
+      const { headers } = await app.handle(
+        new Request(`http://localhost${target}`, {
+          headers: { 'x-request-id': id }
+        })
+      )
+      return headers.get('x-request-id')
+    }
+
+    const first = send(path, 'a')
+    await reached.promise
+    const second = await send('/ok', 'b')
+    held.resolve(true)
+    const ids = [await first, second, await send('/ok', 'c')]
+    await waitFor(() => memory.records.length >= ids.length)
+
+    expect(ids).toEqual(['a', 'b', 'c'])
+    expect(
+      memory.records.map(({ requestId }) => requestId ?? '').toSorted()
+    ).toEqual(['a', 'b', 'c'])
+  }
+)
+
 test.each(
   layouts.flatMap(([layout, build]) =>
     [{}, { 'X-Request-Id': 'from-the-app' }].map(

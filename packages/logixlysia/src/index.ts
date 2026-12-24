@@ -265,7 +265,10 @@ const withRequestId = (
   })
 }
 
-/** The dispatch whose request id a headers object holds. */
+/**
+ * The dispatch whose request id a headers object shows. One that hides an id
+ * has no entry: no app hides its own, so the id is that of a request.
+ */
 const idHolders = new WeakMap<ResponseSet['headers'], ResponseSet>()
 
 /**
@@ -280,24 +283,31 @@ const addRequestIdHeader = (
   choice: ChosenRequestId
 ): void => {
   const { headers } = set
-  if (headers?.[choice.header] === choice.id) {
+  const { header, id, isStamped } = choice
+  const written = headers?.[header]
+  if (written === id) {
     return
   }
+  const names = Object.keys(headers ?? {})
+  const isShown = !isStamped || names.length > 0
   if (
     headers &&
-    (idHolders.get(headers) ?? set) === set &&
+    (written === undefined ||
+      (names.includes(header) && (idHolders.get(headers) ?? set) === set)) &&
     !(headers instanceof Headers) &&
-    Reflect.defineProperty(headers, choice.header, {
+    Reflect.defineProperty(headers, header, {
       configurable: true,
-      enumerable: !choice.isStamped || Object.keys(headers).length > 0,
-      value: choice.id,
+      enumerable: isShown,
+      value: id,
       writable: true
     })
   ) {
-    idHolders.set(headers, set)
+    if (isShown) {
+      idHolders.set(headers, set)
+    }
     return
   }
-  const copy = withRequestId(headers, choice, choice.id)
+  const copy = withRequestId(headers, choice, id)
   Reflect.set(
     set,
     'headers',
@@ -1183,11 +1193,16 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
         Reflect.set(set, 'headers', withRequestId(set.headers, requestId, id))
       }
       record.setHeaders = set.headers
-    } else if (
-      Object.keys(setHeaders).length > 0 &&
+      return
+    }
+    const names = Object.keys(setHeaders)
+    if (
+      names.length > 0 &&
+      !names.includes(header) &&
       Object.hasOwn(setHeaders, header)
     ) {
       Reflect.defineProperty(setHeaders, header, { enumerable: true })
+      idHolders.set(setHeaders, set)
     }
   }
 
