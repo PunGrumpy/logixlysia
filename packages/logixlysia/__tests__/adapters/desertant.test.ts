@@ -1441,6 +1441,17 @@ describe('walks what a transport serializes', () => {
     expect(meta.value).toEqual({ name: '[GIVEN_NAME_1]' })
   })
 
+  test('redacts what the toJSON of a function returns', async () => {
+    const value = Object.assign(() => 1, {
+      toJSON: () => ({ name: 'Anna Müller' })
+    })
+    const meta = await deliveredMeta({ list: [value], value })
+
+    expect(stringifyForLog(meta)).toBe(
+      '{"list":[{"name":"[GIVEN_NAME_1]"}],"value":{"name":"[GIVEN_NAME_1]"}}'
+    )
+  })
+
   test('redacts a Map and delivers it as an object with string keys', async () => {
     const meta = await deliveredMeta({
       value: new Map<number | string, string>([
@@ -1728,6 +1739,17 @@ describe('calls toJSON as JSON.stringify does', () => {
     const meta = await deliveredMeta({ value })
 
     expect(stringifyForLog(meta.value)).toBe('{"name":"[GIVEN_NAME_1]"}')
+  })
+
+  test('a function that toJSON returns is left out, whatever its own toJSON says', async () => {
+    const holder = {
+      toJSON: () => Object.assign(() => 1, { toJSON: () => 'Anna Müller' })
+    }
+    const value = { list: [holder], one: holder }
+    const meta = await deliveredMeta({ value })
+
+    expect(stringifyForLog(meta.value)).toBe('{"list":[null]}')
+    expect(stringifyForLog(value)).toBe('{"list":[null]}')
   })
 
   test('a Map entry named toJSON does not become the toJSON of what is delivered', async () => {

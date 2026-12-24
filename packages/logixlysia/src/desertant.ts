@@ -273,6 +273,10 @@ const readObject = (
       return walk => walk(json, key, value)
     }
   }
+  if (typeof value === 'function') {
+    // JSON leaves out one that `toJSON` returned, without a look at its own.
+    return () => ({ value: callToJson ? value : undefined })
+  }
   const primitive = unboxPrimitive(value)
   if (primitive !== undefined) {
     return walk => walk(primitive, key)
@@ -309,7 +313,9 @@ const redactMeta = (
       if (typeof value === 'string') {
         return { value: await redact(value) }
       }
-      if (value === null || typeof value !== 'object' || depth >= maxDepth) {
+      // JSON calls the `toJSON` of a function too.
+      const isObject = typeof value === 'object' || typeof value === 'function'
+      if (value === null || !isObject || depth >= maxDepth) {
         return { value }
       }
       // A toJSON that returns its own object is walked as that object.
