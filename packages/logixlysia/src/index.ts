@@ -621,26 +621,19 @@ const isTextOrBytes = (chunk: unknown): boolean =>
   ArrayBuffer.isView(chunk)
 
 /**
- * Passes what `reader` gives through unchanged and calls `onEnd` once, when
- * it ends, fails or is cancelled.
+ * Passes what `reader` gives through unchanged and calls `onEnd` when it ends,
+ * fails or is cancelled, which can be more than once.
  */
 const observeBody = (
   reader: ReadableStreamDefaultReader<Uint8Array>,
   onEnd: (thrown?: unknown) => void
-): ReadableStream<Uint8Array> => {
-  let ended = false
-  const end = (thrown?: unknown): void => {
-    if (!ended) {
-      ended = true
-      onEnd(thrown)
-    }
-  }
-  return new ReadableStream<Uint8Array>({
+): ReadableStream<Uint8Array> =>
+  new ReadableStream<Uint8Array>({
     cancel: async reason => {
       try {
         await reader.cancel(reason)
       } finally {
-        end()
+        onEnd()
       }
     },
     pull: async controller => {
@@ -648,17 +641,17 @@ const observeBody = (
       try {
         next = await reader.read()
       } catch (error) {
-        end(streamFailure(error))
+        onEnd(streamFailure(error))
         controller.error(error)
         return
       }
       if (next.done) {
-        end()
+        onEnd()
         controller.close()
         return
       }
       if (!isTextOrBytes(next.value)) {
-        end(
+        onEnd(
           new TypeError(
             `The response stream sent a chunk of type ${typeof next.value}, which is neither text nor bytes`
           )
@@ -667,7 +660,6 @@ const observeBody = (
       controller.enqueue(next.value)
     }
   })
-}
 
 type BodyIterator = AsyncIterator<unknown> | Iterator<unknown>
 
@@ -718,7 +710,7 @@ const finishOnAbort = (
   finish: (thrown?: unknown) => void
 ): ((thrown?: unknown) => void) => {
   const onAbort = (): void => finish()
-  signal.addEventListener('abort', onAbort, { once: true })
+  signal.addEventListener('abort', onAbort)
   return thrown => {
     signal.removeEventListener('abort', onAbort)
     finish(thrown)
