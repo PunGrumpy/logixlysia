@@ -1567,8 +1567,9 @@ const MAX_DEPTH = 64
 let depth = 0
 
 const FRAMES_START = '\n    at '
-/** Not a pair, as in `password: =abc`, whose value is read with its name. */
-const ERROR_NAME_REGEX = /[A-Za-z]+: (?!\s*=)/uy
+const NAME_END = ': '
+/** A message such as `=abc` can be the value of the name before it. */
+const PAIR_VALUE_REGEX = /^\s*=/u
 /** Frames with nothing to mask, by length: comparing two texts is far cheaper than hashing one. */
 const cleanFrames = new Map<number, string>()
 const MAX_CLEAN_FRAMES = 256
@@ -1578,9 +1579,13 @@ const PAIR_MARK_REGEX = /[="]/u
 /**
  * The frames of a stack trace are the same for every error from one place in
  * the code, and longer than the rest of its record, so clean ones are read
- * once. Without a pair in them they are clean whatever the `redactKeys` are.
+ * once. Without a pair in them they are clean whatever the `redactKeys` are,
+ * but not whatever the patterns of the caller are.
  */
 const redactFrames = (frames: string, rules?: RedactRules): string => {
+  if (rules?.patterns !== undefined) {
+    return redactErrorText(frames, rules)
+  }
   if (cleanFrames.get(frames.length) === frames) {
     return frames
   }
@@ -1634,36 +1639,46 @@ class Walk {
   /**
    * A stack is read as its name, its message and its frames, so its message
    * reads as it does on its own. A line of the message can read like a frame,
-   * so the frames begin where `message` ends. A pattern of the caller, or a
-   * private key, can run from the message into the frames, so then the stack is
-   * read as one text.
+   * so the frames begin where `message` ends. A private key, or a match of a
+   * pattern of the caller, can run from one part into the next, so then the
+   * stack is read as one text.
    */
   #stack(stack: unknown, message: unknown): unknown {
     if (
       typeof stack !== 'string' ||
       typeof message !== 'string' ||
-      this.#rules?.patterns !== undefined ||
-      stack.includes(PEM_BEGIN)
+      stack.includes(PEM_BEGIN) ||
+      PAIR_VALUE_REGEX.test(message)
     ) {
       return this.value(stack, 'error')
     }
-    ERROR_NAME_REGEX.lastIndex = 0
-    const messageAt = ERROR_NAME_REGEX.test(stack)
-      ? ERROR_NAME_REGEX.lastIndex
-      : 0
+    const nameEnd = stack.indexOf(NAME_END)
+    const messageAt =
+      nameEnd !== -1 && stack.startsWith(message, nameEnd + NAME_END.length)
+        ? nameEnd + NAME_END.length
+        : 0
     const framesAt = messageAt + message.length
+    const isAcross = ([start, end]: Span): boolean =>
+      [messageAt, framesAt].some(edge => start < edge && edge < end)
     if (
       !stack.startsWith(message, messageAt) ||
-      !stack.startsWith(FRAMES_START, framesAt)
+      !stack.startsWith(FRAMES_START, framesAt) ||
+      this.#rules?.patterns?.some(pattern =>
+        patternSpans(stack, pattern).some(isAcross)
+      )
     ) {
       return this.#errorText(stack)
     }
+    const name = stack.slice(0, messageAt)
     const frames = stack.slice(framesAt)
+    const redactedName = redactFrames(name, this.#rules)
     const redacted = this.#errorText(message)
     const redactedFrames = redactFrames(frames, this.#rules)
-    return redacted === message && redactedFrames === frames
+    return redactedName === name &&
+      redacted === message &&
+      redactedFrames === frames
       ? stack
-      : `${stack.slice(0, messageAt)}${redacted}${redactedFrames}`
+      : `${redactedName}${redacted}${redactedFrames}`
   }
 
   /** The message of an error is also in its stack, and often on the line, so it is read once. */

@@ -60,8 +60,8 @@ const namedTextOf = (seed: number): string => {
   return `${name}${pick([': ', ':', ' '])}${pick(['=', ' =', ''])}${textOf(seed)}`
 }
 
-const errorOf = (message: string): Error =>
-  Object.assign(new Error(message), { stack: `Error: ${message}${FRAMES}` })
+const errorOf = (message: string, name = 'Error: '): Error =>
+  Object.assign(new Error(message), { stack: `${name}${message}${FRAMES}` })
 
 /** Each left a value in the stack that the message masked. */
 const PINNED = [6439, 8326]
@@ -96,10 +96,53 @@ describe('the message inside a masked stack', () => {
     expect(different).toEqual([])
   })
 
-  test('masks a form pair at the start of the message', () => {
-    const { message, stack } = redact(errorOf('user[password]=$1&page=2'))
-    expect(message).toBe('user[password]=[REDACTED]&page=2')
-    expect(stack).toBe(`Error: ${message}${FRAMES}`)
+  // The digits and signs in a name once made the stack be read as one text.
+  test.each([
+    'Error: ',
+    'OAuth2RequestError: ',
+    'S3ServiceException: ',
+    'TypeError [ERR_INVALID_ARG_TYPE]: ',
+    'Error [HttpError]: ',
+    ''
+  ])('masks a form pair at the start of the message after "%s"', name => {
+    for (const patterns of [undefined, [/\bord_\w+/gu]]) {
+      const read = (text: string) => redact(errorOf(text, name), { patterns })
+      const form = read("password=it's-mine&user=bob")
+      expect(form.message).toBe('password=[REDACTED]&user=bob')
+      expect(form.stack).toBe(`${name}${form.message}${FRAMES}`)
+      const nested = read('user[password]=$1&page=2')
+      expect(nested.message).toBe('user[password]=[REDACTED]&page=2')
+      expect(nested.stack).toBe(`${name}${nested.message}${FRAMES}`)
+    }
+  })
+
+  const PEM_BEGIN = '-----BEGIN PRIVATE KEY-----'
+  test.each([
+    ['a key that touches the name', KEYS[0]?.slice(1), KEYS[0], '[REDACTED]'],
+    [
+      'the value of a pair that the name begins',
+      '=hunter2',
+      'password: =hunter2',
+      'password: =[REDACTED]'
+    ],
+    [
+      'the value that a shorter message leaves out',
+      'token',
+      'Error: token=hunter2',
+      'Error: token=[REDACTED]'
+    ]
+  ])('masks %s', (_name, message, head, masked) => {
+    const error = Object.assign(new Error(message), {
+      stack: `${head}${FRAMES}`
+    })
+    expect(redact(error).stack).toBe(`${masked}${FRAMES}`)
+  })
+
+  test('masks a private key that ends below a line like a frame', () => {
+    const error = Object.assign(new Error(PEM_BEGIN), {
+      stack: `Error: ${PEM_BEGIN}${FRAMES}\nMIIEvQIBADANBg\n-----END PRIVATE KEY-----`
+    })
+    expect(redact(error).stack).toBe('Error: [REDACTED]')
   })
 })
 
@@ -119,6 +162,27 @@ describe('a key that runs into the text beside it', () => {
 })
 
 describe('patterns of the caller', () => {
+  test.each([
+    ['the name', /Order\w+/gu, '[REDACTED]: failed for bob'],
+    ['the name and the message', /Error: \w+/gu, 'Order[REDACTED] for bob'],
+    ['the message', /bob/gu, 'OrderError: failed for [REDACTED]']
+  ])('mask %s in a stack', (_place, pattern, masked) => {
+    const error = errorOf('failed for bob', 'OrderError: ')
+    expect(redact(error, { patterns: [pattern] }).stack).toBe(
+      `${masked}${FRAMES}`
+    )
+  })
+
+  test('mask a match that runs from the message into the frames', () => {
+    const error = errorOf('failed for bob')
+    expect(redact(error, { patterns: [/bob\s+at \w+/gu] }).stack).toBe(
+      'Error: failed for [REDACTED] (/app/src/orders.ts:12:7)'
+    )
+    expect(redact(error, { patterns: [/orders\.ts/gu] }).stack).toBe(
+      'Error: failed for bob\n    at handler (/app/src/[REDACTED]:12:7)'
+    )
+  })
+
   test('do not mask a marker again', () => {
     const patterns = [/\d{4}/gu, /[A-Z]{8}/gu]
     expect(redactString('order 1234 by ALICIAAB', patterns)).toBe(
