@@ -1164,7 +1164,6 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
         emitCustomLog('WARNING', request, message, context, undefined, record)
     }
     Object.defineProperty(log, LINE_SETTLED, {
-      enumerable: false,
       value: (): boolean => record.phase === 'closed'
     })
     return log
@@ -1175,7 +1174,6 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     return record.log
   }
   Object.defineProperty(logger, REQUEST_LOGGER, {
-    enumerable: false,
     value: getRequestScopedLogger
   })
 
