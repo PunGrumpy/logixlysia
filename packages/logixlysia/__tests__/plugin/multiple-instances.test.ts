@@ -315,6 +315,35 @@ describe('logixlysia plugin - several instances, request scope', () => {
     ])
   })
 
+  test('instances that use two request id headers in turn log the id of their own', async () => {
+    const headers = ['x-request-id', 'x-trace-id', 'x-request-id']
+    const captures = headers.map(header =>
+      createCaptureTransport({ requestId: { header } })
+    )
+    let app: AnyElysia = new Elysia()
+    for (const [index, { options }] of captures.entries()) {
+      app = app.group(`/${index}`, group =>
+        group.use(logixlysia(options)).get('/x', () => 'ok')
+      )
+    }
+
+    const sent = await Array.fromAsync(headers, async (header, index) => {
+      const response = await app.handle(
+        new Request(`http://localhost/${index}/x`)
+      )
+      return response.headers.get(header)
+    })
+    await waitFor(() =>
+      captures.every(({ transport }) => hasLines(transport, 1))
+    )
+
+    expect(
+      captures.map(({ transport }) =>
+        metas(transport).map(meta => meta.context?.requestId)
+      )
+    ).toEqual(sent.map(id => [id]))
+  })
+
   test('a later instance logs a request its own resolve answers with a status', async () => {
     const a = createCaptureTransport()
     const b = createCaptureTransport()

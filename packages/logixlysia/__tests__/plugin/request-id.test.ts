@@ -349,12 +349,18 @@ describe('request ID plugin integration', () => {
           config: { ...config, requestId: { generator: () => 'id-A' } }
         })
       )
+      .onRequest(({ request }) =>
+        request.url.endsWith('/early') ? 'early' : undefined
+      )
       .get('/test', () => 'ok')
 
     const response = await app.handle(new Request('http://localhost/test'))
 
     expect(response.headers.get('x-request-id')).toBe('app-id, id-A')
     expect(records.at(-1)?.meta?.context?.requestId).toBe('id-A')
+
+    const early = await app.handle(new Request('http://localhost/early'))
+    expect(early.headers.get('x-request-id')).toBe('app-id, id-A')
   })
 
   test('opens no request scope for a request an earlier onRequest hook answered', async () => {

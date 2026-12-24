@@ -57,15 +57,17 @@ const answersOf = (app: AnyElysia) =>
   Promise.all(
     PATHS.map(async path => {
       const answer = await app.handle(new Request(`http://localhost${path}`))
-      const headers = Object.fromEntries(answer.headers)
-      delete headers['x-request-id']
-      return { body: await answer.text(), headers, path, status: answer.status }
+      const { 'x-request-id': id, ...headers } = Object.fromEntries(
+        answer.headers
+      )
+      const body = await answer.text()
+      return { id, ofTheApp: { body, headers, path, status: answer.status } }
     })
   )
 
 describe.each(layouts)('set.headers an app freezes (%s)', (_layout, build) => {
   test.each(ways)(
-    'keep the answer of the app and the line of every request (%s)',
+    'keep the answer of the app, the id and the line of every request (%s)',
     async (_way, before) => {
       const memory = createMemoryTransport()
       const app = build({
@@ -83,14 +85,20 @@ describe.each(layouts)('set.headers an app freezes (%s)', (_layout, build) => {
       const alone = build({ before, plugin: () => new Elysia(), routes })
 
       const answers = await answersOf(app)
-      expect(answers).toEqual(await answersOf(alone))
+      const answersAlone = await answersOf(alone)
+      expect(answers.map(({ ofTheApp }) => ofTheApp)).toEqual(
+        answersAlone.map(({ ofTheApp }) => ofTheApp)
+      )
 
       await waitFor(() => memory.records.length >= PATHS.length)
       const lines = memory.records.map(
-        record => `${record.path} ${record.status}`
+        ({ context, path, status: logged }) =>
+          `${path} ${logged} ${context?.requestId}`
       )
       expect(lines.toSorted()).toEqual(
-        answers.map(answer => `${answer.path} ${answer.status}`)
+        answers.map(
+          ({ id, ofTheApp }) => `${ofTheApp.path} ${ofTheApp.status} ${id}`
+        )
       )
     }
   )
