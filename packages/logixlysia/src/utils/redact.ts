@@ -390,17 +390,14 @@ const privateKeySpans = (text: string): readonly Span[] => {
 const PROVIDER_KEY_REGEX =
   /(?<before>^|[^\w-]|-----)(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_\w{22,}|npm_[A-Za-z0-9]{36,}|sk-(?:ant|proj)-[\w-]{20,}|[rs]k_live_[A-Za-z0-9]{16,}|(?:xox[abp]-|xapp-\d-)[A-Za-z0-9-]{10,}|A[KS]IA[A-Z0-9]{16}\b)/gu
 
-const providerKeySpan = ({
-  0: match,
-  groups,
-  index
-}: RegExpExecArray): Span => [
+/** A match without what its `before` group matched. */
+const spanAfterMark = ({ 0: match, groups, index }: RegExpExecArray): Span => [
   index + (groups?.before?.length ?? 0),
   index + match.length
 ]
 
 const keySpans = (text: string): readonly Span[] => {
-  const keys = spansOf(text, PROVIDER_KEY_REGEX, providerKeySpan)
+  const keys = spansOf(text, PROVIDER_KEY_REGEX, spanAfterMark)
   return text.includes(PEM_BEGIN) ? [...privateKeySpans(text), ...keys] : keys
 }
 
@@ -522,7 +519,10 @@ const ACCENTS = String.raw`\u0300-\u036F`
 // Local part ≤64, domain ≤253, TLD 2–63 (RFC 5321 / 1035-ish limits; bounded to avoid ReDoS)
 const EMAIL_LOCAL_MAX = 64
 /** Latin letters first, here and in the domain: Thai or Chinese prose can touch an address with no space between. */
-const EMAIL_LATIN_REGEX = new RegExp(String.raw`[${LATIN_LETTERS}\d._%+-]`, 'u')
+const EMAIL_LATIN_REGEX = new RegExp(
+  String.raw`[${LATIN_LETTERS}${ACCENTS}\d._%+-]`,
+  'u'
+)
 const EMAIL_LOCAL_REGEX = new RegExp(
   String.raw`[${LATIN_LETTERS}${OTHER_LETTERS}${ACCENTS}\d._%+-]`,
   'u'
@@ -563,6 +563,11 @@ const IPV4_REGEX = new RegExp(
   String.raw`(?<before>^|:\/\/|[^\w/.])${IPV4}(?![\w.])`,
   'gu'
 )
+const ipv4Spans = (text: string): readonly Span[] =>
+  DIGIT_DOT_DIGIT_REGEX.test(text)
+    ? spansOf(text, IPV4_REGEX, spanAfterMark)
+    : NOTHING
+
 /**
  * Every IPv6 address holds one of these. The address pattern tries every hex
  * letter in the text, which made it the slowest rule on a stack trace.
@@ -570,6 +575,10 @@ const IPV4_REGEX = new RegExp(
 const IPV6_COLONS_REGEX = /:(?::|(?:[0-9a-fA-F]{1,4}:){6})/u
 const IPV6_REGEX =
   /(?<before>^|[^\w:])(?:(?:[0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}|(?:[0-9a-fA-F]{1,4}:){1,7}:(?:[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4}){0,6})?|::(?:[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4}){0,6}))(?![\w:])/gu
+const ipv6Spans = (text: string): readonly Span[] =>
+  IPV6_COLONS_REGEX.test(text)
+    ? spansOf(text, IPV6_REGEX, spanAfterMark)
+    : NOTHING
 
 /** Country codes by IBAN length, from the SWIFT IBAN Registry (release 101). */
 const IBAN_COUNTRIES: Readonly<Record<number, string>> = {
@@ -622,10 +631,11 @@ const passesMod97 = (iban: string): boolean => {
   return BigInt(digits.join('')) % 97n === 1n
 }
 
-const ibanSpan = ({ groups, index }: RegExpExecArray): Span | undefined => {
-  const { iban = '' } = groups ?? {}
-  return passesMod97(iban) ? [index, index + iban.length] : undefined
-}
+const ibanSpans = (text: string): readonly Span[] =>
+  spansOf(text, IBAN_REGEX, ({ groups, index }) => {
+    const { iban = '' } = groups ?? {}
+    return passesMod97(iban) ? [index, index + iban.length] : undefined
+  })
 
 /**
  * About one digit string in ten passes the Luhn check, so a number counts as a
@@ -668,9 +678,11 @@ const passesLuhn = (digits: string): boolean => {
 const DIGIT_RUN_REGEX = /\b\d[\d -]{12,}/gu
 const DIGIT_GROUP_REGEX = /\d+/gu
 const DIGIT_IN_WORD_REGEX = /\d\w/u
-/** Its word boundaries cut a digit run beside a UUID where the run would end. */
 const UUID_REGEX =
-  /(?<uuid>\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b)/iu
+  /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/giu
+const UUID_LENGTH = 36
+/** Stands for a UUID, whose digit groups, joined across its hyphens, can make a card number. */
+const UUID_BLANK = '_'.repeat(UUID_LENGTH)
 
 /**
  * A card is a window of whole digit groups inside a run, so `id 12` in front
@@ -679,7 +691,11 @@ const UUID_REGEX =
  * window that passes the check by chance and ends inside a card, does not
  * leave the card's last digits in the log.
  */
-const cardSpans = (text: string): Span[] => {
+const cardSpans = (source: string): readonly Span[] => {
+  if (source.search(DIGIT_RUN_REGEX) === -1) {
+    return NOTHING
+  }
+  const text = source.replaceAll(UUID_REGEX, UUID_BLANK)
   const spans: Span[] = []
   for (const { 0: run, index: offset } of matchesOf(text, DIGIT_RUN_REGEX)) {
     const groups = [...matchesOf(run, DIGIT_GROUP_REGEX)]
@@ -715,17 +731,6 @@ const cardSpans = (text: string): Span[] => {
   return spans
 }
 
-/** A UUID's digit groups, joined across its hyphens, can make a card number, so each UUID is skipped. */
-const redactCards = (text: string): string =>
-  text.search(DIGIT_RUN_REGEX) === -1
-    ? text
-    : text
-        .split(UUID_REGEX)
-        .map((part, index) =>
-          index % 2 === 0 ? maskSpans(part, cardSpans(part)) : part
-        )
-        .join('')
-
 /**
  * `REDACTED_TEXT` as a pattern. Its `[` is outside every token alphabet, so
  * where a pattern takes either the marker or a token character, only one of
@@ -738,11 +743,22 @@ const MARKER_SOURCE = String.raw`\[REDACTED\]`
  * that ran into the token, and the token ends before it.
  */
 const JWT_PART_SOURCE = String.raw`\.(?:${MARKER_SOURCE})?[\w-]*`
-/** A signed token, whose signature is empty when it is unsecured, or the five parts of an encrypted one. */
+/**
+ * A signed token, whose signature is empty when it is unsecured, or the five
+ * parts of an encrypted one. More parts are those of a token joined to it.
+ */
 const JWT_REGEX = new RegExp(
-  String.raw`(?<before>^|[^\w-])eyJ[\w-]+(?:\.eyJ[\w-]+${JWT_PART_SOURCE}|(?:${JWT_PART_SOURCE}){4})`,
+  String.raw`(?<before>^|[^\w-])eyJ[\w-]+(?:\.eyJ[\w-]+${JWT_PART_SOURCE}|(?:${JWT_PART_SOURCE}){4}(?:\.[\w-]+){0,12})`,
   'gu'
 )
+const tokenSpans = (text: string): readonly Span[] =>
+  text.includes('eyJ') ? spansOf(text, JWT_REGEX, spanAfterMark) : NOTHING
+
+/**
+ * In the order they run. IBANs go before cards: the digit groups of one can
+ * make a card number, and masking those alone would leave the rest of it.
+ */
+const SHAPE_RULES = [ipv4Spans, ipv6Spans, ibanSpans, cardSpans, tokenSpans]
 
 const HTTP_TOKEN_CHAR = String.raw`[\w\-.~+/]`
 /**
@@ -791,12 +807,11 @@ const redactHttpCredentials = (text: string): string => {
 }
 
 const SHORT_SECRET_REGEX = /[:@.\s]/u
-const UUID_LENGTH = 36
 /** Whether `text` is too short for a card or a key and has nothing that every other secret has, or is one UUID, as most request ids are. */
 const holdsNoShape = (text: string): boolean =>
   text.length < CARD_MIN_DIGITS
     ? !SHORT_SECRET_REGEX.test(text)
-    : text.length === UUID_LENGTH && UUID_REGEX.test(text)
+    : text.length === UUID_LENGTH && text.search(UUID_REGEX) === 0
 
 /** Masks what looks like a secret, whatever name stands in front of it. */
 const redactByShape = (text: string, patterns?: readonly RegExp[]): string => {
@@ -813,20 +828,18 @@ const redactByShape = (text: string, patterns?: readonly RegExp[]): string => {
       spansOf(result, URL_AUTHORITY_REGEX, urlPasswordSpan)
     )
   }
-  if (result.includes('@')) {
-    result = maskSpans(result, emailSpans(result))
+  const emails = result.includes('@') ? emailSpans(result) : NOTHING
+  if (emails.length > 0) {
+    // An address can take one end of a number or a token that touches it, and
+    // no rule knows the rest of one, so all of them read the same text here.
+    const source = result
+    result = maskSpans(source, [
+      ...emails,
+      ...SHAPE_RULES.flatMap(spansIn => spansIn(source))
+    ])
   }
-  if (DIGIT_DOT_DIGIT_REGEX.test(result)) {
-    result = result.replaceAll(IPV4_REGEX, `$<before>${REDACTED_TEXT}`)
-  }
-  if (IPV6_COLONS_REGEX.test(result)) {
-    result = result.replaceAll(IPV6_REGEX, `$<before>${REDACTED_TEXT}`)
-  }
-  // Before the card scan: an IBAN's digit groups can make a card number, and
-  // masking those alone would leave the rest of the IBAN.
-  result = redactCards(maskSpans(result, spansOf(result, IBAN_REGEX, ibanSpan)))
-  if (result.includes('eyJ')) {
-    result = result.replaceAll(JWT_REGEX, `$<before>${REDACTED_TEXT}`)
+  for (const spansIn of SHAPE_RULES) {
+    result = maskSpans(result, spansIn(result))
   }
   return result.includes('earer') || result.includes('asic')
     ? redactHttpCredentials(result)

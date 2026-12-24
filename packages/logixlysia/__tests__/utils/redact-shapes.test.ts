@@ -6,6 +6,7 @@ describe('an email in another alphabet', () => {
     ['info@müller.de', '[REDACTED]'],
     ['no account josé@example.com', 'no account [REDACTED]'],
     ['no account jose\u0301@example.com', 'no account [REDACTED]'],
+    ['no account Jose\u0301Luis@example.com', 'no account [REDACTED]'],
     ['почта@пример.рф', '[REDACTED]'],
     ['info@例え.jpです', '[REDACTED]です'],
     // No space ends the prose around these.
@@ -17,13 +18,49 @@ describe('an email in another alphabet', () => {
   })
 })
 
+const SIGNED_TOKEN =
+  'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhbm4ifQ.dBjftJeZ4CVPmB92K27uhbUJU1p1r'
+
+describe('a secret with no space between it and an address', () => {
+  const SECRETS = [
+    '4111 1111 1111 1111',
+    '4111111111111111',
+    'DE89 3704 0044 0532 0130 00',
+    '10.20.30.40',
+    '2001:db8::8a2e:370:7334',
+    SIGNED_TOKEN,
+    `ghp_${'a1B2'.repeat(9)}`
+  ]
+  const LOCAL_PARTS = ['é', '请联系', 'ติดต่อ', 'почта', 'é.жук']
+  const BEFORE = ['', 'บัตร ', '卡号', '(', '\n']
+
+  test('is masked whole', () => {
+    const shown = SECRETS.flatMap(secret =>
+      LOCAL_PARTS.flatMap(local =>
+        BEFORE.map(before =>
+          redactString(`${before}${secret}${local}@example.com`)
+        )
+      )
+    ).filter(text => /\w/u.test(text.replaceAll('[REDACTED]', '')))
+    expect(shown).toEqual([])
+  })
+
+  test('is masked as the domain too', () => {
+    expect(redactString(`log ann@${SIGNED_TOKEN} out`)).toBe(
+      'log [REDACTED] out'
+    )
+  })
+})
+
 describe('a token without a signature', () => {
   const header = 'eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIn0'
 
   test.each([
     `${header}..48V1_ALb6US04U3b.5eym8TW_c8SuK0lt.XFBoMYUZodetZdvTiFvSkQ`,
     `${header}.OKOawDo13gRp2ojaHV7L.48V1_ALb6US04U3b.5eym8TW.XFBoMYUZodet`,
-    'eyJhbGciOiJub25lIn0.eyJzdWIiOiJhbGljZSJ9.'
+    'eyJhbGciOiJub25lIn0.eyJzdWIiOiJhbGljZSJ9.',
+    // The first two parts of the token after it made up its five.
+    `eyJv1.a.b.${SIGNED_TOKEN}`
   ])('masks %s', token => {
     expect(redactString(`session ${token} expired`)).toBe(
       'session [REDACTED] expired'
