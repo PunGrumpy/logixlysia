@@ -1053,11 +1053,10 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
   // later instance's. A tagged object is stored by reference instead.
   Object.defineProperty(logger, Symbol.toStringTag, { value: 'Logixlysia' })
 
-  const getRequestScopedLogger = (request: Request): RequestScopedLogger => {
-    const record = openRecord(request)
-    if (record.log) {
-      return record.log
-    }
+  const createRequestLogger = (
+    request: Request,
+    record: RequestRecord
+  ): RequestScopedLogger => {
     const log: RequestScopedLogger = {
       debug: (message, context) =>
         emitCustomLog('DEBUG', request, message, context, undefined, record),
@@ -1097,8 +1096,12 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       enumerable: false,
       value: (): boolean => record.phase === 'closed'
     })
-    record.log = log
     return log
+  }
+  const getRequestScopedLogger = (request: Request): RequestScopedLogger => {
+    const record = openRecord(request)
+    record.log ??= createRequestLogger(request, record)
+    return record.log
   }
   Object.defineProperty(logger, REQUEST_LOGGER, {
     enumerable: false,
