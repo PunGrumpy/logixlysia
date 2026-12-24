@@ -3,23 +3,44 @@ import type { SinkErrorContext } from '../interfaces'
 import { runHook } from './hook'
 import { stringifyForLog } from './json'
 import { sanitizeLogText } from './sanitize'
-import { canReadStack } from './stack'
+import { canReadStack, copyFields } from './stack'
 import { readOrUnserializable } from './unserializable'
 
 const REPORT_INTERVAL_MS = 5000
 /** Further in than the tree under a log line. */
 const NEXT_LINE = '\n    '
-/** `inspect` goes no deeper, and a cycle of causes has to end. */
-const MAX_LEVELS = 5
+/** Few failures hold more values, and the search has to end. */
+const MAX_VALUES = 1000
 
-/** `inspect` reads the stack of an error, of its causes and of the errors it holds. */
-const canInspect = (error: unknown, level = 0): boolean =>
-  !(error instanceof Error) ||
-  level >= MAX_LEVELS ||
-  (canReadStack(error) &&
-    [error.cause, (error as AggregateError).errors]
-      .flat()
-      .every(under => canInspect(under, level + 1)))
+/** What `inspect` prints under `value`. */
+const valuesUnder = (value: object): unknown[] => {
+  if (Array.isArray(value)) {
+    return value.slice(0, MAX_VALUES)
+  }
+  if (ArrayBuffer.isView(value)) {
+    return []
+  }
+  const { cause, errors } = value as AggregateError
+  const members = value instanceof Map || value instanceof Set ? value : []
+  return [cause, errors, ...members, ...Object.values(copyFields(value))]
+}
+
+/** Whether `inspect` can read the stack of every error it finds in `failure`. */
+const canInspect = (failure: unknown): boolean => {
+  const seen = new Set([failure])
+  // A Set also hands out what is added to it on the way.
+  for (const value of seen) {
+    if (value instanceof Error && !canReadStack(value)) {
+      return false
+    }
+    if (typeof value === 'object' && value && seen.size < MAX_VALUES) {
+      for (const under of valuesUnder(value)) {
+        seen.add(under)
+      }
+    }
+  }
+  return true
+}
 
 /**
  * The text a failure prints on stderr. Bun prints an error object with the

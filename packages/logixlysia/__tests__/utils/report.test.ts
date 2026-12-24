@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import path from 'node:path'
 import { inspect } from 'node:util'
-import { createErrorReporter } from '../../src/utils/report'
+import { createErrorReporter, describeFailure } from '../../src/utils/report'
 import { sanitizeLogText } from '../../src/utils/sanitize'
 import { CHILD_PROCESS_TIMEOUT_MS } from '../_helpers/child-process'
 import { spyConsole } from '../_helpers/console'
@@ -173,9 +173,16 @@ describe('a failure report without onError', () => {
       const failures = [
         named(),
         new Error('outer', { cause: new Error('middle', { cause: named() }) }),
-        new AggregateError([new Error('first'), named()], 'outer')
+        new AggregateError([new Error('first'), named()], 'outer'),
+        new Error('outer', { cause: { deep: named() } }),
+        Object.assign(new Error('outer'), { original: named() }),
+        { rows: [1, named()] },
+        [named()],
+        new Map([['row', named()]]),
+        new Set([named()])
       ]
-      for (const failure of failures) {
+      // The first look at such an error throws, and the second ends the process.
+      for (const failure of [...failures, ...failures]) {
         createErrorReporter('transport', 'transport failed')(failure)
       }
     `
@@ -183,11 +190,22 @@ describe('a failure report without onError', () => {
 
       expect(proc.exitCode).toBe(0)
       expect(proc.stderr.match(/transport failed: .*declined/gu)).toHaveLength(
-        3
+        18
       )
     },
     CHILD_PROCESS_TIMEOUT_MS
   )
+
+  test('errors that name each other are looked at once', () => {
+    const batch = new AggregateError([], '2,000 rows were refused')
+    batch.errors = Array.from(
+      { length: 2000 },
+      (_, row) => new Error(`row ${row}`, { cause: batch })
+    )
+    const began = performance.now()
+    expect(describeFailure(batch)).toContain('2,000 rows were refused')
+    expect(performance.now() - began).toBeLessThan(2000)
+  })
 
   test('a value that cannot be inspected is still reported', () => {
     const console = spyConsole(['error'])
