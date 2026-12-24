@@ -1,8 +1,9 @@
 import { describe, expect, mock, test } from 'bun:test'
 import { Elysia } from 'elysia'
-import { logixlysia } from '../../src'
+import { flushLogixlysia, logixlysia } from '../../src'
 import type { SinkErrorContext } from '../../src/interfaces'
 import { spyConsole } from '../_helpers/console'
+import { layouts } from '../_helpers/layouts'
 
 const ESCAPE = '\u001B'
 
@@ -31,6 +32,30 @@ describe('logging never fails a request', () => {
       restore()
     }
   })
+
+  test.each(layouts)(
+    'options from `isProduction && { … }` keep every default, %s',
+    async (_layout, build) => {
+      const { restore, spies } = spyConsole()
+      try {
+        const app = build({
+          before: outer => outer,
+          plugin: () => logixlysia(false as never),
+          routes: routed => routed.get('/x', () => 'x')
+        })
+
+        const res = await app.handle(new Request('http://localhost/x'))
+        await flushLogixlysia(false as never)
+
+        expect([res.status, await res.text()]).toEqual([200, 'x'])
+        expect(
+          capturedText(spies).filter(line => /\/x\b/u.test(line))
+        ).toHaveLength(1)
+      } finally {
+        restore()
+      }
+    }
+  )
 
   test('a BigInt in context prints through {context} with the tree off', async () => {
     const { restore, spies } = spyConsole()

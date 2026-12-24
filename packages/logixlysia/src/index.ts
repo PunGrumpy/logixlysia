@@ -1130,7 +1130,11 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     record.scopeOpen = true
     if (!record.seenByWrap && record.set) {
       answersSeen.set(record.set, undefined)
-      flushedAfterHooks.add(rawOptions).add(options)
+      flushedAfterHooks.add(options)
+      // From JavaScript this can be `false`, which keeps every default.
+      if (isObject(rawOptions)) {
+        flushedAfterHooks.add(rawOptions)
+      }
     }
     logger.beginRequest(request)
     if (requestIdConfig) {
