@@ -1,10 +1,12 @@
 import { Buffer } from 'node:buffer'
+import { defineField } from './define-field'
 import { stringifyForLog } from './json'
 import { canReadStack } from './stack'
 import { jobPath, jobUrl, markJobCopy } from './synthetic-request'
 import {
   CIRCULAR_TEXT,
   DEPTH_TEXT,
+  readKey,
   readOrUnserializable,
   UNSERIALIZABLE_TEXT
 } from './unserializable'
@@ -19,11 +21,17 @@ export const REDACTED_TEXT = '[REDACTED]'
 /** Where a secret starts and where it ends, past its last character. */
 type Span = readonly [start: number, end: number]
 
+/** What a rule finds in most texts: a new array for each would be most of what a line allocates. */
+const NOTHING: readonly never[] = []
+
 /**
  * `spans` by start, each run of overlapping ones as one. Spans that only touch
  * stay apart, as two keys masked one after the other do.
  */
-const mergeSpans = (spans: readonly Span[]): Span[] => {
+const mergeSpans = (spans: readonly Span[]): readonly Span[] => {
+  if (spans.length < 2) {
+    return spans
+  }
   const runs: Span[] = []
   for (const span of spans.toSorted((x, y) => x[0] - y[0])) {
     const last = runs.at(-1)
@@ -288,19 +296,40 @@ export const buildPinoRedactPaths = (extraKeys?: readonly string[]): string[] =>
  * Every match of a global `pattern`. `matchAll` copies the pattern on each
  * call, which costs ten times a search that finds nothing.
  */
-const matchesOf = (text: string, pattern: RegExp): RegExpExecArray[] => {
-  const matches: RegExpExecArray[] = []
+const matchesOf = (
+  text: string,
+  pattern: RegExp
+): readonly RegExpExecArray[] => {
+  let matches: RegExpExecArray[] | undefined
   pattern.lastIndex = 0
   for (
     let match = pattern.exec(text);
     match !== null;
     match = pattern.exec(text)
   ) {
+    matches ??= []
     matches.push(match)
     // A pattern that is only a lookahead stays where it matched.
     pattern.lastIndex = Math.max(pattern.lastIndex, match.index + 1)
   }
-  return matches
+  return matches ?? NOTHING
+}
+
+/** What `read` finds in the matches of a global `pattern`. */
+const spansOf = (
+  text: string,
+  pattern: RegExp,
+  read: (match: RegExpExecArray) => Span | undefined
+): readonly Span[] => {
+  let spans: Span[] | undefined
+  for (const match of matchesOf(text, pattern)) {
+    const span = read(match)
+    if (span !== undefined) {
+      spans ??= []
+      spans.push(span)
+    }
+  }
+  return spans ?? NOTHING
 }
 
 /** Where the run of characters that match `pattern` and ends at `end` starts. */
@@ -323,7 +352,7 @@ const PEM_LINE_REGEX =
  * The end line of another label is passed over. One that does not close on its
  * line, or none at all, runs the key to the end of the text.
  */
-const privateKeySpans = (text: string): Span[] => {
+const privateKeySpans = (text: string): readonly Span[] => {
   const spans: Span[] = []
   let start = -1
   let readTo = 0
@@ -361,16 +390,18 @@ const privateKeySpans = (text: string): Span[] => {
 const PROVIDER_KEY_REGEX =
   /(?<before>^|[^\w-]|-----)(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_\w{22,}|npm_[A-Za-z0-9]{36,}|sk-(?:ant|proj)-[\w-]{20,}|[rs]k_live_[A-Za-z0-9]{16,}|(?:xox[abp]-|xapp-\d-)[A-Za-z0-9-]{10,}|A[KS]IA[A-Z0-9]{16}\b)/gu
 
-const keySpans = (text: string): Span[] => {
-  const spans = text.includes(PEM_BEGIN) ? privateKeySpans(text) : []
-  for (const { 0: match, groups, index } of matchesOf(
-    text,
-    PROVIDER_KEY_REGEX
-  )) {
-    const { before = '' } = groups ?? {}
-    spans.push([index + before.length, index + match.length])
-  }
-  return spans
+const providerKeySpan = ({
+  0: match,
+  groups,
+  index
+}: RegExpExecArray): Span => [
+  index + (groups?.before?.length ?? 0),
+  index + match.length
+]
+
+const keySpans = (text: string): readonly Span[] => {
+  const keys = spansOf(text, PROVIDER_KEY_REGEX, providerKeySpan)
+  return text.includes(PEM_BEGIN) ? [...privateKeySpans(text), ...keys] : keys
 }
 
 /**
@@ -418,9 +449,9 @@ const patternSpans = (
 const maskPatterns = (
   text: string,
   keys: readonly Span[],
-  patterns: readonly RegExp[] = []
+  patterns: readonly RegExp[] = NOTHING
 ): string => {
-  let runs = keys.length > 1 ? mergeSpans(keys) : keys
+  let runs = mergeSpans(keys)
   let masked = maskSpans(text, runs)
   for (const pattern of patterns) {
     const found = patternSpans(masked, runs, pattern)
@@ -463,23 +494,22 @@ const nextHostEnd = (authority: string, from: number): number => {
  * the fields between a URL and a later email. A pair such as `;token=` ends it
  * only after an `@`.
  */
-const urlPasswordSpans = (text: string): Span[] =>
-  matchesOf(text, URL_AUTHORITY_REGEX).flatMap((match): Span[] => {
-    const { authority = '' } = match.groups ?? {}
-    const colon = authority.indexOf(':')
-    const start = colon + 1
-    if (
-      colon === -1 ||
-      nextHostEnd(authority, authority.indexOf('@')) < colon ||
-      URL_JSON_PORT_REGEX.test(authority.slice(start))
-    ) {
-      return []
-    }
-    const hostEnd = nextHostEnd(authority, authority.indexOf('@', start))
-    const at = authority.lastIndexOf('@', hostEnd)
-    const offset = match.index + match[0].length
-    return at > start ? [[offset + start, offset + at]] : []
-  })
+const urlPasswordSpan = (match: RegExpExecArray): Span | undefined => {
+  const { authority = '' } = match.groups ?? {}
+  const colon = authority.indexOf(':')
+  const start = colon + 1
+  if (
+    colon === -1 ||
+    nextHostEnd(authority, authority.indexOf('@')) < colon ||
+    URL_JSON_PORT_REGEX.test(authority.slice(start))
+  ) {
+    return
+  }
+  const hostEnd = nextHostEnd(authority, authority.indexOf('@', start))
+  const at = authority.lastIndexOf('@', hostEnd)
+  const offset = match.index + match[0].length
+  return at > start ? [offset + start, offset + at] : undefined
+}
 
 /**
  * Letters by their ranges, all below U+10000: JavaScriptCore takes quadratic
@@ -492,13 +522,11 @@ const ACCENTS = String.raw`\u0300-\u036F`
 // Local part ≤64, domain ≤253, TLD 2–63 (RFC 5321 / 1035-ish limits; bounded to avoid ReDoS)
 const EMAIL_LOCAL_MAX = 64
 /** Latin letters first, here and in the domain: Thai or Chinese prose can touch an address with no space between. */
-const EMAIL_LOCAL_REGEXES = [
-  new RegExp(String.raw`[${LATIN_LETTERS}\d._%+-]`, 'u'),
-  new RegExp(
-    String.raw`[${LATIN_LETTERS}${OTHER_LETTERS}${ACCENTS}\d._%+-]`,
-    'u'
-  )
-]
+const EMAIL_LATIN_REGEX = new RegExp(String.raw`[${LATIN_LETTERS}\d._%+-]`, 'u')
+const EMAIL_LOCAL_REGEX = new RegExp(
+  String.raw`[${LATIN_LETTERS}${OTHER_LETTERS}${ACCENTS}\d._%+-]`,
+  'u'
+)
 const EMAIL_DOMAIN_REGEX = new RegExp(
   `@(?:${[
     String.raw`[${LATIN_LETTERS}${ACCENTS}\d.-]{1,253}\.[${LATIN_LETTERS}]{2,63}`,
@@ -512,14 +540,14 @@ const EMAIL_DOMAIN_REGEX = new RegExp(
  * tries a match from every word of a stack trace, which made it the slowest
  * rule there.
  */
-const emailSpans = (text: string): Span[] => {
+const emailSpans = (text: string): readonly Span[] => {
   const spans: Span[] = []
   let readTo = 0
   for (const { 0: domain, index } of matchesOf(text, EMAIL_DOMAIN_REGEX)) {
-    const local = EMAIL_LOCAL_REGEXES.map(letters =>
-      runStart(text, index, letters)
-    ).find(start => start < index)
-    const start = Math.max(local ?? index, readTo, index - EMAIL_LOCAL_MAX)
+    const latin = runStart(text, index, EMAIL_LATIN_REGEX)
+    const local =
+      latin < index ? latin : runStart(text, index, EMAIL_LOCAL_REGEX)
+    const start = Math.max(local, readTo, index - EMAIL_LOCAL_MAX)
     if (start < index) {
       readTo = index + domain.length
       spans.push([start, readTo])
@@ -594,11 +622,10 @@ const passesMod97 = (iban: string): boolean => {
   return BigInt(digits.join('')) % 97n === 1n
 }
 
-const ibanSpans = (text: string): Span[] =>
-  matchesOf(text, IBAN_REGEX).flatMap(({ groups, index }): Span[] => {
-    const { iban = '' } = groups ?? {}
-    return passesMod97(iban) ? [[index, index + iban.length]] : []
-  })
+const ibanSpan = ({ groups, index }: RegExpExecArray): Span | undefined => {
+  const { iban = '' } = groups ?? {}
+  return passesMod97(iban) ? [index, index + iban.length] : undefined
+}
 
 /**
  * About one digit string in ten passes the Luhn check, so a number counts as a
@@ -655,7 +682,7 @@ const UUID_REGEX =
 const cardSpans = (text: string): Span[] => {
   const spans: Span[] = []
   for (const { 0: run, index: offset } of matchesOf(text, DIGIT_RUN_REGEX)) {
-    const groups = matchesOf(run, DIGIT_GROUP_REGEX)
+    const groups = [...matchesOf(run, DIGIT_GROUP_REGEX)]
     const runEnd = offset + run.length
     // A group that runs into a word, as in `12ab`, is not a number of its own.
     if (DIGIT_IN_WORD_REGEX.test(text.slice(runEnd - 1, runEnd + 1))) {
@@ -781,7 +808,10 @@ const redactByShape = (text: string, patterns?: readonly RegExp[]): string => {
   let result = maskPatterns(text, keySpans(text), patterns)
   // A rule is skipped when the text lacks what its every match contains.
   if (result.includes('://')) {
-    result = maskSpans(result, urlPasswordSpans(result))
+    result = maskSpans(
+      result,
+      spansOf(result, URL_AUTHORITY_REGEX, urlPasswordSpan)
+    )
   }
   if (result.includes('@')) {
     result = maskSpans(result, emailSpans(result))
@@ -794,7 +824,7 @@ const redactByShape = (text: string, patterns?: readonly RegExp[]): string => {
   }
   // Before the card scan: an IBAN's digit groups can make a card number, and
   // masking those alone would leave the rest of the IBAN.
-  result = redactCards(maskSpans(result, ibanSpans(result)))
+  result = redactCards(maskSpans(result, spansOf(result, IBAN_REGEX, ibanSpan)))
   if (result.includes('eyJ')) {
     result = result.replaceAll(JWT_REGEX, `$<before>${REDACTED_TEXT}`)
   }
@@ -979,16 +1009,19 @@ const quotedValueEnd = (
   return text.length
 }
 
-const jsonValueSpans = (text: string, keys?: readonly string[]): Span[] => {
+const jsonValueSpans = (
+  text: string,
+  keys?: readonly string[]
+): readonly Span[] => {
   let maskedTo = 0
-  return matchesOf(text, ERROR_JSON_REGEX).flatMap((match): Span[] => {
+  return spansOf(text, ERROR_JSON_REGEX, match => {
     const { name = '', slashes = '' } = match.groups ?? {}
     if (match.index < maskedTo || !isSensitiveKey(name, keys)) {
-      return []
+      return
     }
     const start = match.index + match[0].length
     maskedTo = quotedValueEnd(text, start, '"', slashes.length)
-    return maskedTo > start ? [[start, maskedTo]] : []
+    return maskedTo > start ? [start, maskedTo] : undefined
   })
 }
 
@@ -1116,6 +1149,12 @@ const pairValueSpans = (
   return spans
 }
 
+/** Those of `spans` that do not start in one of `outer`. */
+const outsideOf = (outer: readonly Span[], spans: readonly Span[]): Span[] => {
+  const outerAt = spanFinder(outer)
+  return spans.filter(([start]) => outerAt(start) === undefined)
+}
+
 /**
  * {@link redactText} for the text of an error, which often quotes the body or
  * the DSN that failed. An ordinary string is not read this way: the names are
@@ -1126,19 +1165,17 @@ const pairValueSpans = (
 const redactErrorText = (text: string, rules?: RedactRules): string => {
   const keys = rules?.keys
   const result = redactByShape(text, rules?.patterns)
-  const json = result.includes('"') ? jsonValueSpans(result, keys) : []
-  if (!result.includes('=')) {
-    return maskSpans(result, json)
-  }
-  const jsonValueAt = spanFinder(json)
-  const query = queryValueSpans(result, text.includes('&'), keys).filter(
-    ([start]) => jsonValueAt(start) === undefined
+  const json = result.includes('"') ? jsonValueSpans(result, keys) : NOTHING
+  return maskSpans(
+    result,
+    result.includes('=')
+      ? [
+          ...json,
+          ...outsideOf(json, queryValueSpans(result, text.includes('&'), keys)),
+          ...pairValueSpans(result, json, keys)
+        ]
+      : json
   )
-  return maskSpans(result, [
-    ...json,
-    ...query,
-    ...pairValueSpans(result, json, keys)
-  ])
 }
 
 /** Hex ids, or decimal ids up to 64 bits. */
@@ -1357,14 +1394,11 @@ const isAccessor = (record: object, key: string): boolean => {
 
 const UNREADABLE = Symbol('unreadable')
 
-const readToJson = (value: object): unknown => {
-  try {
-    const { toJSON } = value as { toJSON?: unknown }
-    return toJSON
-  } catch {
-    return UNREADABLE
-  }
-}
+const readToJson = (value: object): unknown =>
+  readKey(value, 'toJSON', UNREADABLE)
+
+const callToJson = (value: object): unknown =>
+  readOrUnserializable(() => (value as { toJSON: () => unknown }).toJSON())
 
 /** Whether `value` is a typed array that JSON writes as numbers. A field of its own would come after its items. */
 const holdsOnlyBytes = (value: object): boolean => {
@@ -1448,13 +1482,21 @@ const SINK_ERROR_KEYS = [
   'why'
 ]
 
-/** Whether a line has an error, thrown or in the context of a log call. */
-const carriesError = ({ context, error }: Record<string, unknown>): boolean => {
-  const fields = (context ?? {}) as Record<string, unknown>
-  return (
-    ![error, fields.error, fields.err].every(holdsNoSecret) ||
-    Object.values(fields).some(value => value instanceof Error)
-  )
+/** Whether a line has an error, thrown or in the context of a log call. One that cannot be read counts as an error. */
+const carriesError = (line: Record<string, unknown>): boolean => {
+  try {
+    const { context, error } = line
+    const fields = (context ?? {}) as Record<string, unknown>
+    return (
+      !(
+        holdsNoSecret(error) &&
+        holdsNoSecret(fields.error) &&
+        holdsNoSecret(fields.err)
+      ) || Object.values(fields).some(value => value instanceof Error)
+    )
+  } catch {
+    return true
+  }
 }
 
 const placeOfField = (
@@ -1471,9 +1513,8 @@ const placeOfField = (
     (place === 'line' &&
       (key === 'error' ||
         // The message of a line with an error quotes that error, after a label
-        // or in another form. One that cannot be read counts as an error.
-        (key === 'message' &&
-          readOrUnserializable(() => carriesError(record)) !== false)))
+        // or in another form.
+        (key === 'message' && carriesError(record))))
   return isErrorText ? 'error' : undefined
 }
 
@@ -1482,7 +1523,7 @@ const MAX_DEPTH = 64
 let depth = 0
 
 const FRAMES_START = '\n    at '
-const ERROR_NAME_REGEX = /^[A-Za-z]+: /u
+const ERROR_NAME_REGEX = /[A-Za-z]+: /uy
 /** Frames with nothing to mask, by length: comparing two texts is far cheaper than hashing one. */
 const cleanFrames = new Map<number, string>()
 const MAX_CLEAN_FRAMES = 256
@@ -1547,17 +1588,24 @@ class Walk {
    */
   #errorText(text: string): string {
     const framesAt = text.indexOf(FRAMES_START)
-    const name = ERROR_NAME_REGEX.exec(text)
+    ERROR_NAME_REGEX.lastIndex = 0
+    const hasName = ERROR_NAME_REGEX.test(text)
+    const messageAt = ERROR_NAME_REGEX.lastIndex
     if (
-      name === null ||
-      name[0].length > framesAt ||
+      !hasName ||
+      messageAt > framesAt ||
       this.#rules?.patterns !== undefined ||
       text.includes(PEM_BEGIN)
     ) {
       return this.#message(text)
     }
-    const message = this.#message(text.slice(name[0].length, framesAt))
-    return `${name[0]}${message}${redactFrames(text.slice(framesAt), this.#rules)}`
+    const message = text.slice(messageAt, framesAt)
+    const frames = text.slice(framesAt)
+    const redacted = this.#message(message)
+    const redactedFrames = redactFrames(frames, this.#rules)
+    return redacted === message && redactedFrames === frames
+      ? text
+      : `${text.slice(0, messageAt)}${redacted}${redactedFrames}`
   }
 
   /** The message of an error is also in its stack, and often on the line, so it is read once. */
@@ -1626,9 +1674,7 @@ class Walk {
     }
     let keys: string[] | undefined
     if (typeof toJSON === 'function') {
-      const plain = readOrUnserializable(() =>
-        (value as { toJSON: () => unknown }).toJSON()
-      )
+      const plain = callToJson(value)
       if (plain !== value) {
         return this.value(plain, place)
       }
@@ -1679,28 +1725,34 @@ class Walk {
       return this.value(boxed, place)
     }
     let isChanged = false
-    const entries = keys.map((key): [string, unknown] => {
-      let value: unknown
-      try {
-        value = record[key]
-      } catch {
-        isChanged = true
-        return [key, UNSERIALIZABLE_TEXT]
-      }
-      let redacted = this.#field(key, value, placeOfField(place, record, key))
-      // A record is returned uncopied when nothing in it changes, so a sink
-      // reads a getter again: one that gave `null` here could give a secret then.
-      if (
-        holdsNoSecret(value) &&
-        readKeyName(key).isSensitive &&
-        isAccessor(record, key)
-      ) {
-        redacted = REDACTED_TEXT
-      }
+    const copy: Record<string, unknown> = {}
+    for (const key of keys) {
+      const value = readKey(record, key, UNREADABLE)
+      const redacted =
+        value === UNREADABLE
+          ? UNSERIALIZABLE_TEXT
+          : this.#member(record, key, value, place)
       isChanged ||= redacted !== value
-      return [key, redacted]
-    })
-    return isChanged ? Object.fromEntries(entries) : record
+      defineField(copy, key, redacted)
+    }
+    return isChanged ? copy : record
+  }
+
+  /**
+   * A record is returned uncopied when nothing in it changes, so a sink reads a
+   * getter again: one that gave `null` here could give a secret then.
+   */
+  #member(
+    record: Record<string, unknown>,
+    key: string,
+    value: unknown,
+    place?: Place
+  ): unknown {
+    return holdsNoSecret(value) &&
+      readKeyName(key).isSensitive &&
+      isAccessor(record, key)
+      ? REDACTED_TEXT
+      : this.#field(key, value, placeOfField(place, record, key))
   }
 
   #error(original: Error): Error {
@@ -1728,13 +1780,10 @@ class Walk {
     }
     // Each read once, on the original: a getter may throw, or return something
     // else next time, and the copy has no internal state for one to read.
-    const read = (key: string): unknown =>
-      readOrUnserializable(
-        () => (original as unknown as Record<string, unknown>)[key]
-      )
-    const [message, name] = ['message', 'name'].map(read)
+    const message = readKey(original, 'message')
+    const name = readKey(original, 'name')
     const isReadable = canReadStack({ message, name })
-    const stack = isReadable ? read('stack') : undefined
+    const stack = isReadable ? readKey(original, 'stack') : undefined
     define('message', toText(message, 'error'))
     define('name', name === undefined ? name : toText(name))
     define('stack', stack === undefined ? stack : toText(stack, 'error'))
@@ -1742,9 +1791,7 @@ class Walk {
     // The copy keeps the class, so JSON would call the class's own method.
     if (typeof readToJson(original) === 'function') {
       isDefined.add('toJSON')
-      const plain = readOrUnserializable(() =>
-        (original as unknown as { toJSON: () => unknown }).toJSON()
-      )
+      const plain = callToJson(original)
       const redacted = plain === original ? copy : this.value(plain, 'error')
       define('toJSON', () => redacted)
     }
@@ -1761,7 +1808,7 @@ class Walk {
         const place = ERROR_TEXT_KEYS.has(key) ? 'error' : undefined
         define(
           key,
-          this.#field(key, read(key), place),
+          this.#field(key, readKey(original, key), place),
           Object.prototype.propertyIsEnumerable.call(original, key)
         )
       }

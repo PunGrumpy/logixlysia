@@ -59,6 +59,8 @@ export interface LogToTransportsInput {
   store: StoreData
 }
 
+const QUERY_START_REGEX = /[?#]/u
+
 const recordUrl = (
   request: LoggedRequest,
   logQueryParams: boolean | undefined
@@ -68,7 +70,7 @@ const recordUrl = (
     return jobUrl(path)
   }
   const { url } = request
-  const end = logQueryParams ? -1 : url.search(/[?#]/u)
+  const end = logQueryParams ? -1 : url.search(QUERY_START_REGEX)
   return end === -1 ? url : url.slice(0, end)
 }
 
