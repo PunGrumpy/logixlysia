@@ -120,7 +120,7 @@ With the plugin mounted on the app, a client gets the answer your app gives, wit
 - On Bun 1.3, it forgets where a part of a file ends. `new Response(Bun.file(path).slice(0, 1024))` sends the whole file, even with its own `content-type`. Return `Bun.file(path).slice(0, 1024)` itself.
 - A body with a `transfer-encoding: chunked` header, as in the answer of a `fetch()` to another server, is read as text, which breaks an image. With `requestId` on, Logixlysia removes that header when a handler returns the answer, also inside `status()`, and when a `beforeHandle` or a mounted app returns it. When another hook sends it, call `answer.headers.delete('transfer-encoding')` yourself.
 
-If your app assigns one headers object to `set.headers` from every request, do not also build a `Response` from it, as in `new Response('hi', { headers: set.headers })`. The object holds the id of the first request, and such a `Response` sends that id to every client.
+If your app assigns one headers object to `set.headers` from every request before Logixlysia runs, do not also build a `Response` from that object, as in `new Response('hi', { headers: shared })`. It can hold the id of the first request, and such a `Response` sends that id to every client. Build it from `set.headers`, which holds the id of its own request.
 
 ## Several Plugin Instances
 
