@@ -133,6 +133,15 @@ const discarded = new WeakSet<object>()
 const lineOwners = new WeakMap<object, symbol>()
 
 /**
+ * What the client got, as the wrap of one instance saw it, for each dispatch
+ * whose line another instance writes from its hooks. They do not see it all.
+ */
+const answersSeen = new WeakMap<
+  object,
+  { headers?: Headers; status: number } | undefined
+>()
+
+/**
  * The logger current when the hook path entered a request's scope, given
  * back when it leaves: `enterWith` runs in the caller's async context, which
  * for `app.handle()` from another handler is that handler's. Shared by every
@@ -336,6 +345,8 @@ const LAST_LATE_FLUSH_GENERATION = 1
 
 interface RequestRecord {
   error?: unknown
+  /** Finishes a request that waits for another instance to take its line. */
+  finishLate?: () => void
   /** The final line is written and its flush handed over, so a later line needs its own. */
   finalFlushHandedOff: boolean
   lateFlushQueued: boolean
@@ -861,6 +872,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
   // Late hooks must still see the closed record. Only a new dispatch replaces it.
   const openDispatch = (request: Request, set?: ResponseSet): RequestRecord => {
     const previous = records.get(request)
+    previous?.finishLate?.()
     // An instance whose sibling wrote the line can still have an open record.
     const nextDispatch = set && previous?.set && previous.set !== set
     if (
@@ -1106,6 +1118,9 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       return
     }
     record.scopeOpen = true
+    if (!record.seenByWrap && record.set) {
+      answersSeen.set(record.set, undefined)
+    }
     logger.beginRequest(request)
     if (requestIdConfig) {
       const choice = chooseRequestId(request, set, requestIdConfig)
@@ -1174,16 +1189,17 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     const store = { beforeTime: record.startedAt, dispatch: record }
 
     if (enrichers && enrichers.response.length > 0 && !isExcluded(request)) {
+      const { set } = record
+      // A wrap sees the final response, `set.headers` merged into it.
+      const isFinal =
+        record.seenByWrap || (set !== undefined && answersSeen.get(set))
       applyResponseEnrichers(
         enrichers,
         contextStore,
         {
           durationMs: elapsedMs(store.beforeTime),
           headers: readableResponseHeaders(
-            // The wrap sees the final response, `set.headers` merged into it.
-            record.seenByWrap && responseHeaders
-              ? {}
-              : (record.set?.headers ?? setHeaders),
+            isFinal && responseHeaders ? {} : (set?.headers ?? setHeaders),
             responseHeaders
           ),
           request,
@@ -1216,6 +1232,19 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
   }
 
   /**
+   * Takes the dispatch's line for an instance the wrap did not see, unless
+   * another instance took it first. An instance whose wrap saw the request
+   * then only finalizes its record. The `set` a hook gets stands for the
+   * dispatch until the record holds one.
+   */
+  const claimLine = (record: RequestRecord, set: object): void => {
+    const dispatch = record.set ?? set
+    if (!lineOwners.has(dispatch)) {
+      lineOwners.set(dispatch, instance)
+    }
+  }
+
+  /**
    * The final line for a request whose response Elysia has produced. Runs
    * once, with the status the client got. A request whose body is still
    * streaming is finished by the stream wrapper instead. A thrown value that
@@ -1238,6 +1267,24 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     if (record.phase === 'closed') {
       return
     }
+    const { set } = record
+    if (record.seenByWrap && set && answersSeen.has(set)) {
+      answersSeen.set(set, { headers: responseHeaders, status: givenStatus })
+      if (!lineOwners.has(set)) {
+        // Elysia skipped the hooks from which the other instance takes the
+        // line, all but the last.
+        record.finishLate = () => {
+          claimLine(record, set)
+          finishRequest(request, record, givenStatus, responseHeaders)
+        }
+        const finishAfterHooks = async (): Promise<void> => {
+          await afterResponseHooks()
+          record.finishLate?.()
+        }
+        holdFlushes(finishAfterHooks())
+        return
+      }
+    }
     const status = upgradedRequests.has(request)
       ? SWITCHING_PROTOCOLS_STATUS
       : givenStatus
@@ -1246,11 +1293,8 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     record.error = undefined
     const answered = threwAnswer(thrown)
     const error = answered ? undefined : thrown
-    const owner =
-      record.set === undefined ? undefined : lineOwners.get(record.set)
-    const lineWrittenByAnotherInstance =
-      record.seenByWrap && owner !== undefined && owner !== instance
-    if (lineWrittenByAnotherInstance) {
+    const owner = set && lineOwners.get(set)
+    if (owner !== undefined && owner !== instance) {
       try {
         logger.finalizeRequest(
           request,
@@ -1405,19 +1449,6 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
   }
 
   /**
-   * Takes the dispatch's line for an instance the wrap did not see, unless
-   * another instance took it first. An instance whose wrap saw the request
-   * then only finalizes its record. The `set` a hook gets stands for the
-   * dispatch until the record holds one.
-   */
-  const claimLine = (record: RequestRecord, set: object): void => {
-    const dispatch = record.set ?? set
-    if (!lineOwners.has(dispatch)) {
-      lineOwners.set(dispatch, instance)
-    }
-  }
-
-  /**
    * Closes a request the wrap did not see: Elysia skips higher-order
    * functions with `aot: false`, and `group()` and `guard()` do not merge
    * them into the parent. The hooks then write the line.
@@ -1430,7 +1461,13 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     responseHeaders?: Headers
   ): void => {
     claimLine(record, set)
-    finishRequest(request, record, status, responseHeaders)
+    const seen = answersSeen.get(set)
+    finishRequest(
+      request,
+      record,
+      seen?.status ?? status,
+      seen ? seen.headers : responseHeaders
+    )
     exitRequestScope(request)
   }
 
@@ -1908,10 +1945,10 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
           ? DEFAULT_STATUS
           : getStatusCode(set.status)
       // After an error, `responseValue` can be a Response the client never got.
+      // With `aot: false` there is only `response`, the one the client got.
+      const isSent = record.error === undefined || responseValue === undefined
       const early =
-        record.error === undefined && answered instanceof Response
-          ? answered
-          : undefined
+        isSent && answered instanceof Response ? answered : undefined
       const status =
         setStatus === DEFAULT_STATUS && early ? early.status : setStatus
       finishUnwrapped(request, record, set, status, early?.headers)
