@@ -204,7 +204,10 @@ const readKeyName = (source: string): KeyName => {
     const isKept = source.length <= MAX_KEPT_NAME_LENGTH
     const key = isKept ? copyText(source) : source
     const forms = normalizeKeyName(key)
-    const all = [...forms, ...normalizeKeyName(leafOfKey(key))]
+    const leaf = leafOfKey(key)
+    const all = [
+      ...new Set(leaf === key ? forms : [...forms, ...normalizeKeyName(leaf)])
+    ]
     name = {
       forms,
       isSensitive: all.some(form =>
