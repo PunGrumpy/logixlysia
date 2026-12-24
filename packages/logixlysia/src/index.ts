@@ -416,6 +416,7 @@ interface RequestRecord {
   /** The `set.headers` the scope opened with, the request id in it. */
   setHeaders?: ResponseSet['headers']
   startedAt: bigint
+  streamHeaders?: Headers
   streamPulled: boolean
   streamStatus?: number
   waitUntil?: WaitUntil
@@ -1354,6 +1355,15 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     record.finalFlushHandedOff = true
   }
 
+  /** Keeps what the line of a body that still streams needs of its response. */
+  const keepAnswer = (record: RequestRecord, response: unknown): void => {
+    record.streamStatus = responseStatus(response, missingStatus)
+    if (enrichers?.response.length && response instanceof Response) {
+      // Bun takes the headers out of a response as it sends it.
+      record.streamHeaders = new Headers(response.headers)
+    }
+  }
+
   /**
    * Called from a stream wrapper's `finally`. A body the wrap already saw the
    * response for is finished here with that status. A body that ended,
@@ -1368,7 +1378,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       record.phase = 'open'
       return
     }
-    finishRequest(request, record, record.streamStatus)
+    finishRequest(request, record, record.streamStatus, record.streamHeaders)
   }
 
   /**
@@ -1723,7 +1733,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
           !request.signal.aborted
         if (sendsBody && isPulled && isIterated(response)) {
           // The body is still being produced; the stream wrapper finishes it.
-          record.streamStatus = responseStatus(response, missingStatus)
+          keepAnswer(record, response)
           return response
         }
         // Elysia 2 hands an `sse()` body over before its first pull, and a

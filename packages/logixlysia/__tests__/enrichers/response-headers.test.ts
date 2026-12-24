@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import type { AnyElysia } from 'elysia'
-import { status } from 'elysia'
+import { sse, status } from 'elysia'
 import { logixlysia } from '../../src'
 import type { EnricherLike, EnricherResponseInput } from '../../src/interfaces'
 import { createMemoryTransport } from '../../src/testing'
@@ -15,14 +15,20 @@ type Answer = (set: { headers: object }) => unknown
 const appOf = (
   build: Build,
   enrichers: EnricherLike[],
-  routes: (app: AnyElysia) => AnyElysia
+  routes: (app: AnyElysia) => AnyElysia,
+  requestId = false
 ) => {
   const memory = createMemoryTransport()
   const app = build({
     before: bare => bare,
     plugin: () =>
       logixlysia({
-        config: { enrichers, transports: [memory], useTransportsOnly: true }
+        config: {
+          enrichers,
+          requestId,
+          transports: [memory],
+          useTransportsOnly: true
+        }
       }),
     routes
   })
@@ -163,6 +169,35 @@ const seeded = (seed: number): Answer => {
     : writing(written, returned)
 }
 
+const generate = async function* generate(): AsyncGenerator<string> {
+  yield 'a'
+  await Promise.resolve()
+  yield 'b'
+}
+
+const STREAMS: Record<string, () => unknown> = {
+  'a Response of events': () =>
+    new Response(new Blob(['data: 1\n\n']).stream(), {
+      headers: { 'content-type': 'text/event-stream' }
+    }),
+  'a generator': generate,
+  'a generator in sse()': () => sse(generate()),
+  'a generator in status()': () => status(202, generate()),
+  'a generator that fails': async function* fail() {
+    yield 'a'
+    throw new Error('boom')
+  },
+  'a sync generator': function* count() {
+    yield 1
+    yield 2
+  }
+}
+
+/** The layouts in which the plugin sees the response that goes out. */
+const wrapped = layouts.filter(([layout]) =>
+  ['nested module', 'root', 'two plugins'].includes(layout)
+)
+
 /** Elysia fails to send each of these, so the client gets an error. */
 const WITHOUT_TEXT = [
   { 'Set-Cookie': Object.create(null) },
@@ -223,6 +258,56 @@ describe('the response headers an enricher reads', () => {
       )
 
       expect(await faultsOf(build, answers)).toEqual([])
+    }
+  )
+
+  test.each(
+    wrapped.flatMap(([layout, build]) => [
+      ['none of its own', layout, build, {}] as const,
+      ['one of its own', layout, build, { 'x-cache': 'HIT' }] as const
+    ])
+  )(
+    'of an answer that streams, with %s, are the ones the client gets (%s)',
+    async (_name, _layout, build, own) => {
+      const enricher = {
+        response: ({ headers }: EnricherResponseInput) => ({ headers })
+      }
+      const streams = Object.entries(STREAMS)
+      const { app, memory } = appOf(
+        build,
+        [enricher],
+        module =>
+          module.get('/:index', ({ params, set }) => {
+            Object.assign(set.headers, own)
+            return streams[Number(params.index)]?.[1]()
+          }),
+        true
+      )
+
+      const answers = await Promise.all(
+        streams.map(async ([name], index) => {
+          const path = `/${index}`
+          const answer = await app.handle(
+            new Request(`http://localhost${path}`)
+          )
+          const got = Object.fromEntries(answer.headers)
+          await Promise.allSettled([answer.text()])
+          const { context } = await memory.waitFor(
+            record => record.path === path
+          )
+          return { got, name, read: context.headers }
+        })
+      )
+
+      expect(answers).toEqual(
+        answers.map(({ got, name }) => ({ got, name, read: got }))
+      )
+      for (const { got } of answers) {
+        expect(got).toMatchObject({
+          ...own,
+          'x-request-id': expect.any(String)
+        })
+      }
     }
   )
 
