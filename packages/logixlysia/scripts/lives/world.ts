@@ -25,15 +25,9 @@ process.on('SIGTERM', () => process.exit(1))
 // Bundled once, so that a process starts in half the time.
 const child = [`${import.meta.dir}/child.ts`]
 await Bun.build({ entrypoints: child, outdir: home, target: 'bun' })
-// The same app without the plugin gives the right answers. It sets a header, as
-// a request id does: Elysia then builds a returned `Response` again, and on Bun
-// that alone turns its text into an octet stream.
+// The same app without the plugin gives the right answers.
 const twinPorts = [false, true].map(aot => {
-  const bare = () =>
-    new Elysia({ aot }).onRequest(({ set }) => {
-      set.headers['x-request-id'] = 'twin'
-    })
-  const twin = mount(bare(), mount(bare()))
+  const twin = mount(new Elysia({ aot }), mount(new Elysia({ aot })))
   return twin.listen({ hostname: '127.0.0.1', port: 0 }).server?.port
 })
 /** Polls, and counts turns, not time: a machine that stalled saw one turn. */
