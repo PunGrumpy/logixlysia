@@ -195,9 +195,14 @@ const keyNames = new Map<string, KeyName>()
 const MAX_KEY_NAMES = 1024
 const MAX_KEPT_NAME_LENGTH = 64
 
-const readKeyName = (key: string): KeyName => {
-  let name = keyNames.get(key)
+/** A string cut from a text keeps the whole text in memory, so what is kept for later is copied. */
+const copyText = (text: string): string => Buffer.from(text).toString()
+
+const readKeyName = (source: string): KeyName => {
+  let name = keyNames.get(source)
   if (name === undefined) {
+    const isKept = source.length <= MAX_KEPT_NAME_LENGTH
+    const key = isKept ? copyText(source) : source
     const forms = normalizeKeyName(key)
     const all = [...forms, ...normalizeKeyName(leafOfKey(key))]
     name = {
@@ -208,7 +213,7 @@ const readKeyName = (key: string): KeyName => {
       isTraceId: all.some(form => TRACE_ID_NAME_REGEX.test(form)),
       isTraceparent: forms.some(form => TRACEPARENT_NAME_REGEX.test(form))
     }
-    if (key.length <= MAX_KEPT_NAME_LENGTH) {
+    if (isKept) {
       if (keyNames.size >= MAX_KEY_NAMES) {
         keyNames.clear()
       }
@@ -1540,6 +1545,7 @@ const ERROR_NAME_REGEX = /[A-Za-z]+: /uy
 /** Frames with nothing to mask, by length: comparing two texts is far cheaper than hashing one. */
 const cleanFrames = new Map<number, string>()
 const MAX_CLEAN_FRAMES = 256
+const MAX_CLEAN_LENGTH = 8192
 const PAIR_MARK_REGEX = /[="]/u
 
 /**
@@ -1552,11 +1558,15 @@ const redactFrames = (frames: string, rules?: RedactRules): string => {
     return frames
   }
   const redacted = redactErrorText(frames, rules)
-  if (redacted === frames && !PAIR_MARK_REGEX.test(frames)) {
+  if (
+    frames.length <= MAX_CLEAN_LENGTH &&
+    redacted === frames &&
+    !PAIR_MARK_REGEX.test(frames)
+  ) {
     if (cleanFrames.size >= MAX_CLEAN_FRAMES) {
       cleanFrames.clear()
     }
-    cleanFrames.set(frames.length, frames)
+    cleanFrames.set(frames.length, copyText(frames))
   }
   return redacted
 }
