@@ -1,17 +1,23 @@
 import { describe, expect, test } from 'bun:test'
+import { existsSync } from 'node:fs'
 import path from 'node:path'
 import { CHILD_PROCESS_TIMEOUT_MS } from '../_helpers/child-process'
 
-const srcEntry = path.resolve(import.meta.dir, '../../src/index.ts')
+// A bundler can fix `process.env.NODE_ENV` when it builds the package.
+const entries = ['src/index.ts', 'dist/index.js'].filter(entry =>
+  existsSync(path.resolve(import.meta.dir, '../..', entry))
+)
 
 const runApp = async (options: {
+  entry: string
   nodeEnv: string
   useAsyncLocalStorage?: boolean
   withPlugin?: boolean
 }): Promise<string> => {
+  const entry = path.resolve(import.meta.dir, '../..', options.entry)
   const script = `
     import { Elysia } from 'elysia'
-    import { logixlysia, useLogger } from ${JSON.stringify(srcEntry)}
+    import { logixlysia, useLogger } from ${JSON.stringify(entry)}
     const app = new Elysia()
     if (${options.withPlugin ?? true}) {
       app.use(logixlysia({ config: {
@@ -43,11 +49,11 @@ const countWarnings = (stderr: string): number =>
   stderr.split('\n').filter(line => line.includes('useAsyncLocalStorage'))
     .length
 
-describe('useLogger() fallback warning', () => {
+describe.each(entries)('useLogger() fallback warning, %s', entry => {
   test(
     'warns once, naming the option, when the fallback loses request context',
     async () => {
-      const stderr = await runApp({ nodeEnv: 'development' })
+      const stderr = await runApp({ entry, nodeEnv: 'development' })
 
       expect(countWarnings(stderr)).toBe(1)
       expect(stderr).toContain('[logixlysia]')
@@ -60,6 +66,7 @@ describe('useLogger() fallback warning', () => {
     'stays silent when useAsyncLocalStorage is on',
     async () => {
       const stderr = await runApp({
+        entry,
         nodeEnv: 'development',
         useAsyncLocalStorage: true
       })
@@ -72,7 +79,7 @@ describe('useLogger() fallback warning', () => {
   test(
     'stays silent in production',
     async () => {
-      const stderr = await runApp({ nodeEnv: 'production' })
+      const stderr = await runApp({ entry, nodeEnv: 'production' })
 
       expect(countWarnings(stderr)).toBe(0)
     },
@@ -82,7 +89,11 @@ describe('useLogger() fallback warning', () => {
   test(
     'stays silent when no plugin was created',
     async () => {
-      const stderr = await runApp({ nodeEnv: 'development', withPlugin: false })
+      const stderr = await runApp({
+        entry,
+        nodeEnv: 'development',
+        withPlugin: false
+      })
 
       expect(countWarnings(stderr)).toBe(0)
     },
