@@ -110,11 +110,7 @@ const resolveHandledStatus = (
     return response.status
   }
 
-  if (setStatus === undefined || setStatus === null) {
-    return DEFAULT_STATUS
-  }
-
-  return getStatusCode(setStatus)
+  return setStatus === undefined ? DEFAULT_STATUS : getStatusCode(setStatus)
 }
 
 /**
