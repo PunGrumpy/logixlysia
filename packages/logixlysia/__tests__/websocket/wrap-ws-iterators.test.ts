@@ -295,6 +295,36 @@ test('an object that only inherits from the generator prototype is handed on as 
   expect(linesFrom(transport)).toEqual([['INFO', 'WebSocket message']])
 })
 
+test.each([
+  ['null', null],
+  [
+    'a Proxy that throws',
+    new Proxy(
+      {},
+      {
+        ownKeys() {
+          throw new Error('do not look')
+        }
+      }
+    )
+  ]
+])(
+  'a generator whose prototype is %s is handed on as it is',
+  (_name, prototype) => {
+    const { transport, wrapWs } = setup()
+    const replies: object = oneReply()
+    Object.setPrototypeOf(replies, prototype)
+    const hooks = wrapWs('/chat', {
+      message(_ws, _message) {
+        return replies
+      }
+    })
+
+    expect(hooks.message({ id: 'ws-1' }, 'hi')).toBe(replies)
+    expect(linesFrom(transport)).toEqual([['INFO', 'WebSocket message']])
+  }
+)
+
 test('a close hook whose generator is never pulled still logs once and clears the context', () => {
   const { contextStore, transport, wrapWs } = setup()
   const raw = {}

@@ -1,3 +1,4 @@
+import { types } from 'node:util'
 import { keyOf } from '../context/request-context'
 import type {
   ContextKey,
@@ -123,9 +124,6 @@ const payloadTypeOf = (message: unknown): string => {
   } catch {
     // A revoked Proxy throws on `instanceof`; it is still an object.
   }
-  if (typeof message === 'string') {
-    return 'string'
-  }
   return typeof message
 }
 
@@ -175,15 +173,12 @@ const ASYNC_GENERATOR_PROTOTYPE: object = Object.getPrototypeOf(
 // of its own, or on its function's `prototype`, can change how it iterates,
 // and Elysia calls both `next()` and the iterator method.
 const generatorKindOf = (value: unknown): GeneratorKind | undefined => {
-  if (typeof value !== 'object' || value === null) {
+  if (!types.isGeneratorObject(value)) {
     return
   }
   try {
-    const own: unknown = Object.getPrototypeOf(value)
-    if (typeof own !== 'object' || own === null) {
-      return
-    }
-    if (Reflect.ownKeys(value).length > 0 || Reflect.ownKeys(own).length > 0) {
+    const own: object = Object.getPrototypeOf(value)
+    if ([value, own].some(it => Reflect.ownKeys(it).length > 0)) {
       return
     }
     const intrinsic: unknown = Object.getPrototypeOf(own)
@@ -194,7 +189,7 @@ const generatorKindOf = (value: unknown): GeneratorKind | undefined => {
       return 'async'
     }
   } catch {
-    // A revoked Proxy cannot be inspected; it is handed on as it is.
+    // Its prototype is null or a Proxy that throws; it is handed on as it is.
   }
 }
 
@@ -246,18 +241,27 @@ const isPromise = (value: unknown): boolean => {
 }
 
 /**
- * Hands the hook's result back to Elysia in a form it treats the same way, so
- * a returned value is sent, a generator is iterated and a rejection reaches
- * Elysia's catch. The lifecycle line is written once the result has settled.
+ * Runs a hook and hands its result back to Elysia in a form it treats the same
+ * way, so a returned value is sent, a generator is iterated and a rejection
+ * reaches Elysia's catch. The lifecycle line is written once the result has
+ * settled.
  */
-const afterHook = (
-  result: unknown,
+const aroundHook = (
+  run: () => unknown,
   done: Settle,
   settle: SettleValue = settleValue
-): unknown =>
-  isPromise(result)
+): unknown => {
+  let result: unknown
+  try {
+    result = run()
+  } catch (error) {
+    done({ error })
+    throw error
+  }
+  return isPromise(result)
     ? settleHook(result as Promise<unknown>, done, settle)
     : settle(result, done)
+}
 
 export const createWsHandlerWrapper = (
   options: Options,
@@ -289,18 +293,17 @@ export const createWsHandlerWrapper = (
     if (pathFilter?.excludes(request)) {
       return false
     }
-    const beforeTime = wsTimings.get(key) ?? process.hrtime.bigint()
-    const store: StoreData = { beforeTime }
-    const closed = closedContexts.get(key)
-    const live = contextStore.peekContext(ws)
-    const accumulated = closed ? { ...closed, ...live } : live
-    const wsId = ws.id
+    const store: StoreData = {
+      beforeTime: wsTimings.get(key) ?? process.hrtime.bigint()
+    }
     const requestId = wsRequestIds.get(key)
-    const ids = requestId === undefined ? { wsId } : { requestId, wsId }
-    const context =
-      Object.keys(accumulated).length > 0 || extra
-        ? { ...accumulated, ...extra, ...ids }
-        : ids
+    const context = {
+      ...closedContexts.get(key),
+      ...contextStore.peekContext(ws),
+      ...extra,
+      ...(requestId !== undefined && { requestId }),
+      wsId: ws.id
+    }
 
     if (!failure) {
       logger.log(
@@ -333,48 +336,39 @@ export const createWsHandlerWrapper = (
     return true
   }
 
-  const reportSettleFailure = (failure: unknown): void => {
-    reportFormatError(failure, options.config?.onError)
-  }
-
-  // Read once the hook is done: a socket that cannot be read must not
-  // keep the hook from running or replace its error.
-  const keyAfterHook = (ws: WebSocketLike): ContextKey | undefined => {
+  // Runs while the hook's own result or error is on its way to Elysia, so a
+  // failure here, as of a socket that cannot be read, never takes its place.
+  const guarded = (work: () => void): void => {
     try {
-      return keyOf(ws)
+      work()
     } catch (failure) {
-      reportSettleFailure(failure)
+      reportFormatError(failure, options.config?.onError)
     }
   }
 
-  // Runs while the hook's own result or error is on its way to Elysia, so a
-  // failure here is reported and never thrown in its place.
   const writeLine = (
     ws: WebSocketLike,
     key: ContextKey,
     path: string,
     kind: WsHookKind,
-    extra?: Record<string, unknown>,
-    failure?: HookFailure
+    failure: HookFailure | undefined,
+    extra?: Record<string, unknown>
   ): void => {
-    try {
-      if (options.config?.disableWebSocketLogging !== true) {
-        const written = logWs(ws, key, path, kind, extra, failure)
-        if (written && failure) {
-          rememberFailure(ws, failure.error)
-        }
+    guarded(() => {
+      if (
+        options.config?.disableWebSocketLogging !== true &&
+        logWs(ws, key, path, kind, extra, failure) &&
+        failure
+      ) {
+        rememberFailure(ws, failure.error)
       }
-    } catch (reportFailure) {
-      reportSettleFailure(reportFailure)
-    }
-    try {
+    })
+    guarded(() => {
       if (closedContexts.has(key)) {
         // Whatever was merged after the close went into the line above.
         contextStore.clearContext(ws)
       }
-    } catch (cleanupFailure) {
-      reportSettleFailure(cleanupFailure)
-    }
+    })
   }
 
   return <
@@ -393,66 +387,38 @@ export const createWsHandlerWrapper = (
     return {
       ...hooks,
       close(ws, code, reason) {
-        const extra: Record<string, unknown> = {}
-        if (code !== undefined) {
-          extra.code = code
-        }
-        if (reason !== undefined) {
-          extra.reason = reason
-        }
-        const done: Settle = failure => {
-          const key = keyAfterHook(ws)
-          if (key === undefined) {
-            return
-          }
-          writeLine(
-            ws,
-            key,
-            path,
-            'close',
-            Object.keys(extra).length > 0 ? extra : undefined,
-            failure
-          )
-          // The open time stays, for a message line written after this one.
-          try {
-            closedContexts.set(key, contextStore.peekContext(ws))
-            contextStore.clearContext(ws)
-          } catch (cleanupFailure) {
-            reportSettleFailure(cleanupFailure)
-          }
-        }
-        let result: unknown
-        try {
-          result = hooks.close?.(ws, code, reason)
-        } catch (error) {
-          done({ error })
-          throw error
-        }
-        // Elysia may never pull a generator returned here (it stops at a
-        // frame it cannot send), and the close must not wait on it.
-        return afterHook(result, done, settleNow)
+        return aroundHook(
+          () => hooks.close?.(ws, code, reason),
+          failure => {
+            guarded(() => {
+              const key = keyOf(ws)
+              writeLine(ws, key, path, 'close', failure, {
+                ...(code !== undefined && { code }),
+                ...(reason !== undefined && { reason })
+              })
+              // The open time stays, for a message line written after this one.
+              closedContexts.set(key, contextStore.peekContext(ws))
+              contextStore.clearContext(ws)
+            })
+          },
+          // Elysia may never pull a generator returned here (it stops at a
+          // frame it cannot send), and the close must not wait on it.
+          settleNow
+        )
       },
       message(ws, message) {
         // Read now: the hook may change or revoke the message it is given.
         const extra = { payloadType: payloadTypeOf(message) }
-        const done: Settle = failure => {
-          if (options.config?.disableWebSocketLogging === true) {
-            return
+        return aroundHook(
+          () => hooks.message?.(ws, message),
+          failure => {
+            if (options.config?.disableWebSocketLogging !== true) {
+              guarded(() => {
+                writeLine(ws, keyOf(ws), path, 'message', failure, extra)
+              })
+            }
           }
-          const key = keyAfterHook(ws)
-          if (key === undefined) {
-            return
-          }
-          writeLine(ws, key, path, 'message', extra, failure)
-        }
-        let result: unknown
-        try {
-          result = hooks.message?.(ws, message)
-        } catch (error) {
-          done({ error })
-          throw error
-        }
-        return afterHook(result, done)
+        )
       },
       open(ws) {
         const key = keyOf(ws)
@@ -465,17 +431,12 @@ export const createWsHandlerWrapper = (
         } else {
           wsRequestIds.delete(key)
         }
-        const done: Settle = failure => {
-          writeLine(ws, key, path, 'open', undefined, failure)
-        }
-        let result: unknown
-        try {
-          result = hooks.open?.(ws)
-        } catch (error) {
-          done({ error })
-          throw error
-        }
-        return afterHook(result, done)
+        return aroundHook(
+          () => hooks.open?.(ws),
+          failure => {
+            writeLine(ws, key, path, 'open', failure)
+          }
+        )
       }
     } as THooks
   }
