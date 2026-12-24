@@ -359,6 +359,25 @@ const withRequestIdHeader = (
 }
 
 /**
+ * The server sets `transfer-encoding` itself. When the answer of the app has it
+ * and `set.headers` is not empty, Elysia reads the body as text and hides its
+ * failure, and before 1.4 that can take Bun down.
+ */
+const dropTransferEncoding = (
+  { headers }: ResponseSet,
+  returned: unknown
+): void => {
+  if (
+    process.versions.bun &&
+    returned instanceof Response &&
+    (headers instanceof Headers || Object.keys(headers ?? {}).length > 0) &&
+    givenHeaders(returned).has('transfer-encoding')
+  ) {
+    returned.headers.delete('transfer-encoding')
+  }
+}
+
+/**
  * Inside a flush handed to `waitUntil`, and in anything it starts, holds that
  * flush, `running` until it settles. `generation` is 0 for a flush started
  * outside any such flush, and one more for a flush started from inside one.
@@ -1492,17 +1511,6 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     set: ResponseSet,
     returned: unknown
   ): void => {
-    if (
-      process.versions.bun &&
-      record.requestId &&
-      returned instanceof Response &&
-      givenHeaders(returned).has('transfer-encoding')
-    ) {
-      // The server sets this header itself. With it, and with the id in
-      // `set.headers`, Elysia reads the body as text and hides its failure,
-      // and before 1.4 that can take Bun down.
-      returned.headers.delete('transfer-encoding')
-    }
     scopeBody(request, returned)
     if (returned instanceof Promise) {
       finishWhenSettled(request, record, set, returned)
@@ -1812,6 +1820,9 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       const handled = responseValue ?? response
       const record = openRecord(request)
       keepRequestIdHeader(record, set)
+      if (record.requestId) {
+        dropTransferEncoding(set, handled)
+      }
       if (!record.seenByWrap) {
         finishReturned(request, record, set, handled)
         return

@@ -208,10 +208,20 @@ describe('with a request id the client gets the answer of the app', () => {
     }
   })
 
-  // Elysia skips the wrap in some of these, and then builds the response anew.
-  test.each(layouts)('a proxied image, %s', async (_layout, build) => {
+  // Elysia builds the response anew where it skips the wrap, and everywhere
+  // once another plugin has set a header.
+  test.each(
+    layouts.flatMap(([layout, build]) =>
+      [{}, { 'access-control-allow-origin': '*' }].map(
+        headers => [layout, headers, build] as const
+      )
+    )
+  )('a proxied image, %s, next to %j', async (_layout, others, build) => {
     const app = build({
-      before: before => before,
+      before: outer =>
+        outer.onRequest(({ set }) => {
+          Object.assign(set.headers, others)
+        }),
       plugin: createPlugin().plugin,
       routes: routes =>
         routes
@@ -225,16 +235,18 @@ describe('with a request id the client gets the answer of the app', () => {
     try {
       const answers = await Promise.all(
         ['/handler', '/before-handle', '/mounted'].map(async route => {
-          const response = await fetch(new URL(route, app.server?.url))
+          const response = await fetch(new URL(route, app.server?.url), {
+            headers: { 'x-request-id': 'r1' }
+          })
           return {
             body: await response.bytes(),
-            id: response.headers.has('x-request-id'),
+            id: response.headers.get('x-request-id'),
             type: response.headers.get('content-type')
           }
         })
       )
       expect(answers).toEqual(
-        answers.map(() => ({ body: IMAGE, id: true, type: 'image/png' }))
+        answers.map(() => ({ body: IMAGE, id: 'r1', type: 'image/png' }))
       )
     } finally {
       await app.stop(true)
