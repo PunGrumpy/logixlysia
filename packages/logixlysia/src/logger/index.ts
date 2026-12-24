@@ -3,6 +3,7 @@ import type pretty from 'pino-pretty'
 import { resolveOptions } from '../config/resolve-options'
 import { createRequestContextStore } from '../context/request-context'
 import type { RequestContextStore } from '../context/request-context'
+import type { InstanceRecord } from '../context/shared-request'
 import type {
   Logger,
   LogLevel,
@@ -247,7 +248,7 @@ const buildLogger = (
 
   const finalizeRequest = (
     request: RequestInfo,
-    store: StoreData & { dispatch?: object },
+    store: StoreData & { dispatch?: InstanceRecord },
     status: number,
     error?: unknown
   ): number => {

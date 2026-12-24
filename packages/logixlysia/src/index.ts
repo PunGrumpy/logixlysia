@@ -10,7 +10,8 @@ import {
 import { LINE_SETTLED } from './context/line-settled'
 import { createRequestContextStore, keyOf } from './context/request-context'
 import { REQUEST_LOGGER } from './context/request-logger'
-import { forgetRoute, rememberRoute, routeOf } from './context/route'
+import { sharedRequest, startRequest } from './context/shared-request'
+import type { InstanceRecord } from './context/shared-request'
 import {
   assertForkArguments,
   loggerStorage,
@@ -117,18 +118,6 @@ const resolveHandledStatus = (
 }
 
 /**
- * Shared by every plugin instance. Elysia keeps only the first instance's
- * `onRequest` and `wrap` (both dedupe by plugin name), so a second instance,
- * mounted in a sibling module, never sees its requests start. It opens its
- * request scope from its derive and closes them from its own route hooks. It
- * times them from the start the first instance saw, and its line replaces the
- * one the first instance's wrap would write. Instances in one dispatch reuse
- * the request id another instance chose for the same header name, and the
- * header key it wrote, so the response carries one id.
- */
-const requestStarts = new WeakMap<Request, bigint>()
-
-/**
  * What `log.discard()` was called for: a dispatch, keyed like `lineOwners`
  * below so a Request forwarded to another app's `handle()` keeps its line
  * there, or the record itself for a job and for a call made before the
@@ -153,15 +142,6 @@ const answersSeen = new WeakMap<
   { headers?: Headers; status: number } | undefined
 >()
 
-/**
- * The logger current when the hook path entered a request's scope, given
- * back when it leaves: `enterWith` runs in the caller's async context, which
- * for `app.handle()` from another handler is that handler's. Shared by every
- * instance, and set by the first, so all of them give back the same one.
- */
-const callerLoggers = new WeakMap<Request, RequestScopedLogger | undefined>()
-
-const upgradedRequests = new WeakSet<Request>()
 const patchedServers = new WeakSet<object>()
 
 /**
@@ -185,7 +165,8 @@ const trackUpgrades = (server: unknown): void => {
       const upgraded: unknown = Reflect.apply(original, this, args)
       const [request] = args
       if (upgraded === true && request instanceof Request) {
-        upgradedRequests.add(request)
+        const shared = sharedRequest(request) ?? startRequest(request)
+        shared.isUpgraded = true
       }
       return upgraded
     }
@@ -400,7 +381,7 @@ const handOffFlushes = new AsyncLocalStorage<{
 /** Lines a flush's own descendants write past this generation get no flush. */
 const LAST_LATE_FLUSH_GENERATION = 1
 
-interface RequestRecord {
+interface RequestRecord extends InstanceRecord {
   error?: unknown
   /** Finishes a request that waits for another instance to take its line. */
   finishLate?: () => void
@@ -421,11 +402,16 @@ interface RequestRecord {
   set?: ResponseSet
   /** The `set.headers` the scope opened with, the request id in it. */
   setHeaders?: ResponseSet['headers']
-  startedAt: bigint
   streamHeaders?: Headers
   streamPulled: boolean
   streamStatus?: number
   waitUntil?: WaitUntil
+}
+
+const rememberRoute = ({ shared }: RequestRecord, route: unknown): void => {
+  if (typeof route === 'string' && route.length > 0) {
+    shared.route = route
+  }
 }
 
 /**
@@ -868,30 +854,34 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
   rawOptions: Options = {}
 ): LogixlysiaPlugin<TFields> => {
   const options = resolveOptions(rawOptions)
-  const records = new WeakMap<Request, RequestRecord>()
   const previousBySet = new WeakMap<object, RequestRecord>()
   const stamped = new WeakSet<Response>()
   const instance = Symbol('logixlysia')
   const openRecord = (request: Request): RequestRecord => {
-    const existing = records.get(request)
+    const shared = sharedRequest(request) ?? startRequest(request)
+    const existing = shared.records[instance] as RequestRecord | undefined
     if (existing) {
       return existing
     }
-    let startedAt = requestStarts.get(request)
-    if (startedAt === undefined) {
-      startedAt = process.hrtime.bigint()
-      requestStarts.set(request, startedAt)
-    }
+    // With every field here from the start, V8 never has to grow the record.
     const record: RequestRecord = {
+      error: undefined,
       finalFlushHandedOff: false,
       lateFlushQueued: false,
+      log: undefined,
       phase: 'open',
+      requestId: undefined,
+      returned: undefined,
+      returnedStored: undefined,
       scopeOpen: false,
       seenByWrap: false,
-      startedAt,
-      streamPulled: false
+      set: undefined,
+      setHeaders: undefined,
+      shared,
+      streamPulled: false,
+      waitUntil: undefined
     }
-    records.set(request, record)
+    shared.records[instance] = record
     return record
   }
   const findWaitUntil = (): WaitUntil | undefined =>
@@ -902,30 +892,23 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
 
   // Late hooks must still see the closed record. Only a new dispatch replaces it.
   const openDispatch = (request: Request, set?: ResponseSet): RequestRecord => {
-    const previous = records.get(request)
-    previous?.finishLate?.()
+    let record = openRecord(request)
+    record.finishLate?.()
     // An instance whose sibling wrote the line can still have an open record.
-    const nextDispatch = set && previous?.set && previous.set !== set
-    if (
-      previous &&
-      (previous.phase === 'closed' ||
-        (nextDispatch && previous.phase !== 'streaming'))
-    ) {
+    const isNext = set && record.set && record.set !== set
+    if (record.phase === 'closed' || (isNext && record.phase !== 'streaming')) {
       // An unwrapped error may still be waiting for its afterResponse hook.
-      if (previous.set) {
-        previousBySet.set(previous.set, previous)
+      if (record.set) {
+        previousBySet.set(record.set, record)
       }
-      rememberRoute(previous, routeOf(request))
-      records.delete(request)
-      // A later instance must not clear the new dispatch's route or clock.
-      if (requestStarts.get(request) === previous.startedAt) {
-        requestStarts.delete(request)
-        callerLoggers.delete(request)
-        upgradedRequests.delete(request)
-        forgetRoute(request)
+      const { shared } = record
+      shared.records[instance] = undefined
+      // A later instance finds the new dispatch started.
+      if (sharedRequest(request) === shared) {
+        startRequest(request, shared.records)
       }
+      record = openRecord(request)
     }
-    const record = openRecord(request)
     record.set ??= set
     // Late lines and abort listeners may run in a different invocation.
     record.waitUntil ??= findWaitUntil()
@@ -1036,7 +1019,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     }
 
     const record = dispatch ?? openRecord(request)
-    const timing = { beforeTime: record.startedAt, dispatch: record }
+    const timing = { beforeTime: record.shared.startedAt, dispatch: record }
     const outcome = baseLogger.log(
       level,
       request,
@@ -1219,7 +1202,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     responseHeaders?: Headers,
     error?: unknown
   ): StoreData => {
-    const store = { beforeTime: record.startedAt, dispatch: record }
+    const store = { beforeTime: record.shared.startedAt, dispatch: record }
 
     if (
       enrichers &&
@@ -1256,9 +1239,9 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
   const useAsyncLocalStorage = options.config?.useAsyncLocalStorage === true
   recordStorageMode(useAsyncLocalStorage)
 
-  const exitRequestScope = (request: Request): void => {
+  const exitRequestScope = ({ shared }: RequestRecord): void => {
     if (useAsyncLocalStorage) {
-      loggerStorage.enterWith(callerLoggers.get(request) ?? noopRequestLogger)
+      loggerStorage.enterWith(shared.callerLogger ?? noopRequestLogger)
     }
   }
 
@@ -1316,7 +1299,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
         return
       }
     }
-    const status = upgradedRequests.has(request)
+    const status = record.shared.isUpgraded
       ? SWITCHING_PROTOCOLS_STATUS
       : givenStatus
     record.phase = 'closed'
@@ -1329,7 +1312,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       try {
         logger.finalizeRequest(
           request,
-          { beforeTime: record.startedAt },
+          { beforeTime: record.shared.startedAt },
           status,
           error
         )
@@ -1475,7 +1458,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       seen?.status ?? status,
       seen ? seen.headers : responseHeaders
     )
-    exitRequestScope(request)
+    exitRequestScope(record)
   }
 
   /**
@@ -1493,7 +1476,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     record.pendingHandler = pending
     const hooksRan = holdFlushes(afterResponseHooks())
     claimLine(record, set)
-    exitRequestScope(request)
+    exitRequestScope(record)
     let status = SERVER_ERROR_STATUS
     let headers: Headers | undefined
     let failure: unknown
@@ -1803,8 +1786,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     .use(
       new Elysia({ name: 'Logixlysia/log' })
         .derive(({ request, route, set }) => {
-          openDispatch(request, set)
-          rememberRoute(request, route)
+          rememberRoute(openDispatch(request, set), route)
           return { log: getRequestScopedLogger(request) }
         })
         .as('global')
@@ -1823,12 +1805,12 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     })
     .onRequest(({ request, set, store }) => {
       const record = openDispatch(request, set)
-      store.beforeTime = record.startedAt
+      store.beforeTime = record.shared.startedAt
       openRequestScope(request, record, set)
 
       if (useAsyncLocalStorage && !record.seenByWrap) {
-        if (!callerLoggers.has(request)) {
-          callerLoggers.set(request, loggerStorage.getStore())
+        if (record.shared.callerLogger === undefined) {
+          record.shared.callerLogger = loggerStorage.getStore() ?? null
         }
         loggerStorage.enterWith(getRequestScopedLogger(request))
         queueMicrotask(() => {
@@ -1872,8 +1854,8 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
         return
       }
       // A body that fails to parse ends the request before any derive runs.
-      rememberRoute(request, route)
       const record = openRecord(request)
+      rememberRoute(record, route)
       const isRepeated = record.error === error
       record.error = error
       keepRequestIdHeader(record, set)
@@ -1886,10 +1868,10 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
         // twice for it.
         if (!isRepeated) {
           logger.handleHttpError(request, error, {
-            beforeTime: record.startedAt
+            beforeTime: record.shared.startedAt
           })
         }
-        exitRequestScope(request)
+        exitRequestScope(record)
       } else {
         // An instance whose wrap saw the request finishes it before the close
         // below runs, and must find the line taken. The line is taken here

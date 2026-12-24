@@ -1,0 +1,50 @@
+import type { RequestScopedLogger } from '../interfaces'
+
+/** What one plugin instance keeps for a request. */
+export interface InstanceRecord {
+  readonly shared: SharedRequest
+}
+
+/**
+ * What every plugin instance shares about a request, for one dispatch: a
+ * Request that is handled again starts anew. Elysia keeps only the first
+ * instance's `onRequest` and `wrap` (both dedupe by plugin name), so a second
+ * instance, mounted in a sibling module, never sees its requests start. It
+ * opens its request scope from its derive, closes it from its own route hooks,
+ * and times it from the start the first instance saw.
+ */
+export interface SharedRequest {
+  /**
+   * The logger current when the hook path entered the request's scope, `null`
+   * for none, given back when it leaves: `enterWith` runs in the caller's async
+   * context, which for `app.handle()` from another handler is that handler's.
+   * Set by the first instance, so all of them give back the same one.
+   */
+  callerLogger?: RequestScopedLogger | null
+  isUpgraded: boolean
+  /** The latest of each instance. One can still be of the dispatch before. */
+  readonly records: Record<symbol, InstanceRecord | undefined>
+  /** The pattern Elysia matched. */
+  route?: string
+  readonly startedAt: bigint
+}
+
+const requests = new WeakMap<object, SharedRequest>()
+
+export const sharedRequest = (request: object): SharedRequest | undefined =>
+  requests.get(request)
+
+export const startRequest = (
+  request: object,
+  records: SharedRequest['records'] = {}
+): SharedRequest => {
+  const shared: SharedRequest = {
+    callerLogger: undefined,
+    isUpgraded: false,
+    records,
+    route: undefined,
+    startedAt: process.hrtime.bigint()
+  }
+  requests.set(request, shared)
+  return shared
+}

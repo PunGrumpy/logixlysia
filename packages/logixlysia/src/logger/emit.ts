@@ -1,6 +1,7 @@
 import { captureLogData, mergeLogDataContext } from '../context/request-context'
 import type { RequestContextStore } from '../context/request-context'
-import { routeOf } from '../context/route'
+import { sharedRequest } from '../context/shared-request'
+import type { InstanceRecord } from '../context/shared-request'
 import type {
   LogFilter,
   LogLevel,
@@ -126,7 +127,7 @@ export interface EmitInput {
   request: RequestInfo
   sampling?: SamplingRuntime
   sinks: Sinks
-  store: StoreData & { dispatch?: object }
+  store: StoreData & { dispatch?: InstanceRecord }
 }
 
 /** What became of a record: written now, held for the tail verdict, or neither. */
@@ -165,7 +166,7 @@ const loggedRoute = ({
   sinks: { redaction },
   store
 }: EmitInput): string | undefined => {
-  const route = routeOf(store.dispatch ?? request) ?? routeOf(request)
+  const route = (store.dispatch?.shared ?? sharedRequest(request))?.route
   return route !== undefined && redaction
     ? redactString(route, redaction.rules.patterns)
     : route
