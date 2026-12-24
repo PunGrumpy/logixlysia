@@ -39,11 +39,18 @@ const PIECES = [
   'ภาษาไทย'
 ]
 const FRAMES = '\n    at handler (/app/src/orders.ts:12:7)'
+const FRAME_PIECES = [
+  ...PIECES,
+  '\n    at ',
+  '\n    at ',
+  '\n    at /forged/a.ts:1:1',
+  'user.password":"'
+]
 
 /** A random text for `seed`, from pieces the masking rules look at. */
-const textOf = (seed: number): string => {
+const textOf = (seed: number, pieces = PIECES): string => {
   const { pick, upTo } = seededRandom(seed)
-  return Array.from({ length: 2 + upTo(9) }, () => pick(PIECES)).join('')
+  return Array.from({ length: 2 + upTo(9) }, () => pick(pieces)).join('')
 }
 
 /** One that starts as the name of an error, or as a pair. */
@@ -58,14 +65,19 @@ const errorOf = (message: string): Error =>
 
 /** Each left a value in the stack that the message masked. */
 const PINNED = [6439, 8326]
+/** In each the stack was cut at such a line, inside a name, and showed the value. */
+const PINNED_FRAMES = [5034, 11_910, 17_777]
 
 describe('the message inside a masked stack', () => {
-  test('reads as the masked message does', () => {
+  test.each([
+    ['', PIECES, PINNED],
+    [' when a line of it reads like a frame', FRAME_PIECES, PINNED_FRAMES]
+  ])('reads as the masked message does%s', (_name, pieces, pinned) => {
     const different = [
-      ...PINNED,
+      ...pinned,
       ...Array.from({ length: 2000 }, (_, seed) => seed)
     ].filter(seed => {
-      const error = redact(errorOf(textOf(seed)))
+      const error = redact(errorOf(textOf(seed, pieces)))
       return error.stack !== `Error: ${error.message}${FRAMES}`
     })
     expect(different).toEqual([])

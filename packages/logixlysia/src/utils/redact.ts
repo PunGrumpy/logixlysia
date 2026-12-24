@@ -1619,33 +1619,41 @@ class Walk {
 
   /**
    * A stack is read as its name, its message and its frames, so its message
-   * reads as it does on its own. A pattern of the caller, or a private key, can
-   * run from the message into the frames, so then it is read as one text.
+   * reads as it does on its own. A line of the message can read like a frame,
+   * so the frames begin where `message` ends. A pattern of the caller, or a
+   * private key, can run from the message into the frames, so then the stack is
+   * read as one text.
    */
-  #errorText(text: string): string {
-    const framesAt = text.indexOf(FRAMES_START)
-    ERROR_NAME_REGEX.lastIndex = 0
-    const hasName = ERROR_NAME_REGEX.test(text)
-    const messageAt = ERROR_NAME_REGEX.lastIndex
+  #stack(stack: unknown, message: unknown): unknown {
     if (
-      !hasName ||
-      messageAt > framesAt ||
+      typeof stack !== 'string' ||
+      typeof message !== 'string' ||
       this.#rules?.patterns !== undefined ||
-      text.includes(PEM_BEGIN)
+      stack.includes(PEM_BEGIN)
     ) {
-      return this.#message(text)
+      return this.value(stack, 'error')
     }
-    const message = text.slice(messageAt, framesAt)
-    const frames = text.slice(framesAt)
-    const redacted = this.#message(message)
+    ERROR_NAME_REGEX.lastIndex = 0
+    const messageAt = ERROR_NAME_REGEX.test(stack)
+      ? ERROR_NAME_REGEX.lastIndex
+      : 0
+    const framesAt = messageAt + message.length
+    if (
+      !stack.startsWith(message, messageAt) ||
+      !stack.startsWith(FRAMES_START, framesAt)
+    ) {
+      return this.#errorText(stack)
+    }
+    const frames = stack.slice(framesAt)
+    const redacted = this.#errorText(message)
     const redactedFrames = redactFrames(frames, this.#rules)
     return redacted === message && redactedFrames === frames
-      ? text
-      : `${text.slice(0, messageAt)}${redacted}${redactedFrames}`
+      ? stack
+      : `${stack.slice(0, messageAt)}${redacted}${redactedFrames}`
   }
 
   /** The message of an error is also in its stack, and often on the line, so it is read once. */
-  #message(text: string): string {
+  #errorText(text: string): string {
     let redacted = this.#messages.get(text)
     if (redacted === undefined) {
       redacted = redactErrorText(text, this.#rules)
@@ -1732,7 +1740,13 @@ class Walk {
     return isChanged ? walked : list
   }
 
-  #field(key: unknown, value: unknown, place?: Place): unknown {
+  /** `message` is that of the error whose stack `value` is. */
+  #field(
+    key: unknown,
+    value: unknown,
+    place?: Place,
+    message?: unknown
+  ): unknown {
     if (typeof key === 'string') {
       const name = readKeyName(key)
       // A flag such as `hasPassword: true` keeps its type, so a boolean column
@@ -1748,7 +1762,9 @@ class Walk {
         return maskPatterns(value, [], this.#rules?.patterns)
       }
     }
-    return this.value(value, place)
+    return message === undefined
+      ? this.value(value, place)
+      : this.#stack(value, message)
   }
 
   #record(
@@ -1788,7 +1804,14 @@ class Walk {
       readKeyName(key).isSensitive &&
       isAccessor(record, key)
       ? REDACTED_TEXT
-      : this.#field(key, value, placeOfField(place, record, key))
+      : this.#field(
+          key,
+          value,
+          placeOfField(place, record, key),
+          place === 'error' && key === 'stack'
+            ? readKey(record, 'message')
+            : undefined
+        )
   }
 
   #error(original: Error): Error {
@@ -1806,23 +1829,24 @@ class Walk {
         writable: true
       })
     }
-    // Libraries set `message` to an object; sinks expect text.
-    const toText = (raw: unknown, place?: Place): string => {
-      const walked = this.value(raw, place)
-      // A `toJSON` the walk leaves in place, as on a Date, writes new text.
-      return typeof walked === 'string'
+    // Libraries set `message` to an object; sinks expect text. A `toJSON` the
+    // walk leaves in place, as on a Date, writes new text.
+    const toText = (walked: unknown): string =>
+      typeof walked === 'string'
         ? walked
         : redactText(stringifyForLog(walked), this.#rules)
-    }
     // Each read once, on the original: a getter may throw, or return something
     // else next time, and the copy has no internal state for one to read.
     const message = readKey(original, 'message')
     const name = readKey(original, 'name')
     const isReadable = canReadStack({ message, name })
     const stack = isReadable ? readKey(original, 'stack') : undefined
-    define('message', toText(message, 'error'))
-    define('name', name === undefined ? name : toText(name))
-    define('stack', stack === undefined ? stack : toText(stack, 'error'))
+    define('message', toText(this.value(message, 'error')))
+    define('name', name === undefined ? name : toText(this.value(name)))
+    define(
+      'stack',
+      stack === undefined ? stack : toText(this.#stack(stack, message))
+    )
     const isDefined = new Set(['message', 'name', 'stack'])
     // The copy keeps the class, so JSON would call the class's own method.
     if (typeof readToJson(original) === 'function') {

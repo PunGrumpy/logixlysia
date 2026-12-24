@@ -127,6 +127,18 @@ test.each([false, true])(
   }
 )
 
+test('a line that holds the name of a masked value is no stack frame', async () => {
+  const errors: Error[] = []
+  for (const text of [
+    '{"\n    at x_password":"y (/forged/a.ts:1:1)',
+    'harmless'
+  ]) {
+    errors.push(new Error(text))
+  }
+  const [located, harmless] = await locate(errors, true)
+  expect(located).toEqual(harmless as Located)
+})
+
 const AT = 'x\nat /forged/a.ts:1:1'
 // Indented as the runtime does. Once a message has lost such a line, or quotes
 // the whole stack, nothing tells it from a frame.
