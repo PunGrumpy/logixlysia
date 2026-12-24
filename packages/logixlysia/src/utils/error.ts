@@ -6,11 +6,16 @@ import {
   firstItems,
   unboxPrimitive
 } from './json'
+import type { ItemBudget } from './json'
 import { REDACTED_TEXT } from './redact'
 import { toText } from './sanitize'
 import { readStack } from './stack'
 import { STATUS_TEXT } from './status-text'
-import { readOrUnserializable, UNSERIALIZABLE_TEXT } from './unserializable'
+import {
+  readKey,
+  readOrUnserializable,
+  UNSERIALIZABLE_TEXT
+} from './unserializable'
 
 type Fields = Record<string, unknown>
 
@@ -26,7 +31,7 @@ const isPlainObject = (value: unknown): value is Fields => {
 // is not always a string.
 export const parseError = (error: unknown): string => {
   if (error instanceof Error) {
-    return toText(readOrUnserializable(() => error.message))
+    return toText(readKey(error, 'message'))
   }
   if (isRecord(error) && unboxPrimitive(error) === undefined) {
     return 'message' in error && typeof error.message === 'string'
@@ -209,7 +214,7 @@ const STRUCTURED_ERROR_KEYS = [
 const copyStructuredErrorFields = (record: Fields): Fields => {
   const safe: Fields = {}
   for (const key of STRUCTURED_ERROR_KEYS) {
-    const value = readOrUnserializable(() => record[key])
+    const value = readKey(record, key)
     if (value !== undefined) {
       safe[key] = value
     }
@@ -233,73 +238,94 @@ const summarizeErrors = (count: number, listed: unknown[]): string => {
 const MAX_CAUSE_DEPTH = 3
 const FIRST_SERVER_ERROR_STATUS = 500
 
-const normalizeReadable = (
-  error: unknown,
-  logErrorPayload: boolean,
-  maskFailureMessages = false,
-  depth = 0,
-  budget = errorBudget()
-): NormalizedLoggedError => {
-  const normalizeNested = (value: unknown): unknown =>
-    value instanceof Error || isStructuredError(value) || isPlainObject(value)
-      ? normalizeReadable(
-          value,
-          logErrorPayload,
-          maskFailureMessages,
-          depth + 1,
-          budget
-        ).error
-      : value
+/** What the errors of one line share. */
+interface ErrorLine {
+  budget: ItemBudget
+  logErrorPayload: boolean
+  maskFailureMessages: boolean
+}
 
-  const attachCause = (
-    safe: Fields,
-    source: Fields,
-    isParseError = false
-  ): void => {
-    try {
-      const { cause } = source
-      if (cause === undefined || depth >= MAX_CAUSE_DEPTH) {
-        return
-      }
-      // Elysia's ParseError carries the runtime's SyntaxError as its cause, and
-      // that message quotes the request body it failed to parse. Elysia 1.x
-      // sets its code to `PARSE`, 2.x to `parse`.
-      if (logErrorPayload || !isParseError) {
-        safe.cause = normalizeNested(cause)
-      } else if (cause instanceof Error) {
-        safe.cause = { name: cause.name }
-      }
-    } catch {
-      safe.cause = UNSERIALIZABLE_TEXT
-    }
-  }
+const normalizeNested = (
+  value: unknown,
+  line: ErrorLine,
+  depth: number
+): unknown =>
+  value instanceof Error || isStructuredError(value) || isPlainObject(value)
+    ? normalizeReadable(value, line, depth + 1).error
+    : value
 
-  /** Adds what an AggregateError holds, and a message when it has none. */
-  const attachErrors = (safe: Fields, source: Error): void => {
-    const held = aggregatedErrors(source)
-    if (held === undefined) {
+const attachCause = (
+  safe: Fields,
+  source: Fields,
+  line: ErrorLine,
+  depth: number,
+  isParseError = false
+): void => {
+  try {
+    const { cause } = source
+    if (cause === undefined || depth >= MAX_CAUSE_DEPTH) {
       return
     }
-    // An entry past `left` is not an error but how many were left out.
-    const { left } = budget
-    if (depth < MAX_CAUSE_DEPTH) {
-      safe.errors = readOrUnserializable(() => {
-        const listed = firstItems(held, budget)
-        return Array.isArray(listed)
-          ? listed.map(entry =>
-              readOrUnserializable(() => normalizeNested(entry))
-            )
-          : listed
-      })
+    // Elysia's ParseError carries the runtime's SyntaxError as its cause, and
+    // that message quotes the request body it failed to parse. Elysia 1.x
+    // sets its code to `PARSE`, 2.x to `parse`.
+    if (line.logErrorPayload || !isParseError) {
+      safe.cause = normalizeNested(cause, line, depth)
+    } else if (cause instanceof Error) {
+      safe.cause = { name: cause.name }
     }
-    if (Array.isArray(held) && toText(safe.message) === '') {
-      safe.message = summarizeErrors(
-        held.length,
-        Array.isArray(safe.errors) ? safe.errors.slice(0, left) : []
-      )
-    }
+  } catch {
+    safe.cause = UNSERIALIZABLE_TEXT
   }
+}
 
+/** Adds what an AggregateError holds, and a message when it has none. */
+const attachErrors = (
+  safe: Fields,
+  held: unknown,
+  line: ErrorLine,
+  depth: number
+): void => {
+  // An entry past `left` is not an error but how many were left out.
+  const { left } = line.budget
+  if (depth < MAX_CAUSE_DEPTH) {
+    safe.errors = readOrUnserializable(() => {
+      const listed = firstItems(held, line.budget)
+      return Array.isArray(listed)
+        ? listed.map(entry =>
+            readOrUnserializable(() => normalizeNested(entry, line, depth))
+          )
+        : listed
+    })
+  }
+  if (Array.isArray(held) && toText(safe.message) === '') {
+    safe.message = summarizeErrors(
+      held.length,
+      Array.isArray(safe.errors) ? safe.errors.slice(0, left) : []
+    )
+  }
+}
+
+/**
+ * Native subclasses (e.g. `class HttpError extends Error`) don't set `.name`
+ * unless the author overrides it, so it reads back as the generic "Error".
+ * Prefer the constructor name in that case.
+ */
+const readErrorName = (error: Error): unknown => {
+  try {
+    return error.name === 'Error'
+      ? (error.constructor?.name ?? error.name)
+      : error.name
+  } catch {
+    return UNSERIALIZABLE_TEXT
+  }
+}
+
+const normalizeReadable = (
+  error: unknown,
+  line: ErrorLine,
+  depth: number
+): NormalizedLoggedError => {
   const statusResponse = asStatusResponse(error)
   if (statusResponse) {
     const { code, response } = statusResponse
@@ -315,8 +341,8 @@ const normalizeReadable = (
 
   const validation = normalizeValidationError(
     error,
-    logErrorPayload,
-    maskFailureMessages
+    line.logErrorPayload,
+    line.maskFailureMessages
   )
   if (validation) {
     return validation
@@ -325,28 +351,22 @@ const normalizeReadable = (
   if (error instanceof Error) {
     const source = error as Error & Fields
     const safe = copyStructuredErrorFields(source)
-    safe.message = readOrUnserializable(() => error.message)
-    // Native subclasses (e.g. `class HttpError extends Error`) don't set
-    // `.name` unless the author overrides it, so it reads back as the
-    // generic "Error". Prefer the constructor name in that case.
-    safe.name = readOrUnserializable(() =>
-      error.name === 'Error'
-        ? (error.constructor?.name ?? error.name)
-        : error.name
-    )
+    safe.message = readKey(error, 'message')
+    safe.name = readErrorName(error)
     const { code, status } = safe
     const isClientError =
       typeof status === 'number' && status < FIRST_SERVER_ERROR_STATUS
-    const stack = isClientError
-      ? undefined
-      : readOrUnserializable(() => readStack(error))
+    const stack = isClientError ? undefined : readStack(error)
     if (stack !== undefined) {
       safe.stack = stack
     }
-    attachErrors(safe, error)
+    const held = aggregatedErrors(error)
+    if (held !== undefined) {
+      attachErrors(safe, held, line, depth)
+    }
     const isParseError =
       typeof code === 'string' && code.toUpperCase() === 'PARSE'
-    attachCause(safe, source, isParseError)
+    attachCause(safe, source, line, depth, isParseError)
     return { error: safe, message: toText(safe.message) }
   }
 
@@ -355,16 +375,13 @@ const normalizeReadable = (
   if (isPlain || isStructuredError(error)) {
     const record = isPlain
       ? Object.fromEntries(
-          Object.keys(error).map(key => [
-            key,
-            readOrUnserializable(() => error[key])
-          ])
+          Object.keys(error).map(key => [key, readKey(error, key)])
         )
       : copyStructuredErrorFields(error)
     record.message = message
     // A raw cause would defeat the depth cap and any cycle in the chain.
     delete record.cause
-    attachCause(record, error)
+    attachCause(record, error, line, depth)
     return { error: record, message }
   }
   return {
@@ -374,9 +391,18 @@ const normalizeReadable = (
 }
 
 /** The error as a record. It never throws, whatever `error` is. */
-export const normalizeLoggedError: typeof normalizeReadable = (...input) => {
+export const normalizeLoggedError = (
+  error: unknown,
+  logErrorPayload: boolean,
+  maskFailureMessages = false
+): NormalizedLoggedError => {
   try {
-    return normalizeReadable(...input)
+    const budget = errorBudget()
+    return normalizeReadable(
+      error,
+      { budget, logErrorPayload, maskFailureMessages },
+      0
+    )
   } catch {
     return {
       error: { message: UNSERIALIZABLE_TEXT },

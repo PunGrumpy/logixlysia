@@ -2,7 +2,7 @@ import { copyFields } from './stack'
 import {
   CIRCULAR_TEXT,
   DEPTH_TEXT,
-  readOrUnserializable,
+  readKey,
   UNSERIALIZABLE_TEXT
 } from './unserializable'
 
@@ -22,10 +22,12 @@ export const aggregatedErrors = (error: Error): unknown => {
   } catch {
     return undefined
   }
-  return readOrUnserializable(() => {
+  try {
     const { errors } = error as { errors?: unknown }
     return Array.isArray(errors) ? errors : undefined
-  })
+  } catch {
+    return UNSERIALIZABLE_TEXT
+  }
 }
 
 /**
@@ -49,7 +51,7 @@ export const firstItems = (items: unknown, budget: ItemBudget): unknown => {
   const count = Math.min(items.length, budget.left)
   budget.left -= count
   const listed = Array.from({ length: count }, (_, index) =>
-    readOrUnserializable(() => items[index])
+    readKey(items, index)
   )
   return items.length > count
     ? [...listed, `... and ${items.length - count} more`]

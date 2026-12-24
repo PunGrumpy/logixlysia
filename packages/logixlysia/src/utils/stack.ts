@@ -1,5 +1,5 @@
 import { isRecord } from './is-record'
-import { readOrUnserializable } from './unserializable'
+import { readKey } from './unserializable'
 
 type ErrorFields = Partial<Record<'message' | 'name' | 'stack', unknown>>
 
@@ -10,9 +10,8 @@ type ErrorFields = Partial<Record<'message' | 'name' | 'stack', unknown>>
  * read.
  */
 export const canReadStack = (error: ErrorFields): boolean =>
-  [() => error.name, () => error.message].every(
-    read => typeof readOrUnserializable(read) !== 'symbol'
-  )
+  typeof readKey(error, 'name') !== 'symbol' &&
+  typeof readKey(error, 'message') !== 'symbol'
 
 /**
  * The enumerable fields of `value`. Not a spread: that lists the hidden fields
@@ -24,12 +23,7 @@ export const copyFields = (value: object): Record<string, unknown> =>
   )
 
 export const readStack = (error: ErrorFields): unknown =>
-  canReadStack(error) ? error.stack : undefined
-
-const readText = (read: () => unknown): string => {
-  const value = readOrUnserializable(read)
-  return typeof value === 'string' ? value : ''
-}
+  canReadStack(error) ? readKey(error, 'stack') : undefined
 
 /** Whether a line starts as the runtime starts a frame. */
 const isFrame = (line: string): boolean => line.startsWith('    at ')
@@ -44,9 +38,11 @@ export const frameLines = (error: unknown): string[] => {
   if (!isRecord(error)) {
     return []
   }
-  const name = readText(() => error.name)
-  const message = readText(() => error.message)
-  const stack = readText(() => readStack(error))
+  const [name = '', message = '', stack = ''] = [
+    readKey(error, 'name'),
+    readKey(error, 'message'),
+    readStack(error)
+  ].map(value => (typeof value === 'string' ? value : ''))
   const lines = stack.split('\n')
   // The lines of the text that read like frames, the first one last. They are
   // compared one by one, as a search for a long line can take seconds.

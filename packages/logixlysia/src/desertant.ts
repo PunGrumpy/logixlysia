@@ -7,7 +7,7 @@ import { settlesBefore } from './utils/settles-before'
 import { canReadStack } from './utils/stack'
 import {
   CIRCULAR_TEXT,
-  readOrUnserializable,
+  readKey,
   UNSERIALIZABLE_TEXT
 } from './utils/unserializable'
 
@@ -337,9 +337,7 @@ const readIdentifier = (
   error: unknown,
   key: 'code' | 'name'
 ): string | undefined => {
-  const value = readOrUnserializable(
-    () => (error as Record<string, unknown>)[key]
-  )
+  const value = readKey(error as object, key)
   return typeof value === 'string' && IDENTIFIER_PATTERN.test(value)
     ? value
     : undefined
