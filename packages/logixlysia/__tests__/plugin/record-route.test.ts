@@ -194,6 +194,17 @@ describe('request.route', () => {
     expect(Object.keys(request)).toEqual(['method', 'url'])
   })
 
+  test('a route without a path is not reported as an empty one', async () => {
+    const memory = createMemoryTransport()
+    const app = new Elysia()
+      .use(logixlysia(config(memory)))
+      .get('', ({ query }) => query.name ?? 'ok')
+
+    await send(app, '/')
+
+    expect(requestOf(finalLine(memory, '/')).route).not.toBe('')
+  })
+
   test('a request an onRequest hook answers has no route', async () => {
     const memory = createMemoryTransport()
     const app = new Elysia()

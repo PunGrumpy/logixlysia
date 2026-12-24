@@ -1,5 +1,6 @@
 import { describe, expect, mock, test } from 'bun:test'
 import { Elysia } from 'elysia'
+import type { AnyElysia } from 'elysia'
 import { logixlysia } from '../../src'
 import { awaitOpen } from '../_helpers/await-open'
 import { websocketCapability } from '../_helpers/elysia'
@@ -181,6 +182,30 @@ describe('the HTTP line of a WebSocket upgrade', () => {
       expect(lines.map(call => (call[2] as LineMeta).status)).toEqual([
         101, 200
       ])
+    } finally {
+      await app.stop()
+    }
+  })
+
+  test('an app that upgrades in a hook before the plugin gets its answer', async () => {
+    const transport = createTransport()
+    const answers: unknown[] = []
+    const app: AnyElysia = new Elysia({ aot: false })
+      .use(websocketCapability())
+      .onRequest(({ request }) => {
+        answers.push(app.server?.upgrade(request, { data: {} }))
+        return 'upgraded'
+      })
+      .use(loggerFor(transport))
+      .ws('/ws', echo)
+      .listen(0)
+
+    try {
+      await openAndClose(portOf(app), '/ws')
+      const { meta } = await waitForLine(transport, '/ws')
+
+      expect(answers).toEqual([true])
+      expect(meta.status).toBe(101)
     } finally {
       await app.stop()
     }
