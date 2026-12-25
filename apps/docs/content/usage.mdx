@@ -60,7 +60,31 @@ import { logging } from './logging'
 export const users = new Elysia().use(logging).get('/users', () => [])
 ```
 
-On a compiled app (Elysia's default, `aot: true`) with the plugin mounted through `.use()`, the request boundary is app-wide: every request of the application gets an access line, routes on parent apps included. With `aot: false`, or with the plugin mounted inside `group()` or `guard()`, only the routes its hooks reach get an access line, so mount it on the root app. The `log` context is app-wide too, so an app that mounts the plugin through a shared setup plugin gets `log` in its handlers. A route on a module that mounts its own instance gets that instance's `log`, unless the app used the plugin before it mounted the module; any other route gets the `log` of the first instance mounted.
+On a compiled app (Elysia's default, `aot: true`) with the plugin mounted through `.use()`, the request boundary is app-wide: every request of the application gets an access line, routes on parent apps included. With `aot: false`, or with the plugin mounted inside `group()` or `guard()`, only the routes its hooks reach get an access line, so mount it on the root app. The `log` context is app-wide too. A route on a module that mounts its own instance gets that instance's `log`, unless the app used the plugin before it mounted the module; any other route gets the `log` of the first instance mounted.
+
+### Through a setup plugin
+
+An app can also mount the plugin inside a setup plugin that it shares between its modules:
+
+```ts
+import { Elysia } from 'elysia'
+import logixlysia from 'logixlysia'
+
+const setup = new Elysia({ name: 'setup' }).use(logixlysia())
+
+const app = new Elysia()
+  .use(setup)
+  .get('/', ({ log }) => {
+    log.info('Saying hello')
+    return 'Hello World'
+  })
+```
+
+Handlers get `log`, every request of the app gets an access line, and the app gives the answers it gives without Logixlysia. Elysia runs fewer of the plugin's hooks for these routes, so a line can show less than with the plugin on the app itself:
+
+- With `aot: false`, or with the setup plugin inside `group()` or `guard()`, there is no access line, only what your handlers log.
+- The line of a path without a route, or of a body that does not parse, has its status and no message.
+- On Elysia 1.x, [Formatting](/docs/features/formatting) names the files and generators whose failure the line does not show, and [Request ID](/docs/features/request-id#responses-you-build-yourself) the answers that do not get their own id.
 
 ## Request context
 

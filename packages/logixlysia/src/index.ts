@@ -535,7 +535,7 @@ const readyLater = async (
 const isDynamic = ({ context }: Pick<SharedRequest, 'context'>): boolean =>
   context?.status !== undefined && context.error === context.status
 
-/** Lets the wrap see later what Elysia made the answer of. */
+/** Lets the wrap see later what Elysia made the answer of, or what failed. */
 const keepContext = (
   { shared }: RequestRecord,
   { context }: Pick<SharedRequest, 'context'>,
@@ -817,6 +817,33 @@ const liveStreamBody = (
  */
 const isIterated = (response: unknown): boolean =>
   !(response instanceof Response) || response.headers.has('transfer-encoding')
+
+/**
+ * Whether the iterator we follow is the body being sent. A recorded error means
+ * Elysia failed to build the stream after its first pull and answered with an
+ * error response instead. Bun makes the signal of a request when it is asked
+ * for, which most requests can do without.
+ */
+const isBodyPulled = (
+  request: Request,
+  { error, phase, streamPulled }: RequestRecord
+): boolean =>
+  phase === 'streaming' &&
+  streamPulled &&
+  error === undefined &&
+  !request.signal.aborted
+
+/**
+ * Whether Elysia streams an iterator that no hook of ours saw, as in an app that
+ * mounts the plugin through a setup plugin. Only then is this header in `set`.
+ */
+const isUnseenStream = (
+  { error, shared }: RequestRecord,
+  answered: unknown
+): boolean =>
+  answered === UNSEEN &&
+  error === undefined &&
+  Reflect.has(shared.set?.headers ?? {}, 'transfer-encoding')
 
 /** Whether what a handler returned belongs in `storedEvents`. */
 const isStoredEvents = (
@@ -1505,9 +1532,11 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     request: Request,
     record: RequestRecord,
     set: ResponseSet,
-    route: unknown
+    route: unknown,
+    { context }: Pick<SharedRequest, 'context'>
   ): RequestScopedLogger => {
     rememberRoute(record, route)
+    keepContext(record, { context }, UNSEEN)
     return openLogger(request, record, set)
   }
 
@@ -1577,6 +1606,16 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     return hasFailed ? { error } : undefined
   }
 
+  /** For a route behind a setup plugin, which our error hook does not reach. */
+  const keepFailure = (request: Request, record: RequestRecord): void => {
+    const { shared } = record
+    const { context, routeRecord } = shared
+    const failure =
+      context && !routeRecord ? failureIn(shared, { context }) : undefined
+    if (failure && !isLoggedFailure(request, failure.error)) {
+      keepError(record, failure.error)
+    }
+  }
 
   const exitRequestScope = ({ shared }: RequestRecord): void => {
     if (useAsyncLocalStorage) {
@@ -2082,18 +2121,13 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
           finishRequest(request, record, SERVER_ERROR_STATUS)
           throw error
         }
+        keepFailure(request, record)
         record.shared.context = undefined
         // The runtime neither reads nor cancels the body of a HEAD response, so
         // waiting for its end would leave the request without a line. Bun 1.3
         // does the same once the client has left.
         const sendsBody = request.method !== 'HEAD'
-        // A recorded error means Elysia failed to build the stream after its
-        // first pull and answered with an error response instead.
-        const isPulled =
-          record.phase === 'streaming' &&
-          record.streamPulled &&
-          record.error === undefined &&
-          !request.signal.aborted
+        const isPulled = isBodyPulled(request, record)
         if (sendsBody && isPulled && isIterated(response)) {
           // The body is still being produced; the stream wrapper finishes it.
           keepAnswer(record, response)
@@ -2102,7 +2136,11 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
         // Elysia 2 hands an `sse()` body over before its first pull, and a
         // later hook can have put another body in the place of that one.
         if (sendsBody && response instanceof Response) {
-          const live = liveStreamBody(response, isPulled, answered)
+          const live = liveStreamBody(
+            response,
+            isPulled || isUnseenStream(record, answered),
+            answered
+          )
           if (live) {
             return finishWhenBodyEnds(request, record, response, live)
           }
@@ -2143,6 +2181,29 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     return wrap.wrapped
   }
 
+  // A scoped derive reaches one parent. This global one gives `log` to an app
+  // that mounts the plugin through a setup plugin. It has its own name because
+  // Elysia drops a later instance's hooks whose checksum matches a merged global
+  // hook, which would remove the per-module derive below.
+  const logPlugin = new Elysia({ name: 'Logixlysia/log' }).derive(context => {
+    const { request, route, set, store } = context
+    const record = recordOf(request, set, store)
+    return { log: routeLogger(request, record, set, route, { context }) }
+  })
+  if (scope !== 'scoped') {
+    // It would change what such an app answers on Elysia 1.x: in a route with an
+    // `afterHandle` hook all `mapResponse` hooks run, not only up to the first
+    // that answers. There the wrap goes by the `Response` alone.
+    logPlugin.onAfterHandle(context => {
+      const { request, response, responseValue, set, store } = context
+      const record = recordOf(request, set, store)
+      const handled = responseValue ?? response
+      return record.seenByWrap && ownerOf(record) === record
+        ? keepAnswered(request, record, set, handled, { context })
+        : undefined
+    })
+  }
+
   const app = new Elysia({
     detail: {
       description:
@@ -2158,17 +2219,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     .state('pino', logger.pino)
     .state('beforeTime', 0n)
     .state(INSTANCES, { [instance]: true })
-    // A scoped derive reaches one parent. This global one gives `log` to an
-    // app that mounts the plugin through a setup plugin. It has its own name
-    // because Elysia drops a later instance's hooks whose checksum matches a
-    // merged global hook, which would remove the per-module derive below.
-    .use(
-      new Elysia({ name: 'Logixlysia/log' })
-        .derive(({ request, route, set, store }) => ({
-          log: routeLogger(request, recordOf(request, set, store), set, route)
-        }))
-        .as('global')
-    )
+    .use(logPlugin.as('global'))
     .derive(({ request, set, store }) => {
       const record = recordOf(request, set, store)
       record.shared.routeRecord = record

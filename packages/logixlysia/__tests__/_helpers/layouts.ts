@@ -51,5 +51,10 @@ export const layouts: [string, (parts: Parts) => AnyElysia][] = [
       before(new Elysia())
         .use(plugin())
         .use(routes(new Elysia().use(plugin())))
+  ],
+  [
+    'setup plugin',
+    ({ before, plugin, routes }) =>
+      routes(before(new Elysia()).use(new Elysia().use(plugin())))
   ]
 ]
