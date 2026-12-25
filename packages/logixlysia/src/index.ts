@@ -83,7 +83,7 @@ import { resolveAccessLineFilter } from './sampling/access-line'
 import { elapsedMs } from './utils/duration'
 import { normalizeLoggedError } from './utils/error'
 import { catchRejection } from './utils/hook'
-import { isObject } from './utils/is-record'
+import { isObject, isResponse } from './utils/is-record'
 import { replaceMethods, watchIterator } from './utils/iterator'
 import { createErrorReporter, reportFormatError } from './utils/report'
 import { parseRequestUrlOnce } from './utils/request-url'
@@ -122,7 +122,7 @@ const resolveHandledStatus = (
     return statusResponse.code
   }
 
-  if (response instanceof Response && response.status !== DEFAULT_STATUS) {
+  if (isResponse(response) && response.status !== DEFAULT_STATUS) {
     return response.status
   }
 
@@ -162,11 +162,15 @@ const answerSeen = (
   // After an error, `responseValue` can be a Response the client never got.
   // With `aot: false` there is only `response`, the one the client got.
   const isSent = error === undefined || responseValue === undefined
-  if (isSent && answered instanceof Response) {
-    return {
-      headers: answered.headers,
-      status: status === DEFAULT_STATUS ? answered.status : status
+  try {
+    if (isSent && isResponse(answered)) {
+      return {
+        headers: answered.headers,
+        status: status === DEFAULT_STATUS ? answered.status : status
+      }
     }
+  } catch {
+    // A class of the app whose getters throw.
   }
   return { status }
 }
@@ -422,7 +426,7 @@ const dropTransferEncoding = (
 ): void => {
   if (
     process.versions.bun &&
-    returned instanceof Response &&
+    isResponse(returned) &&
     (headers instanceof Headers || Object.keys(headers ?? {}).length > 0) &&
     givenHeaders(returned).has('transfer-encoding')
   ) {
@@ -675,7 +679,7 @@ const streamFailure = (thrown: unknown): unknown =>
 
 /** `missing` is the status the server sends when it gets no `Response`. */
 const responseStatus = (response: unknown, missing: number): number =>
-  response instanceof Response ? response.status : missing
+  isResponse(response) ? response.status : missing
 
 /**
  * What `set.headers` has under a name, given in lower case. An app can assign a
@@ -760,7 +764,7 @@ const isStoredEvents = (
   returned: unknown,
   setHeaders: ResponseSet['headers']
 ): boolean => {
-  if (!(returned instanceof Response)) {
+  if (!isResponse(returned)) {
     return false
   }
   const headers = givenHeaders(returned)
@@ -782,7 +786,7 @@ const headersToMap = (
   returned: unknown,
   setHeaders: ResponseSet['headers']
 ): Headers | undefined => {
-  if (!(returned instanceof Response)) {
+  if (!isResponse(returned)) {
     return
   }
   return writtenHeader(setHeaders, 'content-type')
@@ -919,9 +923,14 @@ const observeBody = (
 
 type BodyIterator = AsyncIterator<unknown> | Iterator<unknown>
 
-/** Elysia streams whatever has a `next()`. */
-const isIterator = (value: unknown): value is BodyIterator =>
-  isObject(value) && typeof value.next === 'function'
+/** Elysia streams whatever has a `next()`. A getter of the app can throw. */
+const isIterator = (value: unknown): value is BodyIterator => {
+  try {
+    return isObject(value) && typeof value.next === 'function'
+  } catch {
+    return false
+  }
+}
 
 /**
  * Whether no other request can answer with this iterator. Elysia 2 hands the
@@ -1787,23 +1796,31 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     record.isAnswered = true
     keepRequestIdHeader(record, set)
     keepContext(record, { context }, context?.error)
-    readyAnswer(record, set, body)
-    if (body instanceof Promise) {
-      readyLater(record, set, body)
+    try {
+      readyAnswer(record, set, body)
+      if (types.isPromise(body)) {
+        readyLater(record, set, body)
+      }
+      if (!record.seenByWrap) {
+        finishReturned(request, record, set, handled)
+        return
+      }
+      if (!isIterator(body)) {
+        return
+      }
+      if (isOneTimeBody(body) && Object.isExtensible(body)) {
+        followBody(request, record, body)
+        return
+      }
+      // Not inside `status()`: Elysia sends some of these as JSON.
+      return body === handled ? followOwn(request, record, body) : undefined
+    } catch {
+      // It threw as it was read. A later hook of the app can still answer in
+      // its place.
+      if (!record.seenByWrap) {
+        finishReturned(request, record, set, undefined)
+      }
     }
-    if (!record.seenByWrap) {
-      finishReturned(request, record, set, handled)
-      return
-    }
-    if (!isIterator(body)) {
-      return
-    }
-    if (isOneTimeBody(body) && Object.isExtensible(body)) {
-      followBody(request, record, body)
-      return
-    }
-    // Not inside `status()`: Elysia sends some of these as JSON.
-    return body === handled ? followOwn(request, record, body) : undefined
   }
 
   /** Closes a request the wrap did not see with what its handler returned. */
@@ -1814,7 +1831,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     returned: unknown
   ): void => {
     scopeBody(request, record, returned)
-    if (returned instanceof Promise) {
+    if (types.isPromise(returned)) {
       handOffEarly(record, finishWhenSettled(request, record, set, returned))
       return
     }
@@ -1990,7 +2007,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
           response = await inner(request, server, shared)
           // The first hook can have given the record to another wrap's dispatch.
           answered = answeredWith(record.shared)
-          if (answered instanceof Promise) {
+          if (types.isPromise(answered)) {
             answered = await peek(answered)
           }
           response = withRequestIdHeader(record, answered, response, stamped)
