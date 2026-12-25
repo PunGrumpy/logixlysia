@@ -254,6 +254,15 @@ const chooseRequestId = (
   return choice
 }
 
+/** The id in `set.headers`, which can be a `Headers` of the app. */
+const heldRequestId = (
+  headers: ResponseSet['headers'] | Headers | undefined,
+  { header }: ChosenRequestId
+): number | string | undefined =>
+  headers instanceof Headers
+    ? (headers.get(header) ?? undefined)
+    : headers?.[header]
+
 /** On a copy, because an app may assign one object from every request. */
 const withRequestId = (
   headers: ResponseSet['headers'],
@@ -275,10 +284,23 @@ const withRequestId = (
 }
 
 /**
- * The dispatch whose request id a headers object shows. One that hides an id
- * has no entry: no app hides its own, so the id is that of a request.
+ * The request ids that a headers object shows, all of one dispatch. One that
+ * hides an id has no entry: no app hides its own, so the id is that of a
+ * request.
  */
-const idHolders = new WeakMap<ResponseSet['headers'], ResponseSet>()
+const shownIds = new WeakMap<
+  ResponseSet['headers'],
+  SharedRequest['requestIds']
+>()
+
+/** Those of another dispatch, when the app shares the object. */
+const idsLeftIn = (
+  headers: ResponseSet['headers'],
+  { requestIds }: SharedRequest
+): SharedRequest['requestIds'] => {
+  const ids = shownIds.get(headers)
+  return ids === requestIds ? undefined : ids
+}
 
 /**
  * Puts the request id on `set.headers` as the request starts. In place, because
@@ -288,24 +310,25 @@ const idHolders = new WeakMap<ResponseSet['headers'], ResponseSet>()
  * to it fails as it does without the plugin.
  */
 const addRequestIdHeader = (
+  shared: SharedRequest,
   set: ResponseSet,
   choice: ChosenRequestId
 ): void => {
   const { headers } = set
   const { header, id, isStamped } = choice
   const written = headers?.[header]
-  if (written === id) {
+  const left = idsLeftIn(headers, shared)
+  if (left) {
+    shared.leftover = headers
+  } else if (written === id) {
     return
   }
   const names = Object.keys(headers ?? {})
   const isShown = !isStamped || names.length > 0
-  const isLeftover = (idHolders.get(headers) ?? set) !== set
-  if (isLeftover) {
-    choice.leftover = written
-  }
   if (
     headers &&
-    (written === undefined || (names.includes(header) && !isLeftover)) &&
+    !left &&
+    (written === undefined || names.includes(header)) &&
     !(headers instanceof Headers) &&
     Reflect.defineProperty(headers, header, {
       configurable: true,
@@ -315,11 +338,16 @@ const addRequestIdHeader = (
     })
   ) {
     if (isShown) {
-      idHolders.set(headers, set)
+      shownIds.set(headers, shared.requestIds)
     }
     return
   }
   const copy = withRequestId(headers, choice, id)
+  for (const { header: name } of left ?? []) {
+    if (name !== header) {
+      Reflect.deleteProperty(copy, name)
+    }
+  }
   Reflect.set(
     set,
     'headers',
@@ -359,6 +387,27 @@ const isMadeAnew = (answered: unknown): boolean =>
     isIterator(answered))
 
 /**
+ * Whether an answer shows the id of an earlier request, out of a headers object
+ * that the requests of the app share. A hook of ours may not have seen a handler
+ * assign that object, or a copy of it.
+ */
+const showsOldId = (
+  { requestId, shared }: RequestRecord,
+  written: string
+): boolean => {
+  const { set } = shared
+  if (!requestId || !set) {
+    return false
+  }
+  const { headers } = set
+  const old = heldRequestId(
+    idsLeftIn(headers, shared) ? headers : shared.leftover,
+    requestId
+  )
+  return old !== undefined && written === `${old}`
+}
+
+/**
  * Puts the request id on the response when `set.headers` hides it. With a header
  * in there Elysia builds each `Response` of the app anew. The new one has no
  * content type if the app gave none, forgets where a part of a file ends, and
@@ -372,13 +421,14 @@ const isMadeAnew = (answered: unknown): boolean =>
  * sent again, or the app got it from its own `handle()`.
  */
 const withRequestIdHeader = (
-  { requestId, setHeaders }: RequestRecord,
+  record: RequestRecord,
   answered: unknown,
   response: unknown,
   stamped: WeakSet<object>
 ): unknown => {
-  const id = requestId && setHeaders?.[requestId.header]
-  if (!requestId || id === undefined || !(response instanceof Response)) {
+  const { requestId, setHeaders } = record
+  const id = requestId && heldRequestId(setHeaders, requestId)
+  if (!requestId || id === undefined || !isResponse(response)) {
     return response
   }
   const { header } = requestId
@@ -393,9 +443,10 @@ const withRequestIdHeader = (
     }
     // What Elysia builds from a stamped one has the id of an earlier request.
     if (!stamped.has(answered as object)) {
-      if (response.headers.has(header)) {
+      const written = response.headers.get(header)
+      if (written !== null && !showsOldId(record, written)) {
         // Elysia wrote it there, when `set.headers` shows it.
-        if (response.headers.get(header) === `${id}`) {
+        if (written === `${id}`) {
           stamped.add(response)
         }
         return response
@@ -434,6 +485,21 @@ const dropTransferEncoding = (
   }
 }
 
+/** Shows a hidden id, so that Elysia builds a `Response` with it. */
+const showRequestId = (
+  { requestIds }: SharedRequest,
+  { headers }: ResponseSet,
+  { header }: ChosenRequestId
+): void => {
+  if (
+    !Object.keys(headers).includes(header) &&
+    Object.hasOwn(headers, header)
+  ) {
+    Reflect.defineProperty(headers, header, { enumerable: true })
+    shownIds.set(headers, requestIds)
+  }
+}
+
 /** Readies what a handler returned for Elysia and for the wrap. */
 const readyAnswer = (
   { requestId, shared }: RequestRecord,
@@ -442,6 +508,10 @@ const readyAnswer = (
 ): void => {
   if (requestId) {
     dropTransferEncoding(set, returned)
+    if (isResponse(returned) && !(returned instanceof Response)) {
+      // A server cannot send every one of these, but Elysia can read them.
+      showRequestId(shared, set, requestId)
+    }
   }
   if (shared.wrapper && isStoredEvents(returned, set.headers)) {
     storedEvents.add(returned as Response)
@@ -620,41 +690,30 @@ const rememberRoute = ({ shared }: RequestRecord, route: unknown): void => {
 }
 
 /**
- * Puts the request id on the headers object a handler assigned over the one
- * the id was written to, if the handler gave it none, and shows the id in one
- * that got another header. The id is the one in the old object, where the
- * handler can have changed or removed it.
+ * Puts the request ids on the headers object a handler assigned over the one
+ * they were written to, each if the handler gave it none, and shows the one of
+ * the instance in an object that got another header. The ids are those in the
+ * old object, where the handler can have changed or removed them.
  */
 const keepRequestIdHeader = (record: RequestRecord, set: ResponseSet): void => {
-  const { requestId, setHeaders } = record
-  if (!requestId) {
-    return
-  }
-  const { header } = requestId
-  if (setHeaders !== set.headers) {
-    const id =
-      setHeaders instanceof Headers
-        ? (setHeaders.get(header) ?? undefined)
-        : setHeaders?.[header]
-    const given = writtenHeader(set.headers, header.toLowerCase())
-    const isGiven =
-      (given ?? requestId.leftover) !== requestId.leftover &&
-      !idHolders.has(set.headers)
-    if (id !== undefined && !isGiven) {
-      Reflect.set(set, 'headers', withRequestId(set.headers, requestId, id))
+  const { requestId, setHeaders, shared } = record
+  const { headers } = set
+  if (setHeaders === headers) {
+    if (requestId && Object.keys(headers).length > 0) {
+      showRequestId(shared, set, requestId)
     }
-    record.setHeaders = set.headers
     return
   }
-  const names = Object.keys(setHeaders)
-  if (
-    names.length > 0 &&
-    !names.includes(header) &&
-    Object.hasOwn(setHeaders, header)
-  ) {
-    Reflect.defineProperty(setHeaders, header, { enumerable: true })
-    idHolders.set(setHeaders, set)
+  const isHeld = shownIds.has(headers)
+  for (const choice of shared.requestIds ?? []) {
+    const id = heldRequestId(setHeaders, choice)
+    const given = writtenHeader(headers, choice.header.toLowerCase())
+    const old = heldRequestId(shared.leftover, choice)
+    if (id !== undefined && (isHeld || (given ?? old) === old)) {
+      Reflect.set(set, 'headers', withRequestId(set.headers, choice, id))
+    }
   }
+  record.setHeaders = set.headers
 }
 
 /**
@@ -1404,14 +1463,19 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
         ? findRequestId(record.shared, requestIdConfig)
         : chooseRequestId(request, record.shared, requestIdConfig))
     if (choice) {
-      // The answer to an upgrade gets its headers from `set` alone.
-      choice.isStamped ||= record.seenByWrap && !request.headers.has('upgrade')
+      // The answer to an upgrade gets its headers from `set` alone. Outside Bun
+      // Elysia 1.x adds a length to the one for a HEAD request, which fails and
+      // ends the process when it did not build that answer itself.
+      choice.isStamped ||=
+        record.seenByWrap &&
+        !request.headers.has('upgrade') &&
+        (process.versions.bun !== undefined || request.method !== 'HEAD')
       record.requestId = choice
       contextStore.pinContext(record, { requestId: choice.id })
       if (!isForLine) {
         // Set at the start: a short-circuited request never reaches the later
         // hooks, and the wrap runs after the Response exists.
-        addRequestIdHeader(set, choice)
+        addRequestIdHeader(record.shared, set, choice)
       }
     }
     record.setHeaders = set.headers

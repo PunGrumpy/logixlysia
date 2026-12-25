@@ -21,11 +21,6 @@ export interface ChosenRequestId {
    * counts as empty for Elysia.
    */
   isStamped: boolean
-  /**
-   * The id of an earlier request that a headers object of the app shows. A
-   * handler can assign a copy of that object.
-   */
-  leftover?: number | string
 }
 
 /** What one plugin instance keeps for a dispatch. */
@@ -89,6 +84,11 @@ export interface SharedRequest {
    * that was thrown would otherwise keep what keeps it.
    */
   lastError?: unknown
+  /**
+   * A headers object of the app that shows the ids of an earlier request. A
+   * handler can assign a copy of it, or build a `Response` from it.
+   */
+  leftover?: ResponseSet['headers']
   /** The one of the same Request that went on when a wrap started this one. */
   outer?: SharedRequest
   /** The instance that writes the line. */
@@ -126,8 +126,9 @@ const overlaps = new AsyncLocalStorage<{
 }>()
 
 /**
- * Without `answer`, `inners` and `lastError`, which few requests need. On Bun an
- * object of 18 fields takes 160 bytes, and one with a single field more 224.
+ * Without `answer`, `inners`, `lastError` and `leftover`, which few requests
+ * need. On Bun an object of 18 fields takes 160 bytes, and one with a single
+ * field more 224.
  */
 const createShared = (outer?: SharedRequest): SharedRequest => ({
   callerLogger: undefined,

@@ -37,13 +37,15 @@ const EMPTY_SIZE = sizeOf?.(new Response(null)) ?? 0
 /**
  * Whether Bun surely has bytes of the body of `response`: the text it was made
  * of or, before 1.4, what came in so far of a stream. It counts them in the
- * size of the object, next to the two texts asked for first. A print can tell
- * every kind of body, but takes a hundred times longer.
+ * size of the object, next to the two texts asked for first and the fields that
+ * an app added. A print can tell every kind of body, but takes a hundred times
+ * longer.
  */
 const holdsBytes = (response: Response): boolean =>
   sizeOf !== undefined &&
   !(response.url || response.statusText) &&
-  sizeOf(response) > EMPTY_SIZE
+  sizeOf(response) > EMPTY_SIZE &&
+  Reflect.ownKeys(response).length === 0
 
 /** Responses that hold no stored body. They never get one later. */
 const unstored = new WeakSet<Response>()
@@ -80,6 +82,11 @@ export const bodyOf = (response: Response): 'none' | 'stored' | 'stream' => {
   if (holdsStoredBody(response)) {
     return 'stored'
   }
+  if ('_toNodeResponse' in response) {
+    // `@elysiajs/node` made it, for one request. It forgets the length of what
+    // it sends once `body` was read.
+    return 'stream'
+  }
   const body = response.body as NodeStream | null
   return body === null || (isReadable(body) === false && !isErrored(body))
     ? 'none'
@@ -93,12 +100,18 @@ export const isBodiless = (response: Response): boolean =>
 /**
  * The headers the app gave a `Response`, read off another one. Reading its own,
  * or printing it, makes Bun write the type of a file or a Blob there, and
- * Elysia prefers that to the type in `set.headers`.
+ * Elysia prefers that to the type in `set.headers`. Of an object with fields or
+ * a class of the app, Bun reads them for the copy too, so nothing can tell.
  */
-export const givenHeaders = (response: Response): Headers =>
-  process.versions.bun && !holdsBytes(response)
+export const givenHeaders = (response: Response): Headers => {
+  if (!process.versions.bun || holdsBytes(response)) {
+    return response.headers
+  }
+  return Object.getPrototypeOf(response) === Response.prototype &&
+    Reflect.ownKeys(response).length === 0
     ? new Response(null, response).headers
-    : response.headers
+    : new Headers()
+}
 
 /** An answered `Bun.file()` or `file()`. */
 const fileOf = (

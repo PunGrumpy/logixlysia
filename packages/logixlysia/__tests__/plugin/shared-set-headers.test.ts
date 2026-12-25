@@ -3,6 +3,7 @@ import { Elysia, status } from 'elysia'
 import type { AnyElysia } from 'elysia'
 import { logixlysia } from '../../src'
 import { createMemoryTransport } from '../../src/testing'
+import { isElysia2 } from '../_helpers/elysia'
 import { layouts } from '../_helpers/layouts'
 import { seededRandom } from '../_helpers/seeded'
 import { sleep } from '../_helpers/sleep'
@@ -343,5 +344,96 @@ test.each(layouts)(
     )
 
     expect(ids).toEqual(['a DENY', 'b DENY', 'c DENY', 'd DENY'])
+  }
+)
+
+// On Elysia 1.x no wrap of the plugin sees the answers of the others.
+const wrapped = layouts.filter(
+  ([layout]) => isElysia2 || !['aot: false', 'group', 'guard'].includes(layout)
+)
+
+test.each(wrapped)(
+  'a Response built from the object that requests share has its own id (%s)',
+  async (_layout, build) => {
+    const shared = { 'x-frame-options': 'DENY' }
+    const { plugin } = memoryPlugin()
+    const app = build({
+      before: assigning(shared),
+      plugin,
+      routes: module =>
+        module
+          .get('/returned', () => new Response('ok', { headers: shared }))
+          .get('/thrown', () => {
+            throw new Response('ok', { headers: shared })
+          })
+          .get(
+            '/own',
+            () => new Response('ok', { headers: { 'x-request-id': 'mine' } })
+          )
+    })
+
+    const ids = await Array.fromAsync(
+      ['returned', 'thrown', 'returned', 'thrown', 'own'],
+      async (path, index) => {
+        const { headers } = await app.handle(
+          new Request(`http://localhost/${path}`, {
+            headers: { 'x-request-id': `id-${index}` }
+          })
+        )
+        return headers.get('x-request-id')
+      }
+    )
+
+    expect(ids).toEqual(['id-0', 'id-1', 'id-2', 'id-3', 'mine'])
+  }
+)
+
+test.each([{}, { aot: false }])(
+  'modules that name the id differently leave none of an earlier request (%j)',
+  async options => {
+    const shared = { 'x-frame-options': 'DENY' }
+    const moduleWith = (header: string): AnyElysia =>
+      new Elysia()
+        .use(
+          logixlysia({
+            config: {
+              requestId: { header },
+              transports: [createMemoryTransport()],
+              useTransportsOnly: true
+            }
+          })
+        )
+        .get(`/${header}`, () => 'ok')
+        .get(`/${header}/copy`, ({ set }) => {
+          set.headers = { ...shared, 'cache-control': 'no-store' }
+          return 'ok'
+        })
+    const app = assigning(shared)(new Elysia(options))
+      .use(moduleWith('x-first'))
+      .use(moduleWith('x-second'))
+
+    const ids = await Array.fromAsync(
+      [
+        ['x-second', 'a'],
+        ['x-first', 'b'],
+        ['x-second/copy', 'c'],
+        ['x-second', 'a']
+      ],
+      async ([path, first], index) => {
+        const { headers } = await app.handle(
+          new Request(`http://localhost/${path}`, {
+            headers: { 'x-first': first ?? '', 'x-second': `${index}` }
+          })
+        )
+        return [headers.get('x-first'), headers.get('x-second')]
+      }
+    )
+
+    expect(ids).toEqual([
+      ['a', '0'],
+      ['b', null],
+      ['c', '2'],
+      ['a', '3']
+    ])
   }
 )

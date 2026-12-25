@@ -24,6 +24,17 @@ const BODIES: Record<string, () => BodyInit> = {
 }
 const names = Object.keys(BODIES)
 
+class Page extends Response {}
+
+/** An app can send more than a plain `Response`. */
+const MADE: Record<string, (body?: BodyInit) => Response> = {
+  'a Response': body => new Response(body),
+  'a Response with a field': body =>
+    Object.assign(new Response(body), { kind: 'page' }),
+  'one of a subclass': body => new Page(body)
+}
+const makers = Object.keys(MADE)
+
 /** The ways an app can give the type, next to a `Response` without one. */
 const TYPED: Record<string, () => object> = {
   'a Headers': () => new Headers({ 'content-type': 'application/pdf' }),
@@ -51,29 +62,38 @@ afterAll(async () => {
 const routesOf =
   (setHeaders?: () => object) =>
   (app: AnyElysia): AnyElysia =>
-    app.get('/:body', ({ params, set }) => {
+    app.get('/:maker/:body', ({ params, set }) => {
       if (setHeaders) {
         Object.assign(set, { headers: setHeaders() })
       }
-      return new Response(BODIES[names[Number(params.body)] ?? '']?.())
+      const make = MADE[makers[Number(params.maker)] ?? '']
+      return make?.(BODIES[names[Number(params.body)] ?? '']?.())
     })
 
 /** The type and the text a client gets of every body. */
-const answersOf = async (app: AnyElysia, methods = ['GET', 'HEAD']) => {
+const answersOf = async (
+  app: AnyElysia,
+  { made = ['a Response'], methods = ['GET', 'HEAD'] } = {}
+) => {
   app.listen(0)
   try {
     return await Promise.all(
-      names.flatMap((name, index) =>
-        methods.map(async method => {
-          const url = new URL(`/${index}`, app.server?.url)
-          const response = await fetch(url, { method })
-          return {
-            body: await response.text(),
-            request: `${method} ${name}`,
-            status: response.status,
-            type: response.headers.get('content-type')
-          }
-        })
+      made.flatMap(maker =>
+        names.flatMap((name, index) =>
+          methods.map(async method => {
+            const url = `/${makers.indexOf(maker)}/${index}`
+            const response = await fetch(new URL(url, app.server?.url), {
+              method
+            })
+            return {
+              body: await response.text(),
+              maker,
+              request: `${method} ${name}`,
+              status: response.status,
+              type: response.headers.get('content-type')
+            }
+          })
+        )
       )
     )
   } finally {
@@ -106,8 +126,14 @@ test.each(
   async (_way, _option, _layout, build, setHeaders, config) => {
     const start = (plugin: () => AnyElysia) =>
       build({ before: app => app, plugin, routes: routesOf(setHeaders) })
-    const answers = await answersOf(start(withPlugin(config)))
-    expect(answers).toEqual(await answersOf(start(() => new Elysia())))
+    const asked = { made: makers }
+    const answers = await answersOf(start(withPlugin(config)), asked)
+    expect(answers).toEqual(
+      await answersOf(
+        start(() => new Elysia()),
+        asked
+      )
+    )
     expect(answers.map(({ type }) => type)).toContain('application/pdf')
   }
 )
@@ -125,10 +151,11 @@ test.each(
     const start = (plugin: () => AnyElysia) =>
       build({ before: app => app, plugin, routes: routesOf() })
     // Bun 1.4 gives a HEAD the type of the GET only once the headers were read.
-    expect(await answersOf(start(withPlugin({})), ['GET'])).toEqual(
+    const asked = { methods: ['GET'] }
+    expect(await answersOf(start(withPlugin({})), asked)).toEqual(
       await answersOf(
         start(() => new Elysia()),
-        ['GET']
+        asked
       )
     )
   }
@@ -141,7 +168,7 @@ test.each(layouts)(
   async (_layout, build) => {
     const plugin = withPlugin({ requestId: true })
     const app = build({ before: bare => bare, plugin, routes: routesOf() })
-    const answers = await answersOf(app, ['GET'])
+    const answers = await answersOf(app, { methods: ['GET'] })
     const typeOf = (name: string) =>
       answers.find(({ request }) => request === `GET ${name}`)?.type
 

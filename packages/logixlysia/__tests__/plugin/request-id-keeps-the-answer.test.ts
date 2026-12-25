@@ -142,6 +142,10 @@ const SENDERS: Record<
   onRequest: (app, response) => app.onRequest(() => response).get('/', () => '')
 }
 
+class Login extends Response {
+  readonly kind = 'login'
+}
+
 /** The hooks that can answer in the place of what a handler returned. */
 const REPLACERS: Record<
   string,
@@ -215,8 +219,19 @@ const answersOf = (app: AnyElysia) =>
     })
   )
 
-/** What another plugin wrote into `set.headers`. */
-const OTHER_HEADERS = [{}, { 'access-control-allow-origin': '*' }]
+const CORS = { 'access-control-allow-origin': '*' }
+
+/**
+ * Each layout with what another plugin wrote into `set.headers`. Next to that
+ * Elysia makes a `Response` anew, and on Elysia 1.x no hook of a plugin that
+ * comes in a setup plugin sees what of.
+ */
+const nextToOthers = (table: typeof layouts) =>
+  table.flatMap(([layout, build]) =>
+    (layout === 'setup plugin' && !isElysia2 ? [{}] : [{}, CORS]).map(
+      others => [layout, others, build] as const
+    )
+  )
 
 describe('with a request id the client gets the answer of the app', () => {
   let consoleSpy: ReturnType<typeof spyConsole>
@@ -259,11 +274,7 @@ describe('with a request id the client gets the answer of the app', () => {
     }
   })
 
-  test.each(
-    wrapped.flatMap(([layout, build]) =>
-      OTHER_HEADERS.map(others => [layout, others, build] as const)
-    )
-  )(
+  test.each(nextToOthers(wrapped))(
     'from another route of the app, %s, next to %j',
     async (_layout, others, build) => {
       const start = (plugin: () => AnyElysia) => {
@@ -282,7 +293,7 @@ describe('with a request id the client gets the answer of the app', () => {
       // Next to another header Elysia alone reads a proxied image as text, and
       // drops the type of a file.
       const isIntact = ({ name }: { name: string }) =>
-        Object.keys(others).length === 0 ||
+        others !== CORS ||
         !/a proxied image$|a Response over a file$/u.test(name)
       try {
         const expected = await answersOf(bare)
@@ -302,9 +313,9 @@ describe('with a request id the client gets the answer of the app', () => {
   )
 
   test.each(
-    wrapped.flatMap(([layout, build]) =>
-      Object.entries(RELAYS).flatMap(([hook, add]) =>
-        OTHER_HEADERS.map(others => [hook, layout, others, build, add] as const)
+    nextToOthers(wrapped).flatMap(([layout, others, build]) =>
+      Object.entries(RELAYS).map(
+        ([hook, add]) => [hook, layout, others, build, add] as const
       )
     )
   )(
@@ -385,51 +396,50 @@ describe('with a request id the client gets the answer of the app', () => {
 
   // Elysia builds the response anew where it skips the wrap, and everywhere
   // once another plugin has set a header.
-  test.each(
-    layouts.flatMap(([layout, build]) =>
-      OTHER_HEADERS.map(others => [layout, others, build] as const)
-    )
-  )('a proxied image, %s, next to %j', async (_layout, others, build) => {
-    const app = build({
-      before: outer =>
-        outer.onRequest(({ set }) => {
-          Object.assign(set.headers, others)
-        }),
-      plugin: createPlugin().plugin,
-      routes: routes =>
-        routes
-          .onBeforeHandle(async ({ path: route }) =>
-            route === '/before-handle' ? await proxied() : undefined
-          )
-          .get('/before-handle', () => '')
-          // Elysia does not see that this one gives a promise.
-          .get('/branch', ({ query }) => (query.none ? 'none' : proxied()))
-          .get('/handler', proxied)
-          .get('/status', async () => status(200, await proxied()))
-          .mount('/mounted', proxied)
-    }).listen(0)
-    try {
-      const answers = await Promise.all(
-        ['/handler', '/before-handle', '/branch', '/status', '/mounted'].map(
-          async route => {
-            const response = await fetch(new URL(route, app.server?.url), {
-              headers: { 'x-request-id': 'r1' }
-            })
-            return {
-              body: await response.bytes(),
-              id: response.headers.get('x-request-id'),
-              type: response.headers.get('content-type')
+  test.each(nextToOthers(layouts))(
+    'a proxied image, %s, next to %j',
+    async (_layout, others, build) => {
+      const app = build({
+        before: outer =>
+          outer.onRequest(({ set }) => {
+            Object.assign(set.headers, others)
+          }),
+        plugin: createPlugin().plugin,
+        routes: routes =>
+          routes
+            .onBeforeHandle(async ({ path: route }) =>
+              route === '/before-handle' ? await proxied() : undefined
+            )
+            .get('/before-handle', () => '')
+            // Elysia does not see that this one gives a promise.
+            .get('/branch', ({ query }) => (query.none ? 'none' : proxied()))
+            .get('/handler', proxied)
+            .get('/status', async () => status(200, await proxied()))
+            .mount('/mounted', proxied)
+      }).listen(0)
+      try {
+        const answers = await Promise.all(
+          ['/handler', '/before-handle', '/branch', '/status', '/mounted'].map(
+            async route => {
+              const response = await fetch(new URL(route, app.server?.url), {
+                headers: { 'x-request-id': 'r1' }
+              })
+              return {
+                body: await response.bytes(),
+                id: response.headers.get('x-request-id'),
+                type: response.headers.get('content-type')
+              }
             }
-          }
+          )
         )
-      )
-      expect(answers).toEqual(
-        answers.map(() => ({ body: IMAGE, id: 'r1', type: 'image/png' }))
-      )
-    } finally {
-      await app.stop(true)
+        expect(answers).toEqual(
+          answers.map(() => ({ body: IMAGE, id: 'r1', type: 'image/png' }))
+        )
+      } finally {
+        await app.stop(true)
+      }
     }
-  })
+  )
 
   describe('one Response that the app sends for every request', () => {
     const ids = ['a', 'b', 'c']
@@ -464,20 +474,35 @@ describe('with a request id the client gets the answer of the app', () => {
       }
     })
 
+    /** An answer without a body, as an app can keep it. */
+    const KEPT: Record<string, (init: ResponseInit) => Response> = {
+      'a Response': init => new Response(null, init),
+      'a Response with a field': init =>
+        Object.assign(new Response(null, init), { kind: 'login' }),
+      'one of a class with a field': init => new Login(null, init)
+    }
+
     test.each(
       wrapped.flatMap(([layout, build]) =>
         Object.entries(SENDERS).flatMap(([place, routes]) =>
-          [302, 200].map(sent => [place, sent, layout, build, routes] as const)
+          Object.entries(KEPT).flatMap(([kind, make]) =>
+            [302, 200].map(sent => ({
+              build,
+              kind,
+              layout,
+              make,
+              place,
+              routes,
+              sent
+            }))
+          )
         )
       )
     )(
-      'from %s with status %d, for a HEAD and next to another header too, %s',
-      async (place, sent, _layout, build, routes) => {
+      '$kind from $place with status $sent, for a HEAD and next to another header too, $layout',
+      async ({ build, make, place, routes, sent }) => {
         // A text can be used up, and `Response.redirect()` has one in Bun 1.3.
-        const redirect = new Response(null, {
-          headers: { location: '/login' },
-          status: sent
-        })
+        const redirect = make({ headers: { location: '/login' }, status: sent })
         const { pick } = seededRandom(1)
         const app = build({
           before: outer =>
