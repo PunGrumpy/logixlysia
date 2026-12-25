@@ -58,6 +58,10 @@ export interface SharedRequest {
   /** What its hooks get. Elysia keeps in there what it makes the answer of. */
   context?: { readonly error?: unknown; readonly responseValue?: unknown }
   /**
+   * Its `error` when the handler had answered, which can be a field of the app.
+   */
+  contextError?: unknown
+  /**
    * Those of the same Request that started while this went on: the last one of
    * each app, under every instance on that app.
    */
@@ -107,6 +111,7 @@ const createShared = (outer?: SharedRequest): SharedRequest => ({
   answer: undefined,
   callerLogger: undefined,
   context: undefined,
+  contextError: undefined,
   inners: undefined,
   instances: undefined,
   isDiscarded: false,

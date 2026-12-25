@@ -283,9 +283,9 @@ const addRequestIdHeader = (
 const UNSEEN = Symbol('unseen')
 
 /** What Elysia made the answer of, out of the `status()` it can be in. */
-const answeredWith = ({ context }: SharedRequest): unknown =>
+const answeredWith = ({ context, contextError }: SharedRequest): unknown =>
   // The answer to an error is not in there.
-  context === undefined || context.error !== undefined
+  context === undefined || context.error !== contextError
     ? UNSEEN
     : unwrapStatus(context.responseValue)
 
@@ -416,10 +416,12 @@ const readyLater = async (
 /** Lets the wrap see later what Elysia made the answer of. */
 const keepContext = (
   { shared }: RequestRecord,
-  { context }: Pick<SharedRequest, 'context'>
+  { context }: Pick<SharedRequest, 'context'>,
+  contextError: unknown
 ): void => {
   if (shared.wrapper) {
     shared.context = context
+    shared.contextError = contextError
   }
 }
 
@@ -452,6 +454,8 @@ interface RequestRecord extends InstanceRecord {
   finalFlush: 'due' | 'waiting' | 'started'
   /** The app logged through this instance during the request. */
   hasOwnLines: boolean
+  /** A hook of this instance saw what the handler returned. */
+  isAnswered: boolean
   lateFlushQueued: boolean
   log?: RequestScopedLogger
   /** The promise a handler returned unawaited; the line waits for it. */
@@ -995,6 +999,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       finalFlush: 'due',
       finish: finishRequest,
       hasOwnLines: false,
+      isAnswered: false,
       lateFlushQueued: false,
       log: undefined,
       phase: 'open',
@@ -1361,6 +1366,24 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
 
   const useAsyncLocalStorage = options.config?.useAsyncLocalStorage === true
   recordStorageMode(useAsyncLocalStorage)
+  const scope = parentScope()
+  /**
+   * What a request failed with, boxed, as its last hook can tell. An app can
+   * have an `error` of its own in there. Elysia 1.x puts a `code` next to a
+   * failure, and Elysia 2 runs a hook of ours before every other answer.
+   */
+  const failureIn = (
+    { contextError }: SharedRequest,
+    { context }: { context: { error?: unknown; status?: unknown } }
+  ): { error: unknown } | undefined => {
+    const { error, status } = context
+    const hasFailed =
+      scope === 'scoped'
+        ? 'code' in context && error !== status
+        : Object.hasOwn(context, 'error') && error !== contextError
+    return hasFailed ? { error } : undefined
+  }
+
 
   const exitRequestScope = ({ shared }: RequestRecord): void => {
     if (useAsyncLocalStorage) {
@@ -1640,6 +1663,42 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       record.error = failure
     }
     finishRequest(request, record, status, headers)
+  }
+
+  /**
+   * Readies what a handler returned for the wrap, or closes a request that the
+   * wrap did not see. Gives what Elysia is to send in its place, if anything.
+   */
+  const keepAnswered = (
+    request: Request,
+    record: RequestRecord,
+    set: ResponseSet,
+    handled: unknown,
+    // Elysia lets a hook that calls something with its context have all of it,
+    // a parsed body too. It goes by the text and does not see this.
+    { context }: Pick<SharedRequest, 'context'>
+  ): object | undefined => {
+    const body = unwrapStatus(handled)
+    record.isAnswered = true
+    keepRequestIdHeader(record, set)
+    keepContext(record, { context }, context?.error)
+    readyAnswer(record, set, body)
+    if (body instanceof Promise) {
+      readyLater(record, set, body)
+    }
+    if (!record.seenByWrap) {
+      finishReturned(request, record, set, handled)
+      return
+    }
+    if (!isIterator(body)) {
+      return
+    }
+    if (isOneTimeBody(body) && Object.isExtensible(body)) {
+      followBody(request, record, body)
+      return
+    }
+    // Not inside `status()`: Elysia sends some of these as JSON.
+    return body === handled ? followOwn(request, record, body) : undefined
   }
 
   /** Closes a request the wrap did not see with what its handler returned. */
@@ -1961,33 +2020,14 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     })
     .onAfterHandle(context => {
       const { request, response, responseValue, set, store } = context
+      const record = recordOf(request, set, store)
       // Elysia 2 fills only `responseValue`, and 1.x with `aot: false` only
       // `response`.
       const handled = responseValue ?? response
-      const body = unwrapStatus(handled)
-      const record = recordOf(request, set, store)
-      keepRequestIdHeader(record, set)
-      // Elysia lets a hook that calls something with its context have all of
-      // it, a parsed body too. It goes by the text and does not see this.
-      keepContext(record, { context })
-      readyAnswer(record, set, body)
-      if (body instanceof Promise) {
-        readyLater(record, set, body)
-      }
-      if (!record.seenByWrap) {
-        finishReturned(request, record, set, handled)
-        return
-      }
-      if (!isIterator(body)) {
-        return
-      }
-      if (isOneTimeBody(body) && Object.isExtensible(body)) {
-        followBody(request, record, body)
-        return
-      }
-      // Not inside `status()`: Elysia sends some of these as JSON. It would
-      // wait for this hook if a call came right after `return`.
-      return body === handled ? followOwn(request, record, body) : undefined
+      // Elysia would wait for this hook if a call came right after `return`.
+      return record.isAnswered
+        ? undefined
+        : keepAnswered(request, record, set, handled, { context })
     })
     .onError(({ request, error, route, set, store }) => {
       // The socket's hook wrote a line for it. The upgrade did not fail, and
@@ -2038,7 +2078,9 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       if (!known && isWrapOnly(request, instances)) {
         return
       }
-      const record = recordIn(known ?? openRequest(request, set, instances))
+      const shared = known ?? openRequest(request, set, instances)
+      const failure = failureIn(shared, { context })
+      const record = recordIn(shared)
       if (record.seenByWrap || record.phase === 'closed') {
         claimAmongWraps(record)
         return
@@ -2051,12 +2093,9 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
         return
       }
       // An exit that reached neither hook above (a resolve short-circuit, or an
-      // error an earlier app-wide onError answered). Elysia 1.x leaves its
-      // `status` helper on `context.error` when nothing was thrown.
-      const error: unknown = 'error' in context ? context.error : undefined
-      const isStatusHelper = 'status' in context && error === context.status
-      if (error !== undefined && !isStatusHelper) {
-        record.error = error
+      // error an earlier app-wide onError answered).
+      if (failure) {
+        record.error = failure.error
       }
       const setStatus = resolveHandledStatus(set.status)
       // After an error, `responseValue` can be a Response the client never got.
@@ -2068,7 +2107,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
         setStatus === DEFAULT_STATUS && early ? early.status : setStatus
       finishUnwrapped(request, record, set, status, early?.headers)
     })
-    .as(parentScope()) as Logixlysia<TFields>
+    .as(scope) as Logixlysia<TFields>
 
   // Elysia 2 keeps state off the instance, and `plugin.store.pino` is how an
   // app reaches pino outside a handler.
