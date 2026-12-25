@@ -307,6 +307,33 @@ describe.each(PLACES)('an instance in %s', (first, placeFirst) => {
       )
 
       test.each(OWN_ENDINGS)(
+        '%s has the id of its answer and what a hook told `log`',
+        async (_, routes) => {
+          let user: string | undefined
+          const response = await appWith((module, plugged) =>
+            routes(
+              module,
+              plugged.onBeforeHandle({ as: 'global' }, ({ log }) => {
+                user = 'u1'
+                log.mergeContext({ user })
+              })
+            )
+          ).handle(new Request('http://localhost/'))
+          await response.text()
+          await laterTurns()
+
+          expect(
+            [...own.records, ...other.records].map(({ context, requestId }) => [
+              requestId,
+              context?.user
+            ])
+          ).toStrictEqual([
+            [response.headers.get('x-request-id') as string, user]
+          ])
+        }
+      )
+
+      test.each(OWN_ENDINGS)(
         '%s has one line for each time its Request is sent',
         async (_, routes) => {
           const app = appWith(routes)

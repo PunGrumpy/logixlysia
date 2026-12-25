@@ -429,7 +429,13 @@ A line the request writes after its final one, such as `ai call finished` from a
 
 On Vercel, leave `waitUntil` unset. The plugin then finds the request's `waitUntil` by itself, the one `@vercel/functions` exports, so each request's lines are flushed on their own instead of in larger batches. It hands each flush to the function it saw when the request entered the plugin, and looks one up at the hand-off only when it saw none then. That is what lets a streamed response the client cuts still hand its flush over, because the cut is seen outside the request's context. Passing the `waitUntil` exported by `@vercel/functions` loses this: that function reads the request's context at the moment it is called, and outside it registers nothing. If Vercel has no context at either moment, nothing is handed over: the lines wait for a later flush, and are lost if the function freezes for good before one. This was checked against a stub of Vercel's request context, not on a deployment.
 
-With `aot: false`, or with the plugin in `group()` or `guard()`, the line of an error is written just after the answer is out. `waitUntil` still gets its promise before that. On Elysia 1.x there are requests in those three places for which it does not: those that a `derive`, `resolve` or macro answers and, with `aot: false`, those that an earlier `onRequest` answers or a `beforeHandle` answers with `status()`. Elysia tells the plugin of them once the answer is out, when a platform may no longer listen. Mount the plugin on a compiled app with `.use()` if you need those lines.
+With `aot: false`, or with the plugin in `group()` or `guard()`, the line of an error is written just after the answer is out. `waitUntil` still gets its promise before that. On Elysia 1.x it does not for some requests, because Elysia tells the plugin of them once the answer is out, when a platform may no longer listen:
+
+- With `aot: false`, or in `group()` or `guard()`, those that a `derive`, `resolve` or macro answers.
+- With `aot: false`, those that an earlier `onRequest` answers or a `beforeHandle` answers with `status()`. When the plugin is not on the app itself but in a module, `group()` or `guard()`, also those that fail.
+- In a second module that mounts its own plugin, those that a `derive` before that plugin answers.
+
+Mount the plugin on a compiled app with `.use()` if you need those lines.
 
 A `waitUntil` you pass takes precedence over the lookup. On other platforms, pass theirs.
 

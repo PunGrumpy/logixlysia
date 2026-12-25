@@ -61,6 +61,8 @@ export interface SharedRequest {
    * Its `error` when the handler had answered, which can be a field of the app.
    */
   contextError?: unknown
+  /** Of the instance whose `log` the handler of the route gets. */
+  handlerRecord?: InstanceRecord
   /**
    * Those of the same Request that started while this went on: the last one of
    * each app, under every instance on that app.
@@ -82,6 +84,8 @@ export interface SharedRequest {
   requestIds?: ChosenRequestId[]
   /** The pattern Elysia matched. */
   route?: string
+  /** Of the instance whose hooks Elysia runs for that route, and not for all. */
+  routeRecord?: InstanceRecord
   /** Known from the first hook on. */
   set?: ResponseSet
   readonly startedAt: bigint
@@ -107,12 +111,15 @@ const overlaps = new AsyncLocalStorage<{
   shared: SharedRequest
 }>()
 
+/**
+ * Without `answer` and `inners`, which few requests need. On Bun an object of 18
+ * fields takes 160 bytes, and one with a single field more 224.
+ */
 const createShared = (outer?: SharedRequest): SharedRequest => ({
-  answer: undefined,
   callerLogger: undefined,
   context: undefined,
   contextError: undefined,
-  inners: undefined,
+  handlerRecord: undefined,
   instances: undefined,
   isDiscarded: false,
   isOver: false,
@@ -122,6 +129,7 @@ const createShared = (outer?: SharedRequest): SharedRequest => ({
   records: {},
   requestIds: undefined,
   route: undefined,
+  routeRecord: undefined,
   set: undefined,
   startedAt: process.hrtime.bigint(),
   wrapper: undefined

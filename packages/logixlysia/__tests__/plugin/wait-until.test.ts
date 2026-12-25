@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, mock, test } from 'bun:test'
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { Elysia } from 'elysia'
+import { Elysia, status } from 'elysia'
 import type { AnyElysia } from 'elysia'
 import { logixlysia } from '../../src'
 import type {
@@ -11,6 +11,7 @@ import type {
   Transport
 } from '../../src/interfaces'
 import { spyConsole } from '../_helpers/console'
+import { isElysia2 } from '../_helpers/elysia'
 import { layouts } from '../_helpers/layouts'
 import { neverSettles } from '../_helpers/never-settles'
 import { sleep } from '../_helpers/sleep'
@@ -141,10 +142,11 @@ const lateEndings: [string, (app: AnyElysia) => AnyElysia, RequestInit?][] = [
   ]
 ]
 
+/** Two apps in one, where the second is a module that has its own plugin. */
 const modules = (first: AnyElysia, second: AnyElysia): AnyElysia =>
   new Elysia()
     .use(new Elysia().use(first).get('/first', () => 'ok'))
-    .use(new Elysia().use(second).get('/second', () => 'ok'))
+    .use(second)
 
 const twoInstances: [
   string,
@@ -156,16 +158,27 @@ const twoInstances: [
     (first, second) =>
       new Elysia()
         .group('', group => group.use(first).get('/first', () => 'ok'))
-        .use(new Elysia().use(second).get('/second', () => 'ok'))
+        .use(second)
   ],
   [
     'the app and a module',
-    (first, second) =>
-      new Elysia()
-        .use(first)
-        .use(new Elysia().use(second).get('/second', () => 'ok'))
+    (first, second) => new Elysia().use(first).use(second)
   ]
 ]
+
+const deny = () => status(401)
+
+/** The hooks that can answer before a handler runs. */
+const answeringHooks: Record<string, (app: AnyElysia) => AnyElysia> = {
+  beforeHandle: app => app.onBeforeHandle(deny),
+  derive: app => app.derive(deny),
+  // Elysia 2 has no `resolve`.
+  ...(!isElysia2 && {
+    macro: app =>
+      app.macro({ auth: { resolve: deny } }).guard({ auth: true } as object),
+    resolve: app => app.resolve(deny)
+  })
+}
 
 /** Serves a route of a second instance, which logs through the first one. */
 const serveSecond = async (
@@ -326,11 +339,43 @@ describe('waitUntil', () => {
     async ({ build, path }) => {
       const { answer, plugin } = freezingPlatform()
       const { sent, transport } = batchingTransport()
-      const app = build(plugin(transport), plugin(transport))
+      const second = new Elysia().use(plugin(transport))
+      const app = build(plugin(transport), second)
         .get('/own', () => 'ok')
         .get('/own-error', throwing)
       await answer(app, new Request(`http://localhost${path}`))
       expect(sent).toHaveLength(1)
+    }
+  )
+
+  test.each(
+    twoInstances.flatMap(([layout, build]) =>
+      Object.entries(answeringHooks).map(([hook, answering]) => ({
+        answering,
+        build,
+        hook,
+        layout
+      }))
+    )
+  )(
+    "what a module's own $hook answers is handed over with the answer, $layout",
+    async ({ answering, build }) => {
+      const { plugin, promises } = freezingPlatform()
+      const first = batchingTransport()
+      const own = batchingTransport()
+      const app = build(
+        plugin(first.transport),
+        answering(new Elysia().use(plugin(own.transport))).get(
+          '/second',
+          () => 'not reached'
+        )
+      )
+      await app.handle(new Request('http://localhost/second'))
+      await Promise.all(promises)
+      expect([...first.sent, ...own.sent]).toEqual([
+        { level: 'WARNING', message: '' }
+      ])
+      expect(promises).toHaveLength(1)
     }
   )
 
