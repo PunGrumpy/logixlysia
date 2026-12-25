@@ -86,6 +86,15 @@ Handlers get `log`, every request of the app gets an access line, and the app gi
 - The line of a path without a route, or of a body that does not parse, has its status and no message.
 - On Elysia 1.x, [Formatting](/docs/features/formatting) names the files and generators whose failure the line does not show, and [Request ID](/docs/features/request-id#responses-you-build-yourself) the answers that do not get their own id.
 
+### Next to a `mapResponse` hook
+
+On Elysia 1.x, any plugin with an `onError` or `onAfterHandle` hook, such as Logixlysia, changes how the `mapResponse` hooks of the app run:
+
+- When a handler throws, they run without a value before the `onError` hooks registered after Logixlysia. A `mapResponse` that answers without looking at the value then takes the place of your error answer.
+- Without such a plugin, Elysia stops at the first `mapResponse` that gives a `Response`. With one, the later ones run too and get that `Response`.
+
+To keep your error answers, return nothing from `mapResponse` when `responseValue` is `undefined`, or register `onError` before Logixlysia. A setup plugin as above changes neither.
+
 ## Request context
 
 Accumulate fields during a request; they are merged into the automatic access log, and into any custom log line the handler writes after them:
