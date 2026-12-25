@@ -44,6 +44,7 @@ import {
 import {
   getStatusCode,
   asStatusResponse,
+  errorStatus,
   isStatusResponse,
   levelForStatus,
   unwrapStatus
@@ -101,6 +102,7 @@ export interface EmptyElysiaSlot {
 const DEFAULT_STATUS = 200
 const NO_CONTENT_STATUS = 204
 const SWITCHING_PROTOCOLS_STATUS = 101
+const REDIRECT_STATUS = 300
 const CLIENT_ERROR_STATUS = 400
 const SERVER_ERROR_STATUS = 500
 const reportWaitUntilError = createErrorReporter('shutdown', 'waitUntil failed')
@@ -125,6 +127,48 @@ const resolveHandledStatus = (
   }
 
   return setStatus === undefined ? DEFAULT_STATUS : getStatusCode(setStatus)
+}
+
+/**
+ * The status of a failed request, where no hook has seen the answer. With
+ * `aot: false` an error hook that waits for something can still be running. The
+ * status is then the one that Elysia 1.x sends if that hook does not answer: a
+ * 500 for a thrown `status()` too.
+ */
+const statusAfterError = (
+  { error, shared }: RequestRecord,
+  set: ResponseSet
+): number => {
+  const status = resolveHandledStatus(set.status)
+  if (!shared.isDynamic || status >= REDIRECT_STATUS) {
+    return status
+  }
+  return asStatusResponse(error) ? SERVER_ERROR_STATUS : errorStatus(error)
+}
+
+/** What the client got, as far as the last hook can tell. */
+const answerSeen = (
+  record: RequestRecord,
+  set: ResponseSet,
+  response: unknown,
+  responseValue: unknown
+): { headers?: Headers; status: number } => {
+  const { error } = record
+  const answered = responseValue ?? response
+  if (error !== undefined && answered === undefined) {
+    return { status: statusAfterError(record, set) }
+  }
+  const status = resolveHandledStatus(set.status)
+  // After an error, `responseValue` can be a Response the client never got.
+  // With `aot: false` there is only `response`, the one the client got.
+  const isSent = error === undefined || responseValue === undefined
+  if (isSent && answered instanceof Response) {
+    return {
+      headers: answered.headers,
+      status: status === DEFAULT_STATUS ? answered.status : status
+    }
+  }
+  return { status }
 }
 
 /**
@@ -413,6 +457,10 @@ const readyLater = async (
   }
 }
 
+/** Only with `aot: false` does Elysia 1.x still call `status` by its old name. */
+const isDynamic = ({ context }: Pick<SharedRequest, 'context'>): boolean =>
+  context?.status !== undefined && context.error === context.status
+
 /** Lets the wrap see later what Elysia made the answer of. */
 const keepContext = (
   { shared }: RequestRecord,
@@ -534,6 +582,31 @@ const finishOthers = (
       other.finish(request, other, status)
     }
   }
+}
+
+/**
+ * Another instance can hold lines whose fate depends on the error, and Elysia
+ * does not run its hook.
+ */
+const keepError = ({ shared }: RequestRecord, error: unknown): void => {
+  for (const record of recordsOf(shared)) {
+    if (record.phase !== 'closed') {
+      record.error = error
+    }
+  }
+}
+
+/**
+ * Whether a hook saw it before. Inside `guard()` Elysia runs the error hooks
+ * twice, and with `aot: false` the last hook can run before one of them.
+ */
+const isSeenAgain = ({ shared }: RequestRecord, error: unknown): boolean => {
+  const { lastError } = shared
+  shared.lastError =
+    Object(error) === error ? new WeakRef(error as object) : error
+  return (
+    error === (lastError instanceof WeakRef ? lastError.deref() : lastError)
+  )
 }
 
 const rememberRoute = ({ shared }: RequestRecord, route: unknown): void => {
@@ -1761,7 +1834,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     const closeIfStillOpen = async (): Promise<void> => {
       await afterResponseHooks()
       if (owner.phase !== 'closed') {
-        finishUnwrapped(request, owner, resolveHandledStatus(set.status))
+        finishUnwrapped(request, owner, statusAfterError(owner, set))
       }
     }
     handOffLines(owner, holdFlushes(closeIfStillOpen()))
@@ -2032,14 +2105,19 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     .onStop(async () => {
       await shutdownWithin(options, flushTimeoutMs, { close: false })
     })
-    .onRequest(({ request, set, store }) => {
+    .onRequest(context => {
+      const { request, set, store } = context
       const record = recordOf(request, set, store)
       const { shared } = record
       store.beforeTime = shared.startedAt
       shared.instances = store[INSTANCES]
       openRequestScope(request, record, set)
+      if (record.seenByWrap) {
+        return
+      }
 
-      if (useAsyncLocalStorage && !record.seenByWrap) {
+      shared.isDynamic = isDynamic({ context })
+      if (useAsyncLocalStorage) {
         if (shared.callerLogger === undefined) {
           const caller = loggerStorage.getStore()
           shared.callerLogger = caller ? new WeakRef(caller) : null
@@ -2075,25 +2153,20 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
         // A compiled app runs this for the routes of the instance alone.
         shared.routeRecord ??= record
       }
+      const isKnown = isSeenAgain(record, error)
       rememberRoute(record, route)
-      const isRepeated = record.error === error
-      // Another instance can hold lines whose fate depends on it, and Elysia
-      // does not run its hook.
-      for (const each of recordsOf(record.shared)) {
-        each.error = error
-      }
+      keepError(record, error)
       keepRequestIdHeader(record, set)
       const owner = ownerOf(record)
       if (owner.seenByWrap) {
         claimLine(owner)
       } else if (owner.phase === 'closed') {
         // Thrown after the line was written (a route afterHandle, a response
-        // schema): a second, error line. Inside `guard()` Elysia runs this hook
-        // twice for it.
-        if (!isRepeated) {
-          logger.handleHttpError(request, error, {
-            beforeTime: record.shared.startedAt
-          })
+        // schema): a second, error line.
+        if (!isKnown) {
+          openRequestScope(request, record, set, true)
+          const line = { beforeTime: shared.startedAt, dispatch: record }
+          logger.handleHttpError(request, error, line)
         }
         exitRequestScope(record)
       } else {
@@ -2127,10 +2200,9 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
         claimAmongWraps(record)
         return
       }
-      const answered = responseValue ?? response
       if (
         record.pendingHandler !== undefined &&
-        record.pendingHandler === answered
+        record.pendingHandler === (responseValue ?? response)
       ) {
         return
       }
@@ -2138,16 +2210,15 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       // error an earlier app-wide onError answered).
       if (failure) {
         record.error = failure.error
+        isSeenAgain(record, failure.error)
       }
-      const setStatus = resolveHandledStatus(set.status)
-      // After an error, `responseValue` can be a Response the client never got.
-      // With `aot: false` there is only `response`, the one the client got.
-      const isSent = record.error === undefined || responseValue === undefined
-      const early =
-        isSent && answered instanceof Response ? answered : undefined
-      const status =
-        setStatus === DEFAULT_STATUS && early ? early.status : setStatus
-      finishUnwrapped(request, record, status, early?.headers)
+      const { headers, status } = answerSeen(
+        record,
+        set,
+        response,
+        responseValue
+      )
+      finishUnwrapped(request, record, status, headers)
     })
     .as(scope) as Logixlysia<TFields>
 

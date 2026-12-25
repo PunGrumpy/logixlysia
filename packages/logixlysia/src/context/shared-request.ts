@@ -56,7 +56,11 @@ export interface SharedRequest {
    */
   callerLogger?: WeakRef<RequestScopedLogger> | null
   /** What its hooks get. Elysia keeps in there what it makes the answer of. */
-  context?: { readonly error?: unknown; readonly responseValue?: unknown }
+  context?: {
+    readonly error?: unknown
+    readonly responseValue?: unknown
+    readonly status?: unknown
+  }
   /**
    * Its `error` when the handler had answered, which can be a field of the app.
    */
@@ -72,9 +76,19 @@ export interface SharedRequest {
   instances?: object
   /** `log.discard()` was called, on the `log` of any instance. */
   isDiscarded: boolean
+  /**
+   * Of an app with `aot: false`. Elysia 1.x then puts the status of an error in
+   * `set` only after the last error hook.
+   */
+  isDynamic: boolean
   /** An instance has closed its record. */
   isOver: boolean
   isUpgraded: boolean
+  /**
+   * What the error hook last ran for, an object as a `WeakRef`: a `Response`
+   * that was thrown would otherwise keep what keeps it.
+   */
+  lastError?: unknown
   /** The one of the same Request that went on when a wrap started this one. */
   outer?: SharedRequest
   /** The instance that writes the line. */
@@ -112,8 +126,8 @@ const overlaps = new AsyncLocalStorage<{
 }>()
 
 /**
- * Without `answer` and `inners`, which few requests need. On Bun an object of 18
- * fields takes 160 bytes, and one with a single field more 224.
+ * Without `answer`, `inners` and `lastError`, which few requests need. On Bun an
+ * object of 18 fields takes 160 bytes, and one with a single field more 224.
  */
 const createShared = (outer?: SharedRequest): SharedRequest => ({
   callerLogger: undefined,
@@ -122,6 +136,7 @@ const createShared = (outer?: SharedRequest): SharedRequest => ({
   handlerRecord: undefined,
   instances: undefined,
   isDiscarded: false,
+  isDynamic: false,
   isOver: false,
   isUpgraded: false,
   outer,

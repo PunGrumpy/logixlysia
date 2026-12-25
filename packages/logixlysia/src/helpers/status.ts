@@ -83,6 +83,21 @@ export const getStatusCode = (value: unknown): number => {
   return STATUS_BY_NORMALIZED_NAME.get(normalizeStatusName(value)) ?? 500
 }
 
+/** What Elysia answers an error with that no hook answers. */
+export const errorStatus = (error: unknown): number => {
+  const response = asStatusResponse(error)
+  if (response) {
+    return response.code
+  }
+  try {
+    const status = isObject(error) ? error.status : undefined
+    return typeof status === 'number' ? status : 500
+  } catch {
+    // A thrown value that cannot be read has no status of its own.
+    return 500
+  }
+}
+
 export const levelForStatus = (
   status: number
 ): 'INFO' | 'WARNING' | 'ERROR' => {
