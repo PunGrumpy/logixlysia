@@ -541,7 +541,7 @@ export const buildContextTreeLines = (
   level: LogLevel,
   data: Record<string, unknown>,
   options: Options,
-  colors = resolveColors(options),
+  colors: Chalk | null = resolveColors(options),
   mainLineMessage = ''
 ): string[] => {
   const { config } = options
