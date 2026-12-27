@@ -81,6 +81,44 @@ jobs:
           CI: true
         run: ${{ matrix.command }}
 
+  bun:
+    name: Test on Bun ${{ matrix.bun }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # The package works around bugs that Bun fixed in 1.4, and only an
+        # older Bun shows whether those workarounds still hold.
+        bun: [1.3.14]
+    steps:
+      - name: 🛫 Checkout Code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: 🍞 Setup Bun ${{ matrix.bun }}
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: ${{ matrix.bun }}
+      - name: 🌵 Cache Bun
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('**/bun.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-bun-
+      - name: 🔽 Install Dependencies
+        run: bun install --frozen-lockfile
+      # No turbo cache: turbo's hash cannot see which Bun runs the job.
+      - name: 🦊 Build Logixlysia
+        run: bun run build --filter logixlysia
+      - name: 🔍 Run Test
+        working-directory: packages/logixlysia
+        env:
+          CI: true
+        run: bun run test
+
   elysia-2:
     name: Test on Elysia ${{ matrix.tag }}
     runs-on: ubuntu-latest
@@ -88,28 +126,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - tag: next
-          - tag: rc
-            # From 2.0.0-rc.5 Elysia hands `server.upgrade` an empty headers
-            # object, which Bun before 1.4.4 rejects, so every WebSocket
-            # route answers 500 on the Bun this repository pins.
-            bun: 1.4.5
+        tag: [next, rc]
     steps:
       - name: 🛫 Checkout Code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: 🍞 Setup Bun
-        if: ${{ !matrix.bun }}
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version-file: package.json
-      - name: 🍞 Setup Bun ${{ matrix.bun }}
-        if: ${{ matrix.bun }}
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: ${{ matrix.bun }}
       - name: 🌵 Cache Bun
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -122,11 +148,9 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .turbo
-          # The rc leg installs its own Bun, which turbo's hash cannot see,
-          # so its version is part of the key.
-          key: ${{ runner.os }}-turbo2-${{ github.job }}-${{ strategy.job-index }}-bun${{ matrix.bun }}-${{ github.sha }}
+          key: ${{ runner.os }}-turbo2-${{ github.job }}-${{ strategy.job-index }}-${{ github.sha }}
           restore-keys: |
-            ${{ runner.os }}-turbo2-${{ github.job }}-${{ strategy.job-index }}-bun${{ matrix.bun }}-
+            ${{ runner.os }}-turbo2-${{ github.job }}-${{ strategy.job-index }}-
       - name: 🔽 Install Dependencies
         run: bun install --frozen-lockfile
       - name: 🏷️ Resolve Elysia ${{ matrix.tag }}

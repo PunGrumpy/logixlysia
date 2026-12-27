@@ -76,12 +76,19 @@ bun add --dev elysia@next "exact-mirror@^1.2.7"
 bun run build && bun run test
 ```
 
-Use `elysia@rc` for the other run. It needs Bun 1.4.4 or later, because older versions fail the WebSocket tests, and CI uses 1.4.5. There is no typecheck here, because the package's types are written against Elysia 1.4. To go back to the Elysia version the repository uses, remove the package's own `node_modules` too, because `bun install` leaves Elysia 2 in it:
+Use `elysia@rc` for the other run. It needs Bun 1.4.4 or later, because older versions fail the WebSocket tests. There is no typecheck here, because the package's types are written against Elysia 1.4. To go back to the Elysia version the repository uses, remove the package's own `node_modules` too, because `bun install` leaves Elysia 2 in it:
 
 ```bash
 git restore package.json ../../bun.lock
 rm -rf node_modules
 bun install
+```
+
+**Bun 1.3.** CI also runs the package's tests on Bun 1.3.14, because the package works around bugs that Bun fixed in 1.4:
+
+```bash
+cd packages/logixlysia
+bunx bun@1.3.14 run build && bunx bun@1.3.14 run test
 ```
 
 **Node 22.** CI serves requests through the built package on Node 22, the oldest version the package supports. The script uses the `node` on your `PATH` and prints its version:
@@ -91,7 +98,7 @@ cd packages/logixlysia
 bun run build && bun run test:node
 ```
 
-**Container.** CI packs the package, installs the tarball with Elysia in an `oven/bun` slim image of the Bun in the root `packageManager` field, and serves a request. It then opens an event stream and runs `docker stop`. The run passes when the container exits 0 within Docker's 10-second grace period, every stdout line is a JSON object, and the transport delivered the plain request's line. It needs Docker and removes its container, image and temporary directory:
+**Container.** CI packs the package, installs the tarball with Elysia in an `oven/bun` slim image of the Bun in the root `packageManager` field, and serves a request. It then opens an event stream and runs `docker stop`. The run passes when the container exits 0 within Docker's 10-second grace period, every stdout line is a JSON object, and the transport delivered the lines of both requests. It needs Docker and removes its container, image and temporary directory:
 
 ```bash
 cd packages/logixlysia

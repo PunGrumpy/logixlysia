@@ -176,8 +176,18 @@ try {
       `not a JSON object: ${line}`
     )
   }
-  // Bun 1.3 writes no line for the stream the forced stop cuts.
-  assert.equal(logs.stderr.match(/^delivered \d+$/gmu)?.at(-1), 'delivered 1')
+  // `/events` is the stream that the forced stop cuts.
+  for (const route of ['/plain', '/events']) {
+    assert.ok(
+      lines.some(line => line.includes(`"route":"${route}"`)),
+      `${route} has no line`
+    )
+  }
+  // A slow first answer is asked for again, so there can be more than two.
+  assert.equal(
+    logs.stderr.match(/^delivered \d+$/gmu)?.at(-1),
+    `delivered ${lines.length}`
+  )
 
   passed = true
   process.stdout.write(
