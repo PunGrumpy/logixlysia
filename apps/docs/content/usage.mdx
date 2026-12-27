@@ -72,12 +72,10 @@ import logixlysia from 'logixlysia'
 
 const setup = new Elysia({ name: 'setup' }).use(logixlysia())
 
-const app = new Elysia()
-  .use(setup)
-  .get('/', ({ log }) => {
-    log.info('Saying hello')
-    return 'Hello World'
-  })
+const app = new Elysia().use(setup).get('/', ({ log }) => {
+  log.info('Saying hello')
+  return 'Hello World'
+})
 ```
 
 Handlers get `log`, every request of the app gets an access line, and the app gives the answers it gives without Logixlysia. Elysia runs fewer of the plugin's hooks for these routes, so a line can show less than with the plugin on the app itself:
