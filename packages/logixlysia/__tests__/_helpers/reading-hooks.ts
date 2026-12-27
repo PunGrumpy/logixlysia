@@ -1,6 +1,7 @@
 import { expect } from 'bun:test'
 import { Elysia } from 'elysia'
 import type { AnyElysia } from 'elysia'
+import { APP_WIDE } from './elysia'
 
 /**
  * Hooks that read what those of the plugin read. Elysia treats a body as the
@@ -8,9 +9,9 @@ import type { AnyElysia } from 'elysia'
  */
 export const readingHooks = (): AnyElysia =>
   new Elysia()
-    .onAfterHandle({ as: 'global' }, ({ response, responseValue, set }) => {
+    .onAfterHandle(APP_WIDE, ({ response, responseValue, set }) => {
       expect([response, responseValue, set]).toHaveLength(3)
     })
-    .onAfterResponse({ as: 'global' }, ({ response, responseValue, set }) => {
+    .onAfterResponse(APP_WIDE, ({ response, responseValue, set }) => {
       expect([response, responseValue, set]).toHaveLength(3)
     })

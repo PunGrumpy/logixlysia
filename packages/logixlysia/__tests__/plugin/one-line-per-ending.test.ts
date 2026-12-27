@@ -4,7 +4,7 @@ import type { AnyElysia } from 'elysia'
 import { flushLogixlysia, logixlysia, useLogger } from '../../src'
 import type { Options, SamplingConfig } from '../../src'
 import { createMemoryTransport } from '../../src/testing'
-import { isElysia2 } from '../_helpers/elysia'
+import { APP_WIDE, isElysia2 } from '../_helpers/elysia'
 import { laterTurns } from '../_helpers/later-turns'
 import { layouts } from '../_helpers/layouts'
 import { neverSettles } from '../_helpers/never-settles'
@@ -313,7 +313,7 @@ describe.each(PLACES)('an instance in %s', (first, placeFirst) => {
           const response = await appWith((module, plugged) =>
             routes(
               module,
-              plugged.onBeforeHandle({ as: 'global' }, ({ log }) => {
+              plugged.onBeforeHandle(APP_WIDE, ({ log }) => {
                 user = 'u1'
                 log.mergeContext({ user })
               })

@@ -2,7 +2,7 @@ import { describe, expect, mock, test } from 'bun:test'
 import { Elysia } from 'elysia'
 import { logixlysia } from '../../src'
 import type { Options } from '../../src/interfaces'
-import { isElysia2 } from '../_helpers/elysia'
+import { APP_WIDE, isElysia2 } from '../_helpers/elysia'
 import { sleep } from '../_helpers/sleep'
 
 interface CapturedMeta {
@@ -185,7 +185,7 @@ describe('logixlysia plugin - status resolution', () => {
   test('logs errors an earlier app-wide onError already answered', async () => {
     const { options, transport } = createCaptureTransport()
     const app = new Elysia()
-      .onError({ as: 'global' }, () => ({ formatted: true }))
+      .onError(APP_WIDE, () => ({ formatted: true }))
       .use(logixlysia(options))
       .get('/boom', () => {
         throw new Error('db down')

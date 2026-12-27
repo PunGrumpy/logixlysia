@@ -407,7 +407,8 @@ describe('request.route', () => {
     expect(route).toBe('/legacy/*')
   })
 
-  test('a WebSocket upgrade and its log carry the route on Elysia 1.x, socket lines never do', async () => {
+  test('a WebSocket upgrade and its log carry the route Elysia reports, socket lines never do', async () => {
+    let reported: string | undefined
     const memory = createMemoryTransport()
     const plugin = logixlysia(config(memory))
     const app = new Elysia()
@@ -415,6 +416,9 @@ describe('request.route', () => {
       .use(plugin)
       .ws('/rooms/:room', {
         ...plugin.wrapWs('/rooms/:room', {}),
+        beforeHandle(context) {
+          reported = context.route
+        },
         message(ws) {
           wsContext(ws).log.info('joined')
         }
@@ -431,8 +435,8 @@ describe('request.route', () => {
       socket.close()
       await waitFor(() => finalLine(memory, '/rooms/lobby-31') !== undefined)
 
-      // Elysia 2 reports no route for an upgrade, even on a dynamic path.
-      const route = isElysia2 ? undefined : '/rooms/:room'
+      // Elysia 2 reports none before 2.0.0-rc.13.
+      const route = isElysia2 ? reported : '/rooms/:room'
       const upgrade = requestOf(finalLine(memory, '/rooms/lobby-31'))
       expect(upgrade.url).toContain('/rooms/lobby-31')
       expect(upgrade.route).toBe(route)
