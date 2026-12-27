@@ -84,7 +84,7 @@ rm -rf node_modules
 bun install
 ```
 
-**Bun 1.3.** CI also runs the package's tests on Bun 1.3.14, because the package works around bugs that Bun fixed in 1.4:
+**Bun 1.3 and 1.5.** CI also runs the package's tests on Bun 1.3.14, because the package works around bugs that Bun fixed in 1.4, and on Bun 1.5.0, which answers with other statuses for files:
 
 ```bash
 cd packages/logixlysia

@@ -89,8 +89,9 @@ jobs:
       fail-fast: false
       matrix:
         # The package works around bugs that Bun fixed in 1.4, and only an
-        # older Bun shows whether those workarounds still hold.
-        bun: [1.3.14]
+        # older Bun shows whether those workarounds still hold. Bun 1.5
+        # answers with other statuses for files.
+        bun: [1.3.14, 1.5.0]
     steps:
       - name: 🛫 Checkout Code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

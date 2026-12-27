@@ -140,6 +140,8 @@ const writeWithFaults = async (seed: number): Promise<Outcome> => {
         // The next write opens the file again and checks its end.
         await (upTo(3) === 0 ? settle(sink.close()) : undefined)
       }
+      // A lost line is reported before the rotation that follows it.
+      await getFileSink(filePath).flush()
     }
     await withFaults(filePath, () => upTo(4) === 0, writeLines)
 
