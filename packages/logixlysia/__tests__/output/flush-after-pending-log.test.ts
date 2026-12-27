@@ -2,6 +2,7 @@ import { afterEach, expect, mock, test } from 'bun:test'
 import { Elysia } from 'elysia'
 import { flushLogixlysia, logixlysia } from '../../src'
 import type { Options, SinkErrorContext } from '../../src/interfaces'
+import { sleep } from '../_helpers/sleep'
 import { settlesWithin } from '../adapters/helpers'
 
 const DEADLINE_MS = 50
@@ -95,6 +96,23 @@ test('a flush with nothing pending calls flush() once', async () => {
   await flushLogixlysia(options)
 
   expect(slow.flushCalls()).toBe(1)
+})
+
+test('two transports that returned the same promise are each flushed once after it settled', async () => {
+  const settled = Promise.resolve()
+  const flushes = [mock(() => {}), mock(() => {})]
+  const options: Options = {
+    config: {
+      ...baseConfig,
+      transports: flushes.map(flush => ({ flush, log: () => settled }))
+    }
+  }
+  await logOneLine(options)
+  await sleep(0)
+
+  await flushLogixlysia(options)
+
+  expect(flushes.map(flush => flush.mock.calls.length)).toEqual([1, 1])
 })
 
 test('a flush waits for a shared transport only until its deadline', async () => {

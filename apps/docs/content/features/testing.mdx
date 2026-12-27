@@ -175,7 +175,13 @@ test('logs the stream when it ends', async () => {
     )
     .get('/events', ({ log }) => {
       log.info('stream opened')
-      return new Response('data: hello\n\n', {
+      const events = new ReadableStream({
+        start(controller) {
+          controller.enqueue('data: hello\n\n')
+          controller.close()
+        }
+      })
+      return new Response(events, {
         headers: { 'content-type': 'text/event-stream' }
       })
     })
@@ -188,7 +194,7 @@ test('logs the stream when it ends', async () => {
 })
 ```
 
-These responses are held: a `Response` whose `content-type` is `text/event-stream` or `application/x-ndjson`, one with the `x-vercel-ai-ui-message-stream` header that the AI SDK's `toUIMessageStreamResponse()` sets, and a generator handler that `yield`s. A response with a `content-encoding` header is not held, and neither is a file, JSON, HTML or plain-text response. A handler's own `log.info` lines are written at once, as the sample shows.
+These responses are held: a `Response` over a stream whose `content-type` is `text/event-stream` or `application/x-ndjson`, one with the `x-vercel-ai-ui-message-stream` header that the AI SDK's `toUIMessageStreamResponse()` sets, and a generator that `yield`s, whether it is the handler or is returned inside `status()`. A response with a `content-encoding` header is not held, and neither is a file, JSON, HTML or plain-text response, or a string, a `Blob` or a file sent with one of these types. On Bun before 1.4, a `Response` over an async generator or a `type: 'direct'` stream is held for a request you build yourself, but not for one a server receives (see [Formatting](/docs/features/formatting)). A handler's own `log.info` lines are written at once, as the sample shows.
 
 ## Filtered Requests
 

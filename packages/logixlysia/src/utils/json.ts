@@ -1,13 +1,12 @@
 import {
   CIRCULAR_TEXT,
   DEPTH_TEXT,
-  readOrUnserializable,
+  readFields,
+  readKey,
   UNSERIALIZABLE_TEXT
 } from './unserializable'
 
 const MAX_DEPTH = 64
-const UNSERIALIZABLE = `"${UNSERIALIZABLE_TEXT}"`
-
 const MAX_LISTED_ERRORS = 10
 
 /**
@@ -23,37 +22,39 @@ export const aggregatedErrors = (error: Error): unknown => {
   } catch {
     return undefined
   }
-  return readOrUnserializable(() => {
+  try {
     const { errors } = error as { errors?: unknown }
     return Array.isArray(errors) ? errors : undefined
-  })
+  } catch {
+    return UNSERIALIZABLE_TEXT
+  }
 }
 
 /**
  * How many more errors one line may list. Every AggregateError in it draws on
  * the same count, or each level of nesting would multiply the line.
  */
-export interface ErrorBudget {
+export interface ItemBudget {
   left: number
 }
 
-export const errorBudget = (): ErrorBudget => ({ left: MAX_LISTED_ERRORS })
+export const errorBudget = (): ItemBudget => ({ left: MAX_LISTED_ERRORS })
 
 /**
- * The first of `errors`, as many as `budget` has left, and how many were left
+ * The first of `items`, as many as `budget` has left, and how many were left
  * out. Anything but an array is returned as it is.
  */
-export const firstErrors = (errors: unknown, budget: ErrorBudget): unknown => {
-  if (!Array.isArray(errors)) {
-    return errors
+export const firstItems = (items: unknown, budget: ItemBudget): unknown => {
+  if (!Array.isArray(items)) {
+    return items
   }
-  const count = Math.min(errors.length, budget.left)
+  const count = Math.min(items.length, budget.left)
   budget.left -= count
   const listed = Array.from({ length: count }, (_, index) =>
-    readOrUnserializable(() => errors[index])
+    readKey(items, index)
   )
-  return errors.length > count
-    ? [...listed, `... and ${errors.length - count} more`]
+  return items.length > count
+    ? [...listed, `... and ${items.length - count} more`]
     : listed
 }
 
@@ -61,19 +62,20 @@ export const firstErrors = (errors: unknown, budget: ErrorBudget): unknown => {
  * What JSON would lose entirely: an Error's own fields are not enumerable,
  * and a Map or Set has no enumerable fields at all, so each would be `{}`.
  */
-const toJsonShape = (value: object, budget: ErrorBudget): object => {
+const toJsonShape = (value: object, budget: ItemBudget): object => {
   if (value instanceof Error) {
     const shape: Record<string, unknown> = {
-      ...value,
-      message: value.message,
-      name: value.name
+      ...readFields(value),
+      message: readKey(value, 'message'),
+      name: readKey(value, 'name')
     }
-    if (value.cause !== undefined) {
-      shape.cause = value.cause
+    const cause = readKey(value, 'cause')
+    if (cause !== undefined) {
+      shape.cause = cause
     }
     const errors = aggregatedErrors(value)
     if (errors !== undefined) {
-      shape.errors = firstErrors(errors, budget)
+      shape.errors = firstItems(errors, budget)
     }
     return shape
   }
@@ -125,21 +127,13 @@ const readChildren = (shape: object): object => {
   )
 }
 
-interface OpenLevel {
-  origin: unknown
-  plain: unknown
-}
-
 /**
  * True when plain `JSON.stringify` writes `value` as the replacer below
  * would: no BigInt, Error, Map, Set, custom `toJSON`, cycle or deep nesting.
  */
 const isPlainJson = (value: unknown, ancestors: object[]): boolean => {
-  if (typeof value === 'bigint') {
-    return false
-  }
   if (typeof value !== 'object' || value === null || value instanceof Date) {
-    return true
+    return typeof value !== 'bigint'
   }
   if (
     ancestors.length >= MAX_DEPTH - 1 ||
@@ -180,26 +174,20 @@ const BOX_VALUE_OF: Record<string, (this: unknown) => unknown> = {
  * throws is left to the caller, since falling back would write the box's
  * characters one by one.
  */
-const unboxPrimitive = (value: object): unknown => {
+export const unboxPrimitive = (value: object): unknown => {
   let primitive: unknown
   try {
     // Reading the tag runs a Symbol.toStringTag getter or a Proxy trap, and
     // valueOf throws for an object that only claims the tag: neither is a box.
-    const valueOf = BOX_VALUE_OF[Object.prototype.toString.call(value)]
-    if (valueOf === undefined) {
-      return undefined
-    }
-    primitive = valueOf.call(value)
+    const tag = Object.prototype.toString.call(value)
+    primitive = BOX_VALUE_OF[tag]?.call(value)
   } catch {
     return undefined
   }
   if (typeof primitive === 'string') {
     return String(value)
   }
-  if (typeof primitive === 'number') {
-    return Number(value)
-  }
-  return typeof primitive === 'bigint' ? primitive.toString() : primitive
+  return typeof primitive === 'number' ? Number(value) : primitive
 }
 
 /**
@@ -209,8 +197,8 @@ const unboxPrimitive = (value: object): unknown => {
  * it threw.
  */
 const stringifyWithReplacer = (value: unknown, isolate: boolean): string => {
-  const levels: OpenLevel[] = []
-  const seen = new Set<unknown>()
+  /** The objects around the one at hand, each with what is written for it. */
+  const levels: { origin: object; plain: object }[] = []
   const budget = errorBudget()
   return (
     JSON.stringify(
@@ -227,10 +215,8 @@ const stringifyWithReplacer = (value: unknown, isolate: boolean): string => {
         if (typeof current !== 'object' || current === null) {
           return current
         }
-        while (levels.length > 0 && levels.at(-1)?.plain !== this) {
-          seen.delete(levels.pop()?.origin)
-        }
-        if (seen.has(current)) {
+        levels.length = levels.findLastIndex(({ plain }) => plain === this) + 1
+        if (levels.some(({ origin }) => origin === current)) {
           return CIRCULAR_TEXT
         }
         if (levels.length >= MAX_DEPTH) {
@@ -240,20 +226,32 @@ const stringifyWithReplacer = (value: unknown, isolate: boolean): string => {
         try {
           const primitive = unboxPrimitive(current)
           if (primitive !== undefined) {
-            return primitive
+            return typeof primitive === 'bigint' ? `${primitive}` : primitive
           }
-          plain = isolate
-            ? readChildren(toJsonShape(current, budget))
-            : toJsonShape(current, budget)
+          const shape = toJsonShape(current, budget)
+          plain = isolate ? readChildren(shape) : shape
         } catch {
           return UNSERIALIZABLE_TEXT
         }
         levels.push({ origin: current, plain })
-        seen.add(current)
         return plain
       }
     ) ?? ''
   )
+}
+
+/**
+ * What plain `JSON.stringify` writes, or `undefined` for a value that needs
+ * the care of `stringifyForLog`. That costs a call into JS per value, several
+ * times the plain stringify.
+ */
+export const plainJson = (value: unknown): string | undefined => {
+  try {
+    return isPlainJson(value, []) ? JSON.stringify(value) : undefined
+  } catch {
+    // A getter or `toJSON` threw. `stringifyForLog` replaces only that value.
+    return undefined
+  }
 }
 
 /**
@@ -270,14 +268,9 @@ const stringifyWithReplacer = (value: unknown, isolate: boolean): string => {
  * (`undefined`, a function, a symbol).
  */
 export const stringifyForLog = (value: unknown): string => {
-  // The replacer costs a call into JS per value, several times the plain
-  // stringify, so it runs only for values that need it.
-  try {
-    if (isPlainJson(value, [])) {
-      return JSON.stringify(value) ?? ''
-    }
-  } catch {
-    // A getter or `toJSON` threw. The passes below replace only that value.
+  const plain = plainJson(value)
+  if (plain !== undefined) {
+    return plain
   }
   try {
     return stringifyWithReplacer(value, false)
@@ -287,6 +280,6 @@ export const stringifyForLog = (value: unknown): string => {
   try {
     return stringifyWithReplacer(value, true)
   } catch {
-    return UNSERIALIZABLE
+    return JSON.stringify(UNSERIALIZABLE_TEXT)
   }
 }

@@ -6,6 +6,7 @@ import {
   flattenMeta,
   getPath,
   idValue,
+  jsonItems,
   stripTrailingSlashes,
   transportError,
   USER_ID_PATH
@@ -17,20 +18,12 @@ import type {
 } from './adapters/shared'
 
 const DEFAULT_HOST = 'https://us.i.posthog.com'
-const DEFAULT_EVENT_NAME = 'logixlysia_log'
-const DEFAULT_DISTINCT_ID = 'logixlysia-server'
-const DEFAULT_SESSION_ID_FIELD = 'context.sessionId'
-const DEFAULT_SERVICE_NAME = 'logixlysia'
 
-interface PostHogConnection {
-  apiKey: string
-  host: string
-}
-
-const resolveConnection = (
-  options: { apiKey?: string; host?: string },
+/** What both factories take from their options. */
+const resolveShared = (
+  options: PostHogLogsTransportOptions,
   factory: string
-): PostHogConnection => {
+) => {
   const apiKey = options.apiKey ?? envString('POSTHOG_API_KEY')
   if (!apiKey) {
     throw transportError(
@@ -41,7 +34,13 @@ const resolveConnection = (
   const host = stripTrailingSlashes(
     options.host ?? envString('POSTHOG_HOST') ?? DEFAULT_HOST
   )
-  return { apiKey, host }
+  const distinctIdField = options.distinctIdField ?? USER_ID_PATH
+  const sessionIdField = options.sessionIdField ?? 'context.sessionId'
+  const linkedIds = ({ meta }: LogEntry) => ({
+    sessionId: idValue(getPath(meta, sessionIdField)),
+    userId: idValue(getPath(meta, distinctIdField))
+  })
+  return { apiKey, host, linkedIds }
 }
 
 export interface PostHogTransportOptions extends BatchTransportOptions {
@@ -99,35 +98,23 @@ export interface PostHogTransportOptions extends BatchTransportOptions {
 export const createPostHogTransport = (
   options: PostHogTransportOptions = {}
 ): AdapterTransport => {
-  const { apiKey, host } = resolveConnection(options, 'createPostHogTransport')
-  const eventName = options.eventName ?? DEFAULT_EVENT_NAME
-  const distinctIdField = options.distinctIdField ?? USER_ID_PATH
-  const sessionIdField = options.sessionIdField ?? DEFAULT_SESSION_ID_FIELD
-
-  // One id per entry, reused when a retry or a 413 split sends it again,
-  // so PostHog stores it once.
-  const eventIds = new WeakMap<LogEntry, string>()
-  const eventIdOf = (entry: LogEntry): string => {
-    let id = eventIds.get(entry)
-    if (id === undefined) {
-      id = crypto.randomUUID()
-      eventIds.set(entry, id)
-    }
-    return id
-  }
+  const { apiKey, host, linkedIds } = resolveShared(
+    options,
+    'createPostHogTransport'
+  )
+  const eventName = options.eventName ?? 'logixlysia_log'
 
   const toEvent = (entry: LogEntry) => {
-    const userId = idValue(getPath(entry.meta, distinctIdField))
-    const sessionId = idValue(getPath(entry.meta, sessionIdField))
+    const { sessionId, userId } = linkedIds(entry)
     return {
-      distinct_id: userId ?? options.distinctId ?? DEFAULT_DISTINCT_ID,
+      distinct_id: userId ?? options.distinctId ?? 'logixlysia-server',
       event: eventName,
       properties: {
         // PostHog would look up the sender's address, which is the server's,
         // and move the person there.
         ...(idValue(entry.meta.$ip) === undefined && { $geoip_disable: true }),
         ...flattenMeta(entry.meta),
-        ...(sessionId !== undefined && { $session_id: sessionId }),
+        ...(sessionId && { $session_id: sessionId }),
         // PostHog bills identified events at up to 4x anonymous ones, and
         // the default id is one meaningless person shared by every record.
         ...(userId === undefined &&
@@ -138,17 +125,20 @@ export const createPostHogTransport = (
         message: defaultBody(entry)
       },
       timestamp: entry.timestamp.toISOString(),
-      uuid: eventIdOf(entry)
+      // The same when a retry or a 413 split sends the entry again, so PostHog
+      // stores it once.
+      uuid: crypto.randomUUID()
     }
   }
 
   return createAdapterTransport({
-    body: entries =>
-      JSON.stringify({ api_key: apiKey, batch: entries.map(toEvent) }),
+    encode: entry => ({ text: JSON.stringify(toEvent(entry)) }),
     headers: { 'Content-Type': 'application/json' },
     name: 'PostHog',
     options,
-    url: `${host}/batch/`
+    url: `${host}/batch/`,
+    write: records =>
+      `{"api_key":${JSON.stringify(apiKey)},"batch":[${jsonItems(records)}]}`
   })
 }
 
@@ -209,31 +199,23 @@ export interface PostHogLogsTransportOptions extends BatchTransportOptions {
 export const createPostHogLogsTransport = (
   options: PostHogLogsTransportOptions = {}
 ): AdapterTransport => {
-  const { apiKey, host } = resolveConnection(
+  const { apiKey, host, linkedIds } = resolveShared(
     options,
     'createPostHogLogsTransport'
   )
-  const distinctIdField = options.distinctIdField ?? USER_ID_PATH
-  const sessionIdField = options.sessionIdField ?? DEFAULT_SESSION_ID_FIELD
 
   return createOtlpCore({
     attributes: entry => {
-      const posthogDistinctId = idValue(getPath(entry.meta, distinctIdField))
-      const sessionId = idValue(getPath(entry.meta, sessionIdField))
+      const { sessionId, userId } = linkedIds(entry)
       return {
-        ...(posthogDistinctId && { posthogDistinctId }),
+        ...(userId && { posthogDistinctId: userId }),
         ...(sessionId && { sessionId })
       }
     },
+    envServiceName: envString('OTEL_SERVICE_NAME'),
     headers: { Authorization: `Bearer ${apiKey}` },
     name: 'PostHog',
     options,
-    resourceAttributes: options.resourceAttributes ?? {},
-    serviceName:
-      options.serviceName ??
-      options.resourceAttributes?.['service.name'] ??
-      envString('OTEL_SERVICE_NAME') ??
-      DEFAULT_SERVICE_NAME,
     url: `${host}/i/v1/logs`
   })
 }

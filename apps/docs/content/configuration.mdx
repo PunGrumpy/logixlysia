@@ -90,7 +90,7 @@ Automatically redacts sensitive data from log messages, context objects, errors,
 
 1. **By key/header name** — a built-in, case-insensitive denylist (`authorization`, `cookie`, `x-api-key`, `password`, `secret`, `token`, `signature`, `sig`, `session`, the session cookie names `sessionid`, `jsessionid` and `phpsessid`, `passphrase`, `ocp-apim-subscription-key`, the card codes `cvc`, `cvv` and `cvv2`, and more) wholly redacts the value of any matching object key or request header, regardless of what the value looks like. `-`, `_`, and camelCase variants (`x-api-key`, `x_api_key`, `xApiKey`) all match.
 
-   Keys ending in `api-key`, `access-key`, `private-key`, `signing-key`, `auth-key`, `encryption-key`, `master-key`, or `functions-key` under any prefix are always masked. For example, `x-goog-api-key`, `stripeApiKey`, `accessKey`, `X-Auth-Key` and `Ocp-Apim-Subscription-Key` match. Keys containing an `authorization` or `jwt` part are also always masked. In a key joined by `.`, `[ ]` or `:`, the last part is checked as a key of its own, ignoring a trailing index, so `user.password`, `payment[cvv]`, `http.request.header.cookie` and `token[0]` are masked while `k8s.secret.name` and `jwt.alg` are not. A bare `key` part is not sensitive, so `cache-key` and `idempotency-key` keep their values.
+   Keys ending in `api-key`, `access-key`, `private-key`, `signing-key`, `auth-key`, `encryption-key`, `master-key`, or `functions-key` under any prefix are always masked. For example, `x-goog-api-key`, `stripeApiKey`, `accessKey`, `X-Auth-Key` and `Ocp-Apim-Subscription-Key` match. Keys containing an `authorization` or `jwt` part are also always masked. In a key joined by `.`, `[ ]` or `:`, the last part is checked as a key of its own, ignoring a trailing index, so `user.password`, `payment[cvv]`, `http.request.header.cookie` and `token[0]` are masked while `k8s.secret.name` and `jwt.alg` are not. The `$` or `@` in front of an SQL parameter is left out, so `$password` in a logged parameter object is masked. A bare `key` part is not sensitive, so `cache-key` and `idempotency-key` keep their values.
 
    A name is split into words at `-`, `_` and a change from lower to upper case, and a run of capitals before a word is a word of its own. So `DBPassword`, `XSRFToken` and `myAPIKey` read as `db-password`, `xsrf-token` and `my-api-key` and are masked. A number that ends a word or stands as a word of its own is ignored, so `password2`, `API_KEY_2` and `session-1` are masked like `password`, `API_KEY` and `session`, and so are common names written as one word, such as `PGPASSWORD`, `clientsecret`, `accesstoken` and `privatekey`.
 
@@ -429,6 +429,14 @@ A line the request writes after its final one, such as `ai call finished` from a
 
 On Vercel, leave `waitUntil` unset. The plugin then finds the request's `waitUntil` by itself, the one `@vercel/functions` exports, so each request's lines are flushed on their own instead of in larger batches. It hands each flush to the function it saw when the request entered the plugin, and looks one up at the hand-off only when it saw none then. That is what lets a streamed response the client cuts still hand its flush over, because the cut is seen outside the request's context. Passing the `waitUntil` exported by `@vercel/functions` loses this: that function reads the request's context at the moment it is called, and outside it registers nothing. If Vercel has no context at either moment, nothing is handed over: the lines wait for a later flush, and are lost if the function freezes for good before one. This was checked against a stub of Vercel's request context, not on a deployment.
 
+With `aot: false`, or with the plugin in `group()` or `guard()`, the line of an error is written just after the answer is out. `waitUntil` still gets its promise before that. On Elysia 1.x it does not for some requests, because Elysia tells the plugin of them once the answer is out, when a platform may no longer listen:
+
+- With `aot: false`, or in `group()` or `guard()`, those that a `derive`, `resolve` or macro answers.
+- With `aot: false`, those that an earlier `onRequest` answers or a `beforeHandle` answers with `status()`. When the plugin is not on the app itself but in a module, `group()` or `guard()`, also those that fail.
+- In a second module that mounts its own plugin, those that a `derive` before that plugin answers.
+
+Mount the plugin on a compiled app with `.use()` if you need those lines.
+
 A `waitUntil` you pass takes precedence over the lookup. On other platforms, pass theirs.
 
 A [`log.fork()`](/docs/features/background-jobs#from-a-request) hands `waitUntil` a promise as soon as it starts, which settles once the fork's line is flushed or that flush reaches `flushTimeoutMs`.
@@ -511,7 +519,7 @@ Restricts which log levels get processed and which routes are logged, and can hi
 - **Type:** `{ level?: LogLevel[]; include?: string[]; exclude?: string[]; accessLine?: { include?: string[]; exclude?: string[] } }`
 - **Default:** all levels, all paths
 
-`level` must be an array containing only `'DEBUG'`, `'INFO'`, `'WARNING'`, or `'ERROR'`. Any other value, such as `'WARN'`, makes the plugin throw `logixlysia: invalid logFilter config` when you construct it. So does an `include`, `exclude`, `accessLine.include` or `accessLine.exclude` that is not an array of non-empty glob strings. An `include`, `exclude`, `accessLine.include` or `accessLine.exclude` that holds a glob the matcher rejects throws too, naming the key and the glob.
+`level` must be an array containing only `'DEBUG'`, `'INFO'`, `'WARNING'`, or `'ERROR'`. Any other value, such as `'WARN'`, makes the plugin throw `logixlysia: invalid logFilter config` when you construct it. So does an `accessLine` that is not an object, and an `include`, `exclude`, `accessLine.include` or `accessLine.exclude` that is not an array of non-empty glob strings. An `include`, `exclude`, `accessLine.include` or `accessLine.exclude` that holds a glob the matcher rejects throws too, naming the key and the glob.
 
 `include` and `exclude` are globs on the request pathname, with the query string left out. A request matching `exclude`, or missing a non-empty `include`, writes no record at all. `exclude` beats `include`. `**` crosses `/`; `*` and `?` do not.
 

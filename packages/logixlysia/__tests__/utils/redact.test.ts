@@ -688,7 +688,7 @@ describe('redactString: card numbers', () => {
 const inGroups = (iban: string): string => iban.replaceAll(/.{4}(?!$)/gu, '$& ')
 
 describe('redactString: IBANs', () => {
-  // The SWIFT registry's examples: Norway's is the shortest, Malta's the longest here.
+  // The SWIFT registry's examples, at least one of each length.
   const examples = [
     'DE89370400440532013000',
     'GB29NWBK60161331926819',
@@ -696,7 +696,19 @@ describe('redactString: IBANs', () => {
     'NL91ABNA0417164300',
     'NO9386011117947',
     'MT84MALT011000012345MTLCAST001S',
-    'BE68539007547034'
+    'BE68539007547034',
+    'MK07250120000058984',
+    'AT611904300234573201',
+    'CH9300762011623852957',
+    'AE070331234567890123456',
+    'AD1200012030200359100100',
+    'PT50000201231234567890154',
+    'TR330006100519786457841326',
+    'PL61109010140000071219812874',
+    'BR1800360305000010009795493C1',
+    'KW81CBKU0000000000001234560101',
+    'LC55HEMM000100010012001200023015',
+    'RU0304452522540817810538091310419'
   ]
 
   test('masks an IBAN, compact or in groups, wherever it stands', () => {
@@ -725,6 +737,12 @@ describe('redactString: IBANs', () => {
     expect(redactString('ref AB12 DE89 3704 0044 0532 0130 00')).toBe(
       'ref AB12 [REDACTED]'
     )
+  })
+
+  test('masks a whole IBAN whose later groups are an IBAN too', () => {
+    expect(
+      redactString('to MT93 BE68 5390 0754 7034 ABCD 1234 XYZ today')
+    ).toBe('to [REDACTED] today')
   })
 
   test('masks a whole IBAN whose digit groups make a card number', () => {

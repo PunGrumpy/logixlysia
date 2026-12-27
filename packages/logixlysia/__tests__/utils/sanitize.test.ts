@@ -133,6 +133,14 @@ describe('sanitizeLogText', () => {
     expect(sanitizeLogText(input)).toBe(String.raw`a\u200bb\ufeffc\u2060d`)
   })
 
+  test('escapes a byte order mark after half a surrogate pair', () => {
+    const half = String.fromCodePoint(0xd8_3e)
+    const mark = String.fromCodePoint(0xfe_ff)
+    expect(sanitizeLogText(`${half}${mark}`)).toBe(
+      `${half}${String.raw`\ufeff`}`
+    )
+  })
+
   test('keeps joiners inside an emoji sequence and in text', () => {
     const family = `${String.fromCodePoint(0x1_f4_68)}${String.fromCodePoint(0x20_0d)}${String.fromCodePoint(0x1_f4_69)}`
     const word = `a${String.fromCodePoint(0x20_0c)}b`

@@ -1,6 +1,6 @@
 import { captureLogData, mergeLogDataContext } from '../context/request-context'
 import type { RequestContextStore } from '../context/request-context'
-import { routeOf } from '../context/route'
+import type { InstanceRecord } from '../context/shared-request'
 import type {
   LogFilter,
   LogLevel,
@@ -9,18 +9,17 @@ import type {
   StoreData
 } from '../interfaces'
 import { logToTransports } from '../output'
-import { logToFile } from '../output/file'
+import { addToFile, fileOptions } from '../output/file'
+import type { FileSinkOptions } from '../output/file-sink'
 import { formatJsonLine } from '../output/json-line'
 import type { SamplingRuntime } from '../sampling'
 import { elapsedMs } from '../utils/duration'
 import { redact, redactRequest, redactString } from '../utils/redact'
 import type { LoggedRequest, RedactRules } from '../utils/redact'
-import { createErrorReporter } from '../utils/report'
-import type { ErrorReporter } from '../utils/report'
+import { reportFormatError } from '../utils/report'
 import { parseRequestUrlOnce } from '../utils/request-url'
-import { settle } from '../utils/settle'
 import { formatLogOutput } from './create-logger'
-import type { FormatContext, PrecomputedLogParts } from './create-logger'
+import type { FormatContext } from './create-logger'
 import { resolvePathFilter } from './path-filter'
 import type { PathFilter } from './path-filter'
 
@@ -31,7 +30,7 @@ interface Redaction {
 }
 
 export interface Sinks {
-  hasFileLogging: boolean
+  file?: FileSinkOptions
   hasInternalLogger: boolean
   hasTransports: boolean
   isEffectivelyDisabled: boolean
@@ -41,28 +40,27 @@ export interface Sinks {
 }
 
 export const resolveSinks = (config: Options['config']): Sinks => {
-  const useTransportsOnly = config?.useTransportsOnly === true
-  const disableInternalLogger = config?.disableInternalLogger === true
-  const disableFileLogging = config?.disableFileLogging === true
-
-  const hasTransports = (config?.transports?.length ?? 0) > 0
+  const writesOwnLines = config?.useTransportsOnly !== true
   const hasFileLogging =
-    !(useTransportsOnly || disableFileLogging) && !!config?.logFilePath
-  const hasInternalLogger = !(useTransportsOnly || disableInternalLogger)
-  const isEffectivelyDisabled = !(
-    hasTransports ||
-    hasFileLogging ||
-    hasInternalLogger
-  )
-  const needsUrlParts =
-    hasFileLogging || (hasInternalLogger && config?.consoleFormat !== 'json')
+    writesOwnLines &&
+    config?.disableFileLogging !== true &&
+    !!config?.logFilePath
+  const hasInternalLogger =
+    writesOwnLines && config?.disableInternalLogger !== true
+  const hasTransports = (config?.transports?.length ?? 0) > 0
 
   return {
-    hasFileLogging,
+    file: hasFileLogging ? fileOptions(config) : undefined,
     hasInternalLogger,
     hasTransports,
-    isEffectivelyDisabled,
-    needsUrlParts,
+    isEffectivelyDisabled: !(
+      hasTransports ||
+      hasFileLogging ||
+      hasInternalLogger
+    ),
+    // Only a text line shows the path, and parsing the URL takes a while.
+    needsUrlParts:
+      hasFileLogging || (hasInternalLogger && config?.consoleFormat !== 'json'),
     pathFilter: resolvePathFilter(config?.logFilter),
     redaction:
       config?.autoRedact === true
@@ -72,13 +70,6 @@ export const resolveSinks = (config: Options['config']): Sinks => {
           }
         : undefined
   }
-}
-
-export const shouldLog = (level: LogLevel, logFilter?: LogFilter): boolean => {
-  if (!logFilter?.level || logFilter.level.length === 0) {
-    return true
-  }
-  return logFilter.level.includes(level)
 }
 
 export const isExcludedRequest = (
@@ -93,28 +84,10 @@ export const isSuppressed = (
   request: RequestInfo
 ): boolean =>
   sinks.isEffectivelyDisabled ||
-  !shouldLog(level, logFilter) ||
+  (!!logFilter?.level &&
+    logFilter.level.length > 0 &&
+    !logFilter.level.includes(level)) ||
   isExcludedRequest(sinks, request)
-
-export const computePrecomputedLogParts = (
-  store: StoreData,
-  request: LoggedRequest,
-  needsUrlParts: boolean,
-  durationOverride?: number,
-  loggedAt?: number
-): PrecomputedLogParts => {
-  const durationMs = durationOverride ?? elapsedMs(store.beforeTime)
-  const { pathname, search } = needsUrlParts
-    ? parseRequestUrlOnce(request)
-    : { pathname: '', search: '' }
-
-  return {
-    durationMs,
-    pathname,
-    search,
-    time: new Date(loggedAt ?? Date.now())
-  }
-}
 
 const consoleForLevel = (level: LogLevel): typeof console.log => {
   switch (level) {
@@ -153,16 +126,11 @@ export interface EmitInput {
   request: RequestInfo
   sampling?: SamplingRuntime
   sinks: Sinks
-  store: StoreData & { dispatch?: object }
+  store: StoreData & { dispatch?: InstanceRecord }
 }
 
 /** What became of a record: written now, held for the tail verdict, or neither. */
 export type EmitOutcome = 'buffered' | 'dropped' | 'written'
-
-export const reportFormatError: ErrorReporter = createErrorReporter(
-  'format',
-  'failed to build a log record'
-)
 
 const formatTextLine = (
   input: Parameters<typeof formatLogOutput>[0]
@@ -171,13 +139,18 @@ const formatTextLine = (
   return contextLines.length > 0 ? `${main}\n${contextLines.join('\n')}` : main
 }
 
-// The rules are fixed per instance, so one copy serves every line of a
-// request. Headers are read at its first line: a header set later on a
-// user-built Request does not reach later lines.
-const redactedRequest = (
-  redaction: Redaction,
+/**
+ * `request` as the sinks may show it. The rules are fixed per instance, so one
+ * masked copy serves every line of a request. Headers are read at its first
+ * line: a header set later on a user-built Request does not reach later lines.
+ */
+export const loggedRequest = (
+  { redaction }: Sinks,
   request: RequestInfo
 ): LoggedRequest => {
+  if (redaction === undefined) {
+    return request
+  }
   let copy = redaction.requests.get(request)
   if (copy === undefined) {
     copy = redactRequest(request, redaction.rules)
@@ -186,116 +159,77 @@ const redactedRequest = (
   return copy
 }
 
-const writeRecord = ({
-  contextStore,
-  data,
-  durationOverride,
-  formatContext,
-  level,
-  loggedAt,
-  options,
-  replayed,
-  request,
-  sinks,
-  store
-}: EmitInput): void => {
-  const { config } = options
+/** What the context of a request and its sampled lines are kept under. */
+export const recordKey = (
+  { dispatchKey }: RequestContextStore,
+  request: RequestInfo,
+  dispatch?: InstanceRecord
+): object => dispatch ?? dispatchKey?.(request) ?? request
 
-  const dataWithContext = replayed
-    ? data
-    : mergeLogDataContext(
-        data,
-        contextStore.peekContext(store.dispatch ?? request)
-      )
+const loggedRoute = (key: object, { redaction }: Sinks): string | undefined => {
+  const route = (key as Partial<InstanceRecord>).shared?.route
+  return route !== undefined && redaction
+    ? redactString(route, redaction.rules.patterns)
+    : route
+}
+
+const writeRecord = (input: EmitInput): void => {
+  const { contextStore, formatContext, level, options, sinks, store } = input
   const { redaction } = sinks
-  const logData = redaction
-    ? redact(dataWithContext, redaction.rules)
-    : dataWithContext
-  const logRequest = redaction ? redactedRequest(redaction, request) : request
 
-  const precomputed = computePrecomputedLogParts(
-    store,
-    logRequest,
-    sinks.needsUrlParts,
-    durationOverride,
-    loggedAt
-  )
-  // Read from `request`: the redacted copy is a different object.
-  const route = routeOf(store.dispatch ?? request) ?? routeOf(request)
-  if (route !== undefined) {
-    precomputed.route = redaction
-      ? redactString(route, redaction.rules.patterns)
-      : route
+  const key = recordKey(contextStore, input.request, store.dispatch)
+  const ownData = input.replayed
+    ? input.data
+    : mergeLogDataContext(input.data, contextStore.peekContext(key))
+  const data = redaction ? redact(ownData, redaction.rules) : ownData
+  const request = loggedRequest(sinks, input.request)
+
+  const durationMs = input.durationOverride ?? elapsedMs(store.beforeTime)
+  const url = sinks.needsUrlParts ? parseRequestUrlOnce(request) : undefined
+  const precomputed = {
+    durationMs,
+    pathname: url?.pathname ?? '',
+    route: loggedRoute(key, sinks),
+    search: url?.search ?? '',
+    time: new Date(input.loggedAt ?? Date.now())
   }
 
   if (sinks.hasTransports) {
-    logToTransports({
-      data: logData,
-      level,
-      options,
-      precomputed,
-      request: logRequest,
-      store
-    })
+    logToTransports({ data, level, options, precomputed, request, store })
   }
-
-  if (sinks.hasFileLogging) {
-    const filePath = config?.logFilePath
-    if (filePath) {
-      settle(
-        logToFile({
-          data: logData,
-          filePath,
-          level,
-          options,
-          precomputed,
-          request: logRequest,
-          store
-        })
-      )
-    }
+  const filePath = options.config?.logFilePath
+  if (sinks.file && filePath) {
+    addToFile(
+      { data, filePath, level, options, precomputed, request, store },
+      sinks.file
+    )
   }
-
-  if (!sinks.hasInternalLogger) {
-    return
-  }
-
-  const line =
-    formatContext.consoleFormat === 'json'
-      ? formatJsonLine(level, logData, logRequest, precomputed, options)
+  if (sinks.hasInternalLogger) {
+    const line = formatContext.isJson
+      ? formatJsonLine(level, data, request, precomputed, options)
       : formatTextLine({
-          data: logData,
+          data,
           formatContext,
           level,
           options,
           precomputed,
-          request: logRequest,
+          request,
           store
         })
-
-  consoleForLevel(level)(line)
+    consoleForLevel(level)(line)
+  }
 }
 
 export const emit = (input: EmitInput): EmitOutcome => {
-  const {
-    contextStore,
-    data,
-    level,
-    options,
-    replayed,
-    request,
-    sampling,
-    sinks,
-    store
-  } = input
-  const { config } = options
+  const { contextStore, level, request, sampling, sinks, store } = input
+  const { config } = input.options
 
   if (isSuppressed(sinks, level, config?.logFilter, request)) {
     return 'dropped'
   }
 
-  if (sampling && !replayed) {
-    const key = store.dispatch ?? contextStore.dispatchKey?.(request) ?? request
+  if (sampling && !input.replayed) {
+    const key = recordKey(contextStore, request, store.dispatch)
     const decision = sampling.decide(level, key)
     if (decision === 'drop') {
       return 'dropped'
@@ -303,7 +237,7 @@ export const emit = (input: EmitInput): EmitOutcome => {
     if (decision === 'buffer') {
       let captured: Record<string, unknown>
       try {
-        captured = captureLogData(data, contextStore.peekContext(key))
+        captured = captureLogData(input.data, contextStore.peekContext(key))
       } catch (error) {
         reportFormatError(error, config?.onError)
         return 'dropped'

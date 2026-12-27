@@ -55,12 +55,7 @@ export interface SamplingRuntime {
   finalize: (key: object, outcome: RequestOutcome) => readonly BufferedRecord[]
 }
 
-interface ResolvedTail {
-  durationMs?: number
-  keep?: TailSamplingConfig['keep']
-  paths?: PathGlob[]
-  status?: number
-}
+type ResolvedTail = Omit<TailSamplingConfig, 'paths'> & { paths?: PathGlob[] }
 
 const resolveTail = (
   tail: TailSamplingConfig | undefined
@@ -92,11 +87,29 @@ const reportKeepError = createErrorReporter(
   'tail keep predicate failed'
 )
 
-const matchesKeep = (
-  keep: NonNullable<ResolvedTail['keep']>,
+// A thrown error the client got below 400 for (a stream that failed after its
+// first chunk, an error answered with a redirect) is still logged at ERROR, so
+// the status rule weighs it as the 500 it is logged as.
+const statusForVerdict = (outcome: RequestOutcome): number =>
+  outcome.error !== undefined && outcome.status < 400 ? 500 : outcome.status
+
+const matchesTail = (
+  { durationMs, keep, paths, status }: ResolvedTail,
   outcome: RequestOutcome,
   onError: ((context: SinkErrorContext) => void) | undefined
 ): boolean => {
+  if (
+    (status !== undefined && statusForVerdict(outcome) >= status) ||
+    (durationMs !== undefined && outcome.durationMs >= durationMs) ||
+    (paths &&
+      isMatchablePath(outcome.pathname) &&
+      matchesAnyGlob(paths, outcome.pathname))
+  ) {
+    return true
+  }
+  if (keep === undefined) {
+    return false
+  }
   const report = (error: unknown): void => reportKeepError(error, onError)
   try {
     const kept: unknown = keep(outcome)
@@ -108,55 +121,13 @@ const matchesKeep = (
   }
 }
 
-const CLIENT_ERROR_STATUS = 400
-const SERVER_ERROR_STATUS = 500
-
-// A thrown error the client got below 400 for (a stream that failed after its
-// first chunk, an error answered with a redirect) is still logged at ERROR, so
-// the status rule weighs it as the 500 it is logged as.
-const statusForVerdict = (outcome: RequestOutcome): number =>
-  outcome.error !== undefined && outcome.status < CLIENT_ERROR_STATUS
-    ? SERVER_ERROR_STATUS
-    : outcome.status
-
-const matchesTail = (
-  tail: ResolvedTail,
-  outcome: RequestOutcome,
-  onError: ((context: SinkErrorContext) => void) | undefined
-): boolean => {
-  if (tail.status !== undefined && statusForVerdict(outcome) >= tail.status) {
-    return true
-  }
-  if (tail.durationMs !== undefined && outcome.durationMs >= tail.durationMs) {
-    return true
-  }
-  if (
-    tail.paths &&
-    isMatchablePath(outcome.pathname) &&
-    matchesAnyGlob(tail.paths, outcome.pathname)
-  ) {
-    return true
-  }
-  return tail.keep !== undefined && matchesKeep(tail.keep, outcome, onError)
-}
-
 export const resolveRates = (
   head: SamplingConfig['head']
 ): Partial<Record<LogLevel, number>> | undefined => {
-  if (!head) {
-    return
-  }
-
-  const rates: Partial<Record<LogLevel, number>> = {}
-  let hasRate = false
-  for (const [level, rate] of Object.entries(head)) {
-    if (typeof rate === 'number' && rate < FULL_RATE) {
-      rates[level as LogLevel] = rate
-      hasRate = true
-    }
-  }
-
-  return hasRate ? rates : undefined
+  const rates = Object.entries(head ?? {}).filter(
+    ([, rate]) => typeof rate === 'number' && rate < FULL_RATE
+  )
+  return rates.length > 0 ? Object.fromEntries(rates) : undefined
 }
 
 /**
@@ -200,11 +171,8 @@ export const resolveSampling = (
     },
 
     buffer(key, record) {
-      let bucket = buffers.get(key)
-      if (!bucket) {
-        bucket = []
-        buffers.set(key, bucket)
-      }
+      const bucket = buffers.get(key) ?? []
+      buffers.set(key, bucket)
       if (bucket.length >= maxBuffered) {
         return
       }
@@ -218,16 +186,14 @@ export const resolveSampling = (
 
       const rate = rates[level] ?? FULL_RATE
       const roll = rolls.get(key) ?? random() * FULL_RATE
-      if (rate >= FULL_RATE || (rate > 0 && roll < rate)) {
+      if (rate >= FULL_RATE || roll < rate) {
         return 'keep'
       }
 
       // A full bucket answers 'drop' so the caller never copies a record that
       // `buffer` would throw away.
       const buffered = buffers.get(key)?.length ?? 0
-      return tail && inFlight.has(key) && buffered < maxBuffered
-        ? 'buffer'
-        : 'drop'
+      return inFlight.has(key) && buffered < maxBuffered ? 'buffer' : 'drop'
     },
 
     finalize(key, outcome) {

@@ -3,6 +3,7 @@ import type pretty from 'pino-pretty'
 import { resolveOptions } from '../config/resolve-options'
 import { createRequestContextStore } from '../context/request-context'
 import type { RequestContextStore } from '../context/request-context'
+import type { InstanceRecord } from '../context/shared-request'
 import type {
   Logger,
   LogLevel,
@@ -15,10 +16,17 @@ import { resolveSampling } from '../sampling'
 import type { RequestOutcome } from '../sampling'
 import { stdoutWantsColor } from '../utils/color'
 import { elapsedMs } from '../utils/duration'
+import { isObject } from '../utils/is-record'
 import { buildPinoRedactPaths } from '../utils/redact'
 import { parseRequestUrlOnce } from '../utils/request-url'
 import { createFormatContext, toPinoPrettyTranslateTime } from './create-logger'
-import { emit, isExcludedRequest, isSuppressed, resolveSinks } from './emit'
+import {
+  emit,
+  isExcludedRequest,
+  isSuppressed,
+  recordKey,
+  resolveSinks
+} from './emit'
 import type { EmitOutcome, Sinks } from './emit'
 import { handleHttpError } from './handle-http-error'
 import { loadPino, loadPretty } from './load-pino.cjs'
@@ -60,10 +68,9 @@ const keyMaskingHooks = (
         if (passed.length > 0) {
           // The hook may call `method` with another logger as `this`, and
           // pino then uses that logger's serializers.
-          const isSerialized =
-            typeof this === 'object' && this !== null
-              ? serializedBy(this, errorKey)
-              : enteredSerializers
+          const isSerialized = isObject(this)
+            ? serializedBy(this, errorKey)
+            : enteredSerializers
           passed[0] = maskPinoKeys(passed[0], extraKeys, isSerialized)
         }
         return (method as (...args: unknown[]) => unknown).apply(this, passed)
@@ -104,10 +111,7 @@ const createLazyPino = (
     ...pinoOptions
   } = pinoConfig ?? {}
 
-  const prettyPrintOptions =
-    typeof prettyPrint === 'object' && prettyPrint !== null
-      ? (prettyPrint as Record<string, unknown>)
-      : undefined
+  const prettyPrintOptions = isObject(prettyPrint) ? prettyPrint : undefined
 
   const enablePrettyPrint =
     prettyPrint === true || prettyPrintOptions !== undefined
@@ -196,10 +200,11 @@ const createLazyPino = (
 
 /** The logger the plugin builds on: it also learns what sampling did. */
 export interface PluginLogger extends Logger {
+  beginRequest: (request: RequestInfo, dispatch?: InstanceRecord) => void
   /** Returns the number of buffered records the tail verdict replayed. */
   finalizeRequest: (
     request: RequestInfo,
-    store: StoreData,
+    store: StoreData & { dispatch?: InstanceRecord },
     status: number,
     error?: unknown
   ) => number
@@ -250,7 +255,7 @@ const buildLogger = (
 
   const finalizeRequest = (
     request: RequestInfo,
-    store: StoreData & { dispatch?: object },
+    store: StoreData & { dispatch?: InstanceRecord },
     status: number,
     error?: unknown
   ): number => {
@@ -258,7 +263,7 @@ const buildLogger = (
       return 0
     }
 
-    const key = store.dispatch ?? contextStore.dispatchKey?.(request) ?? request
+    const key = recordKey(contextStore, request, store.dispatch)
     const outcome: RequestOutcome = {
       context: config?.sampling?.tail?.keep
         ? contextStore.getContext(key)
@@ -306,9 +311,9 @@ const buildLogger = (
   }
 
   return {
-    beginRequest: request => {
+    beginRequest: (request, dispatch) => {
       if (sampling && !isExcludedRequest(sinks, request)) {
-        sampling.begin(contextStore.dispatchKey?.(request) ?? request)
+        sampling.begin(recordKey(contextStore, request, dispatch))
       }
     },
     debug: (request, message, context) => {

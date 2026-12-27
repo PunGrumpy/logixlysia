@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer'
 import {
   createAdapterTransport,
   createQueueReporter,
@@ -6,8 +7,8 @@ import {
   errorStatus,
   getPath,
   idValue,
-  isPlainObject,
-  recordService,
+  jsonItems,
+  stringAt,
   transportError,
   tryParseUrl,
   USER_ID_PATH
@@ -18,193 +19,134 @@ import type {
   LogEntry
 } from './adapters/shared'
 import { traceIds } from './adapters/trace-ids'
-import { stringifyForLog } from './utils/json'
+import { isRecord } from './utils/is-record'
+import { firstItems, stringifyForLog } from './utils/json'
+import { cutTo } from './utils/sanitize'
 
 const DEFAULT_SITE = 'datadoghq.com'
-const DEFAULT_SOURCE = 'logixlysia'
 
 /** Datadog's documented limit on logs per request. */
 const MAX_ENTRIES_PER_REQUEST = 1000
 /** Datadog accepts a larger log with a 2xx, then truncates or drops it. */
 const MAX_LOG_BYTES = 1_000_000
 const TRIMMED_FIELDS_KEY = 'logixlysiaTrimmedFields'
-const TRUNCATED_MARK = '…[truncated]'
+const MAX_LISTED_FIELDS = 50
+const MAX_LISTED_NAME_LENGTH = 200
+/** What the list of names adds beside the names. */
+const LIST_BYTES = `,"${TRIMMED_FIELDS_KEY}":["... and 1000000000 more"]`.length
 /** Fields Datadog reads to place the log, removed only when one is huge. */
 const KEPT_FIELDS = new Set([
   'ddsource',
   'ddtags',
   'hostname',
   'http',
-  'message',
   'service',
   'span_id',
   'status',
   'timestamp',
   'trace_id'
 ])
-const CLIENT_ERROR_MIN = 400
-const SERVER_ERROR_MIN = 500
-const isClientError = (status: number | undefined): boolean =>
-  status !== undefined &&
-  status >= CLIENT_ERROR_MIN &&
-  status < SERVER_ERROR_MIN
-
-const encoder = new TextEncoder()
-// One UTF-16 unit is at most 3 UTF-8 bytes, so a short text needs no encoding.
-const fitsLimit = (text: string): boolean =>
-  text.length * 3 <= MAX_LOG_BYTES ||
-  encoder.encode(text).length <= MAX_LOG_BYTES
-
-const byteLength = (text: string): number => encoder.encode(text).length
-
 /** All kept fields at this size still leave room for the message. */
 const MAX_KEPT_FIELD_BYTES = 50_000
-const MAX_LISTED_NAME_LENGTH = 200
 
-const endsInHighSurrogate = (text: string): boolean => {
-  const last = text.codePointAt(text.length - 1) ?? 0
-  return last >= 0xd8_00 && last <= 0xdb_ff
-}
+const isClientError = (status = 500): boolean => status >= 400 && status < 500
 
-const cutTo = (text: string, length: number): string => {
-  const cut = text.slice(0, length)
-  return endsInHighSurrogate(cut) ? cut.slice(0, -1) : cut
-}
+const jsonBytes = (value: unknown): number =>
+  Buffer.byteLength(stringifyForLog(value))
 
-const MAX_LISTED_FIELDS = 50
-const listed = (paths: string[]): string[] =>
-  paths.length > MAX_LISTED_FIELDS
-    ? [
-        ...paths.slice(0, MAX_LISTED_FIELDS),
-        `... and ${paths.length - MAX_LISTED_FIELDS} more`
-      ]
-    : paths
-const LIST_BYTES = byteLength(
-  `,"${TRIMMED_FIELDS_KEY}":["... and 1000000000 more"]`
-)
+const trimCandidate = (
+  owner: Record<string, unknown>,
+  key: string,
+  path: string,
+  value: unknown
+) => ({
+  key,
+  owner,
+  path:
+    path.length > MAX_LISTED_NAME_LENGTH
+      ? `${cutTo(path, MAX_LISTED_NAME_LENGTH)}…`
+      : path,
+  // The key, its colon, the value and one comma.
+  size: jsonBytes(key) + 2 + jsonBytes(value)
+})
 
-interface TrimCandidate {
-  key: string
-  owner: Record<string, unknown>
-  path: string
-  size: number
-}
-
-// An Error or a class instance is kept whole: copying its own fields would
-// lose its name and message.
-const isRecord = (value: unknown): value is Record<string, unknown> => {
-  if (!isPlainObject(value)) {
-    return false
-  }
-  const proto: unknown = Object.getPrototypeOf(value)
-  return proto === Object.prototype || proto === null
-}
-
-// Copies each record-valued field so a removal never reaches entry.meta.
-const trimCandidates = (event: Record<string, unknown>): TrimCandidate[] => {
-  const candidates: TrimCandidate[] = []
-  const add = (
-    owner: Record<string, unknown>,
-    key: string,
-    path: string,
-    value = owner[key]
-  ) => {
-    candidates.push({
-      key,
-      owner,
-      path:
-        path.length > MAX_LISTED_NAME_LENGTH
-          ? `${cutTo(path, MAX_LISTED_NAME_LENGTH)}…`
-          : path,
-      // The key, its colon, the value and one comma.
-      size:
-        byteLength(JSON.stringify(key)) + 2 + byteLength(stringifyForLog(value))
-    })
-  }
-  for (const [key, value] of Object.entries(event)) {
-    if (
-      key === 'message' ||
-      (KEPT_FIELDS.has(key) &&
-        byteLength(stringifyForLog(value)) <= MAX_KEPT_FIELD_BYTES)
-    ) {
-      continue
-    }
-    if (isRecord(value)) {
-      const copy = { ...value }
-      // A plain assignment to `__proto__` would hit the prototype setter.
-      Object.defineProperty(event, key, {
-        configurable: true,
-        enumerable: true,
-        value: copy,
-        writable: true
-      })
-      // Its name can be what is large, and stays after its last child goes.
-      add(event, key, key, {})
-      for (const child of Object.keys(copy)) {
-        add(copy, child, `${key}.${child}`)
-      }
-    } else {
-      add(event, key, key)
-    }
-  }
-  return candidates.toSorted((a, b) => b.size - a.size)
-}
+/**
+ * The fields of an event, and of the objects in it, that can go; largest first.
+ * The objects are those of `entry.meta`. Each read of it is a new copy, so a
+ * field that goes from one is missing nowhere else.
+ */
+const trimCandidates = (event: Record<string, unknown>) =>
+  Object.entries(event)
+    .filter(
+      ([key, value]) =>
+        key !== 'message' &&
+        !(KEPT_FIELDS.has(key) && jsonBytes(value) <= MAX_KEPT_FIELD_BYTES)
+    )
+    .flatMap(([key, value]) =>
+      isRecord(value)
+        ? [
+            // Its name can be what is large, and stays after its last child goes.
+            trimCandidate(event, key, key, {}),
+            ...Object.entries(value).map(([child, inner]) =>
+              trimCandidate(value, child, `${key}.${child}`, inner)
+            )
+          ]
+        : [trimCandidate(event, key, key, value)]
+    )
+    .toSorted((a, b) => b.size - a.size)
 
 /**
  * Serializes an event, removing its largest fields and then cutting its
- * message until the JSON is at most MAX_LOG_BYTES. `trimmed` counts what was
- * left out; `size` is the untrimmed byte size.
+ * message until the JSON is at most MAX_LOG_BYTES. When it left something out,
+ * `trimmed` counts that and `size` is the byte size before.
  */
-const fitToLimit = (
-  event: Record<string, unknown>
-): { size: number; text: string; trimmed: number } => {
+const fitToLimit = (event: Record<string, unknown>) => {
   let text = stringifyForLog(event)
-  if (fitsLimit(text)) {
-    return { size: 0, text, trimmed: 0 }
+  // A character takes at most three bytes, so a short text needs no count.
+  const size = text.length * 3 > MAX_LOG_BYTES ? Buffer.byteLength(text) : 0
+  if (size <= MAX_LOG_BYTES) {
+    return { text }
   }
-  const size = byteLength(text)
   const removed: string[] = []
   const fits = (): boolean => {
-    text = stringifyForLog({ ...event, [TRIMMED_FIELDS_KEY]: listed(removed) })
-    return fitsLimit(text)
+    const names = firstItems(removed, { left: MAX_LISTED_FIELDS })
+    text = stringifyForLog({ ...event, [TRIMMED_FIELDS_KEY]: names })
+    return Buffer.byteLength(text) <= MAX_LOG_BYTES
   }
-  // Serializing after each removal is quadratic in the number of fields, so
-  // the count comes from the measured sizes and is checked once; a short
-  // estimate doubles it, keeping the serializations logarithmic.
   const candidates = trimCandidates(event)
+  // Serializing after each removal is quadratic in the number of fields, so
+  // it waits until the measured sizes say the event fits. They can say so too
+  // early, as a value cut at the depth limit measures more on its own; then it
+  // waits for twice as many removals each time.
+  let checkAt = 0
   // An object left empty keeps one comma fewer than its fields counted.
   let estimate = size + LIST_BYTES + Object.keys(event).length
-  let count = 0
-  while (count < candidates.length && estimate > MAX_LOG_BYTES) {
-    const { path, size: saved } = candidates[count] as TrimCandidate
+  for (const { key, owner, path, size: saved } of candidates) {
+    Reflect.deleteProperty(owner, key)
+    removed.push(path)
     estimate -= saved
-    if (count < MAX_LISTED_FIELDS) {
-      estimate += byteLength(JSON.stringify(path)) + 1
+    if (removed.length <= MAX_LISTED_FIELDS) {
+      estimate += jsonBytes(path) + 1
     }
-    count += 1
-  }
-  while (removed.length < candidates.length) {
-    for (const { key, owner, path } of candidates.slice(
-      removed.length,
-      count
-    )) {
-      Reflect.deleteProperty(owner, key)
-      removed.push(path)
+    if (checkAt === 0 && estimate <= MAX_LOG_BYTES) {
+      checkAt = removed.length
     }
-    if (fits()) {
-      return { size, text, trimmed: removed.length }
+    if (removed.length === checkAt || removed.length === candidates.length) {
+      if (fits()) {
+        return { size, text, trimmed: removed.length }
+      }
+      checkAt *= 2
     }
-    count = Math.min(candidates.length, count * 2)
   }
   let message = typeof event.message === 'string' ? event.message : ''
   removed.push('message')
-  for (let round = 0; round < 4 && message !== ''; round += 1) {
-    const over = byteLength(text)
+  while (message !== '') {
+    const over = Buffer.byteLength(text)
     message = cutTo(
       message,
       Math.max(0, Math.floor((message.length * MAX_LOG_BYTES) / over) - 64)
     )
-    event.message = `${message}${TRUNCATED_MARK}`
+    event.message = `${message}…[truncated]`
     if (fits()) {
       break
     }
@@ -221,22 +163,18 @@ const NOT_A_SITE_PREFIX = /^(?:app|http-intake\.logs)\./iu
 const isSite = (value: string): boolean =>
   SITE_HOSTNAME.test(value) && !NOT_A_SITE_PREFIX.test(value)
 
-// Only a value that passes isSite is quoted back, so the message never
-// carries the credentials, path or query a pasted URL can hold.
-const guessSite = (value: string): string | undefined => {
-  const trimmed = value.trim()
-  const host = tryParseUrl(
-    trimmed.includes('://') ? trimmed : `https://${trimmed}`
-  )?.hostname.replace(NOT_A_SITE_PREFIX, '')
-  return host && isSite(host) ? host : undefined
-}
-
-const checkSite = (site: string): string => {
-  if (isSite(site)) {
-    return site
+const checkSite = (value: string): string => {
+  if (isSite(value)) {
+    return value
   }
-  const guess = guessSite(site)
-  const hint = guess ? ` Did you mean '${guess}'?` : ''
+  const trimmed = value.trim()
+  const url = tryParseUrl(
+    trimmed.includes('://') ? trimmed : `https://${trimmed}`
+  )
+  const guess = url?.hostname.replace(NOT_A_SITE_PREFIX, '') ?? ''
+  // Only a value that passes isSite is quoted back, so the message never
+  // carries the credentials, path or query a pasted URL can hold.
+  const hint = isSite(guess) ? ` Did you mean '${guess}'?` : ''
   throw transportError(
     'Datadog',
     `site (DD_SITE) must be a Datadog site hostname without a scheme, a path, a port or an 'app.' prefix, such as 'datadoghq.com' or 'datadoghq.eu'.${hint}`
@@ -245,38 +183,29 @@ const checkSite = (site: string): string => {
 
 const GIT_COMMIT_TAG = 'git.commit.sha'
 const GIT_REPOSITORY_TAG = 'git.repository_url'
-const DEPLOYMENT_COMMIT_PATH = 'context.deployment.commit'
 const VERCEL_GIT_HOSTS: Record<string, string> = {
   bitbucket: 'https://bitbucket.org',
   github: 'https://github.com',
   gitlab: 'https://gitlab.com'
 }
-const URL_SCHEME = /^[a-z][a-z0-9+.-]*:\/\//iu
-const PATH_START = /[/?#]/u
-const TAG_SEPARATOR = /[\s,]/u
 const TAG_SEPARATORS = /[\s,]+/u
-// The user of an SSH remote, not a secret.
-const SSH_USER = 'git'
 
-const tagKey = (tag: string): string => {
-  const colon = tag.indexOf(':')
-  return colon === -1 ? tag : tag.slice(0, colon)
-}
+const tagKey = (tag: string): string => tag.replace(/:.*/su, '')
 
 // A value with a separator in it would add tags of its own.
 const isTagValue = (value: unknown): value is string =>
-  typeof value === 'string' && value !== '' && !TAG_SEPARATOR.test(value)
+  typeof value === 'string' && value !== '' && !TAG_SEPARATORS.test(value)
 
-// Cut at the last `@` before the path, as a password can hold a raw `@`.
-// Undefined when no more than a scheme is left.
-const withoutUserinfo = (url: string): string | undefined => {
-  const scheme = URL_SCHEME.exec(url)?.[0] ?? ''
-  const rest = url.slice(scheme.length)
-  const pathStart = rest.search(PATH_START)
-  const at = rest.lastIndexOf('@', pathStart === -1 ? undefined : pathStart)
-  const kept =
-    at === -1 || rest.slice(0, at) === SSH_USER ? rest : rest.slice(at + 1)
-  return kept === '' ? undefined : `${scheme}${kept}`
+// The user ends at the last `@` before the path, as a password can hold a raw one.
+const REPOSITORY_URL =
+  /^(?<scheme>[a-z][a-z0-9+.-]*:\/\/)?(?<user>[^/?#]*@)?(?<rest>.*)$/iu
+
+/** A clone URL can hold a token, and ddtags go out on every log. Empty when no more than a scheme is left. */
+const withoutUserinfo = (url: string): string => {
+  const { rest, scheme = '', user } = REPOSITORY_URL.exec(url)?.groups ?? {}
+  // The user of an SSH remote, not a secret.
+  const kept = user === 'git@' ? `${user}${rest}` : rest
+  return kept ? `${scheme}${kept}` : ''
 }
 
 const platformRepositoryUrl = (): string | undefined => {
@@ -304,49 +233,39 @@ const renderTags = (
       merged.set(tagKey(piece), piece)
     }
   }
-  const env = envString('DD_ENV')
-  if (env) {
-    merged.set('env', `env:${env}`)
+  const add = (key: string, value: string | undefined): void => {
+    if (value) {
+      merged.set(key, `${key}:${value}`)
+    }
   }
-  const version = envString('DD_VERSION')
-  if (version) {
-    merged.set('version', `version:${version}`)
-  }
-  const commit = envString('DD_GIT_COMMIT_SHA')
-  if (commit) {
-    merged.set(GIT_COMMIT_TAG, `${GIT_COMMIT_TAG}:${commit}`)
-  }
+  add('env', envString('DD_ENV'))
+  add('version', envString('DD_VERSION'))
+  add(GIT_COMMIT_TAG, envString('DD_GIT_COMMIT_SHA'))
   // A guess from the platform yields to a repository named in DD_TAGS.
-  const repository =
+  add(
+    GIT_REPOSITORY_TAG,
     envString('DD_GIT_REPOSITORY_URL') ??
-    (merged.has(GIT_REPOSITORY_TAG) ? undefined : platformRepositoryUrl())
-  if (repository) {
-    merged.set(GIT_REPOSITORY_TAG, `${GIT_REPOSITORY_TAG}:${repository}`)
-  }
+      (merged.has(GIT_REPOSITORY_TAG) ? undefined : platformRepositoryUrl())
+  )
   for (const [key, value] of Object.entries(tags)) {
     merged.set(key, `${key}:${value}`)
   }
   // Checked once every source is merged, so a hand-written tag is covered.
-  const sentCommit = merged
-    .get(GIT_COMMIT_TAG)
-    ?.slice(GIT_COMMIT_TAG.length + 1)
-  if (sentCommit !== undefined && !isTagValue(sentCommit)) {
+  const gitValue = (key: string): string => {
+    const value = merged.get(key)?.slice(key.length + 1)
+    return isTagValue(value) ? value : ''
+  }
+  const hasCommit = gitValue(GIT_COMMIT_TAG) !== ''
+  if (!hasCommit) {
     merged.delete(GIT_COMMIT_TAG)
   }
-  const sentUrl = merged
-    .get(GIT_REPOSITORY_TAG)
-    ?.slice(GIT_REPOSITORY_TAG.length + 1)
-  // A clone URL can hold a token, and ddtags go out on every log.
-  const cleanUrl = isTagValue(sentUrl) ? withoutUserinfo(sentUrl) : undefined
-  if (cleanUrl) {
-    merged.set(GIT_REPOSITORY_TAG, `${GIT_REPOSITORY_TAG}:${cleanUrl}`)
+  const url = withoutUserinfo(gitValue(GIT_REPOSITORY_TAG))
+  if (url) {
+    merged.set(GIT_REPOSITORY_TAG, `${GIT_REPOSITORY_TAG}:${url}`)
   } else {
     merged.delete(GIT_REPOSITORY_TAG)
   }
-  return {
-    ddtags: [...merged.values()].join(','),
-    hasCommit: merged.has(GIT_COMMIT_TAG)
-  }
+  return { ddtags: [...merged.values()].join(','), hasCommit }
 }
 
 export interface DatadogTransportOptions extends BatchTransportOptions {
@@ -423,106 +342,80 @@ export const createDatadogTransport = (
   const site = checkSite(options.site ?? envString('DD_SITE') ?? DEFAULT_SITE)
   const configuredService = options.service ?? envString('DD_SERVICE')
   const hostname = options.hostname ?? envString('DD_HOSTNAME')
-  const source = options.source ?? DEFAULT_SOURCE
+  const source = options.source ?? 'logixlysia'
   const { ddtags, hasCommit } = renderTags(options.tags)
   const { maxEntriesPerRequest } = options
 
-  const recordTags = (entry: LogEntry): string => {
-    const commit = hasCommit
-      ? undefined
-      : getPath(entry.meta, DEPLOYMENT_COMMIT_PATH)
+  const recordTags = (meta: Record<string, unknown>): string => {
+    // With no tags of its own the transport keeps the record's ddtags.
+    const own = typeof meta.ddtags === 'string' ? meta.ddtags : ''
+    const tags = ddtags || own
+    const commit = getPath(meta, 'context.deployment.commit')
     if (!isTagValue(commit)) {
-      return ddtags
+      return tags
+    }
+    const isTagged = ddtags
+      ? hasCommit
+      : own.split(TAG_SEPARATORS).some(tag => tagKey(tag) === GIT_COMMIT_TAG)
+    if (isTagged) {
+      return tags
     }
     const tag = `${GIT_COMMIT_TAG}:${commit}`
-    if (ddtags) {
-      return `${ddtags},${tag}`
-    }
-    // With no tags of its own the transport keeps the record's ddtags.
-    const { ddtags: own } = entry.meta
-    if (typeof own !== 'string' || own === '') {
-      return tag
-    }
-    return own
-      .split(TAG_SEPARATORS)
-      .some(piece => tagKey(piece) === GIT_COMMIT_TAG)
-      ? own
-      : `${own},${tag}`
+    return tags ? `${tags},${tag}` : tag
   }
 
   const toEvent = (entry: LogEntry): Record<string, unknown> => {
+    const { meta } = entry
+    const { error, status } = meta
+    const { spanId, traceId } = traceIds(meta)
+    const tags = recordTags(meta)
+    const userId = idValue(getPath(meta, USER_ID_PATH))
     const event: Record<string, unknown> = {
-      ...entry.meta,
+      ...meta,
       ddsource: source,
       message: defaultBody(entry),
-      service: configuredService ?? recordService(entry) ?? DEFAULT_SOURCE,
+      service: configuredService ?? stringAt(meta, 'service') ?? 'logixlysia',
       status: entry.level.toLowerCase(),
-      timestamp: entry.timestamp.toISOString()
+      timestamp: entry.timestamp.toISOString(),
+      ...(traceId && { trace_id: traceId }),
+      ...(traceId && spanId && { span_id: spanId }),
+      // Error Tracking skips an error log with neither error.kind nor
+      // error.stack, so a client error gets no kind.
+      ...(entry.level === 'ERROR' &&
+        !isClientError(errorStatus(meta)) &&
+        isRecord(error) &&
+        error.kind === undefined && {
+          error: {
+            ...error,
+            kind: stringAt(meta, 'error.name') ?? 'Error'
+          }
+        }),
+      ...(tags && { ddtags: tags }),
+      ...(hostname && { hostname }),
+      ...(typeof status === 'number' && { http: { status_code: status } }),
+      ...(userId && meta.usr === undefined && { usr: { id: userId } })
     }
-    const { spanId, traceId } = traceIds(entry.meta)
-    if (traceId) {
-      event.trace_id = traceId
-      if (spanId) {
-        event.span_id = spanId
-      } else {
-        delete event.span_id
-      }
-    }
-    const { error } = entry.meta
-    // Error Tracking skips an error log with neither error.kind nor error.stack,
-    // so a client error gets no kind.
-    if (
-      entry.level === 'ERROR' &&
-      !isClientError(errorStatus(entry.meta)) &&
-      isPlainObject(error) &&
-      error.kind === undefined
-    ) {
-      const kind =
-        typeof error.name === 'string' && error.name !== ''
-          ? error.name
-          : 'Error'
-      event.error = { ...error, kind }
-    }
-    const eventTags = recordTags(entry)
-    if (eventTags) {
-      event.ddtags = eventTags
-    }
-    if (hostname) {
-      event.hostname = hostname
-    }
-    if (typeof entry.meta.status === 'number') {
-      event.http = { status_code: entry.meta.status }
-    }
-    const userId = idValue(getPath(entry.meta, USER_ID_PATH))
-    if (userId !== undefined && event.usr === undefined) {
-      event.usr = { id: userId }
+    if (traceId && !spanId) {
+      delete event.span_id
     }
     return event
   }
 
   const report = createQueueReporter('Datadog', options.onError)
-  // A 413 split encodes an entry again; the cache keeps it to one report.
-  const encoded = new WeakMap<LogEntry, string>()
-  const encode = (entry: LogEntry): string => {
-    const cached = encoded.get(entry)
-    if (cached !== undefined) {
-      return cached
-    }
-    const { size, text, trimmed } = fitToLimit(toEvent(entry))
-    if (trimmed > 0) {
-      report(
-        transportError(
-          'Datadog',
-          `a ${size}-byte log was over Datadog's 1 MB limit, so ${trimmed} field(s) were left out; the log names them in ${TRIMMED_FIELDS_KEY}`
-        )
-      )
-    }
-    encoded.set(entry, text)
-    return text
-  }
 
   return createAdapterTransport({
-    body: entries => `[${entries.map(encode).join(',')}]`,
+    encode: entry => {
+      const { size, text, trimmed } = fitToLimit(toEvent(entry))
+      if (trimmed) {
+        report(
+          transportError(
+            'Datadog',
+            `a ${size}-byte log was over Datadog's 1 MB limit, so ${trimmed} field(s) were left out; the log names them in ${TRIMMED_FIELDS_KEY}`
+          )
+        )
+      }
+      return { text }
+    },
     headers: {
       'Content-Type': 'application/json',
       'DD-API-KEY': apiKey
@@ -531,14 +424,12 @@ export const createDatadogTransport = (
     options: {
       ...options,
       // Anything but a large integer is left for the shared check to reject.
-      maxEntriesPerRequest:
-        maxEntriesPerRequest !== undefined &&
-        Number.isInteger(maxEntriesPerRequest) &&
-        maxEntriesPerRequest > MAX_ENTRIES_PER_REQUEST
-          ? MAX_ENTRIES_PER_REQUEST
-          : maxEntriesPerRequest
+      maxEntriesPerRequest: Number.isInteger(maxEntriesPerRequest)
+        ? Math.min(Number(maxEntriesPerRequest), MAX_ENTRIES_PER_REQUEST)
+        : maxEntriesPerRequest
     },
-    url: `https://http-intake.logs.${site}/api/v2/logs`
+    url: `https://http-intake.logs.${site}/api/v2/logs`,
+    write: records => `[${jsonItems(records)}]`
   })
 }
 

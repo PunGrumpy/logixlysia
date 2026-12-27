@@ -41,6 +41,11 @@ describe('stringifyForLog', () => {
     expect(json).not.toContain('stack')
   })
 
+  test('writes an Error whose name is a symbol without that name', () => {
+    const error = Object.assign(new Error('declined'), { name: Symbol('card') })
+    expect(stringifyForLog({ error })).toBe('{"error":{"message":"declined"}}')
+  })
+
   test('writes the errors an AggregateError holds', () => {
     const failure = new AggregateError(
       [new Error('a', { cause: 'x' }), 'timed out'],
@@ -179,6 +184,29 @@ describe('stringifyForLog', () => {
       throw new Error('nope')
     }
   }
+
+  test.each(['body', 'message', 'name', 'cause'])(
+    'replaces only the %s of an Error when its getter throws',
+    field => {
+      const error = Object.assign(new TypeError('declined'), { code: 'E1' })
+      const read = {
+        ...error,
+        cause: 'bank',
+        message: 'declined',
+        name: 'TypeError'
+      }
+      error.cause = 'bank'
+      Object.defineProperty(error, field, {
+        enumerable: true,
+        get() {
+          throw new Error('gone')
+        }
+      })
+      expect(JSON.parse(stringifyForLog({ order: { error } }))).toEqual({
+        order: { error: { ...read, [field]: '[Unserializable]' } }
+      })
+    }
+  )
 
   test('replaces only the child whose toJSON throws', () => {
     expect(stringifyForLog({ bad, ok: 1 })).toBe(

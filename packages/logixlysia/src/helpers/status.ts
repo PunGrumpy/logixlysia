@@ -1,39 +1,26 @@
 import { StatusMap } from 'elysia'
+import { isObject } from '../utils/is-record'
 
 const DIGITS_ONLY = /^\d+$/u
-const DELIMITERS = /[_-]+/gu
-const CAMEL_BOUNDARY_1 = /(?<before>[a-z0-9])(?<after>[A-Z])/gu
-const CAMEL_BOUNDARY_2 = /(?<before>[A-Z])(?<after>[A-Z][a-z])/gu
+const WORD_END = /[a-z0-9](?=[A-Z])|[A-Z](?=[A-Z][a-z])/gu
 const APOSTROPHES = /['’]/gu
-const NON_ALPHANUMERIC = /[^a-z0-9\s]+/gu
-const WHITESPACE = /\s+/gu
+const NON_ALPHANUMERIC = /[^a-z0-9]+/gu
 
-const normalizeStatusName = (value: string): string => {
-  const trimmed = value.trim()
-  if (!trimmed) {
-    return ''
-  }
-
-  return trimmed
-    .replaceAll(DELIMITERS, ' ')
-    .replaceAll(CAMEL_BOUNDARY_1, '$<before> $<after>')
-    .replaceAll(CAMEL_BOUNDARY_2, '$<before> $<after>')
+/** One spelling for `Not Found`, `not_found` and `NotFound`. */
+const normalizeStatusName = (value: string): string =>
+  value
+    .replaceAll(WORD_END, '$& ')
     .replaceAll(APOSTROPHES, '')
     .toLowerCase()
     .replaceAll(NON_ALPHANUMERIC, ' ')
-    .replaceAll(WHITESPACE, ' ')
     .trim()
-}
 
-const STATUS_BY_NORMALIZED_NAME = (() => {
-  const map = new Map<string, number>()
-
-  for (const [name, code] of Object.entries(StatusMap)) {
-    map.set(normalizeStatusName(name), code)
-  }
-
-  return map
-})()
+const STATUS_BY_NORMALIZED_NAME = new Map<string, number>(
+  Object.entries(StatusMap).map(([name, code]) => [
+    normalizeStatusName(name),
+    code
+  ])
+)
 
 /**
  * What Elysia's `status(code, body)` returns or throws: a numeric `code` and
@@ -42,29 +29,6 @@ const STATUS_BY_NORMALIZED_NAME = (() => {
 export interface StatusResponseLike {
   code: number
   response: unknown
-}
-
-const readStatusResponse = (value: unknown): StatusResponseLike | undefined => {
-  if (typeof value !== 'object' || value === null || value instanceof Error) {
-    return
-  }
-  const fields = value as {
-    code?: unknown
-    constructor?: { name?: string }
-    response?: unknown
-    status?: unknown
-  }
-  const className = fields.constructor?.name
-  if (
-    className === 'ElysiaCustomStatusResponse' &&
-    typeof fields.code === 'number' &&
-    'response' in value
-  ) {
-    return value as StatusResponseLike
-  }
-  if (className === 'ElysiaStatus' && typeof fields.status === 'number') {
-    return { code: fields.status, response: fields.response }
-  }
 }
 
 /**
@@ -79,11 +43,28 @@ export const asStatusResponse = (
   value: unknown
 ): StatusResponseLike | undefined => {
   try {
-    return readStatusResponse(value)
+    if (!isObject(value) || value instanceof Error) {
+      return
+    }
+    const className = value.constructor?.name
+    if (
+      className === 'ElysiaCustomStatusResponse' &&
+      typeof value.code === 'number' &&
+      'response' in value
+    ) {
+      return { code: value.code, response: value.response }
+    }
+    if (className === 'ElysiaStatus' && typeof value.status === 'number') {
+      return { code: value.status, response: value.response }
+    }
   } catch {
     // A thrown value that cannot be read is not a `status()` result.
   }
 }
+
+/** What a `status()` result holds, or the value itself. */
+export const unwrapStatus = (value: unknown): unknown =>
+  asStatusResponse(value)?.response ?? value
 
 export const isStatusResponse = (value: unknown): boolean =>
   asStatusResponse(value) !== undefined
@@ -93,17 +74,28 @@ export const getStatusCode = (value: unknown): number => {
     return value
   }
 
-  if (typeof value === 'string') {
-    const trimmed = value.trim()
-    if (DIGITS_ONLY.test(trimmed)) {
-      return Number(trimmed)
-    }
-
-    const known = STATUS_BY_NORMALIZED_NAME.get(normalizeStatusName(trimmed))
-    return known ?? 500
+  if (typeof value !== 'string') {
+    return 500
   }
+  if (DIGITS_ONLY.test(value.trim())) {
+    return Number(value)
+  }
+  return STATUS_BY_NORMALIZED_NAME.get(normalizeStatusName(value)) ?? 500
+}
 
-  return 500
+/** What Elysia answers an error with that no hook answers. */
+export const errorStatus = (error: unknown): number => {
+  const response = asStatusResponse(error)
+  if (response) {
+    return response.code
+  }
+  try {
+    const status = isObject(error) ? error.status : undefined
+    return typeof status === 'number' ? status : 500
+  } catch {
+    // A thrown value that cannot be read has no status of its own.
+    return 500
+  }
 }
 
 export const levelForStatus = (

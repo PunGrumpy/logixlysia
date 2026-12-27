@@ -62,17 +62,12 @@ export const createHyperDXTransport = (
   }
 
   return createOtlpCore({
+    envServiceName:
+      envString('HYPERDX_SERVICE_NAME') ?? envString('OTEL_SERVICE_NAME'),
     headers: { authorization: apiKey },
     name: 'HyperDX',
     options,
-    resourceAttributes: options.resourceAttributes ?? {},
     semanticConventions: options.semanticConventions,
-    serviceName:
-      options.serviceName ??
-      options.resourceAttributes?.['service.name'] ??
-      envString('HYPERDX_SERVICE_NAME') ??
-      envString('OTEL_SERVICE_NAME') ??
-      'logixlysia',
     url: logsUrl(
       options.endpoint ?? envString('HYPERDX_OTLP_ENDPOINT') ?? DEFAULT_ENDPOINT
     )

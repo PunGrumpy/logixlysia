@@ -1,10 +1,11 @@
 import { getStatusCode } from '../helpers/status'
-import type { LogLevel, Options, StoreData } from '../interfaces'
-import type { PrecomputedLogParts } from '../logger/create-logger'
-import type { LoggedRequest } from '../utils/redact'
-import { createErrorReporter } from '../utils/report'
+import type { Options } from '../interfaces'
+import { isRecord } from '../utils/is-record'
+import { createErrorReporter, reportFormatError } from '../utils/report'
 import { sanitizeLogText } from '../utils/sanitize'
 import { getFileSink } from './file-sink'
+import type { FileSinkOptions } from './file-sink'
+import type { LogToTransportsInput } from './index'
 import { formatJsonLine } from './json-line'
 
 const reportFileError = createErrorReporter(
@@ -16,77 +17,70 @@ const reportRotationError = createErrorReporter(
   'log rotation failed'
 )
 
-interface LogToFileInput {
-  data: Record<string, unknown>
+interface LogToFileInput extends LogToTransportsInput {
   filePath: string
-  level: LogLevel
-  options: Options
-  precomputed: PrecomputedLogParts
-  request: LoggedRequest
-  store: StoreData
 }
 
-const resolvePathname = (
-  logQueryParams: boolean | undefined,
-  { pathname, search }: PrecomputedLogParts
-): string => (logQueryParams ? `${pathname}${search}` : pathname)
-
-const resolveStatus = (status: unknown): string =>
+const statusText = (status: unknown): string =>
   status === undefined || status === null ? '-' : String(getStatusCode(status))
 
-const resolveContext = (context: unknown): string => {
-  if (
-    context === null ||
-    typeof context !== 'object' ||
-    Array.isArray(context) ||
-    Object.keys(context).length === 0
-  ) {
-    return ''
-  }
-  return ` ${sanitizeLogText(context, Number.POSITIVE_INFINITY)}`
-}
+const contextText = (context: unknown): string =>
+  isRecord(context) && Object.keys(context).length > 0
+    ? ` ${sanitizeLogText(context, Number.POSITIVE_INFINITY)}`
+    : ''
 
-const formatTextLine = (
-  level: LogLevel,
-  data: Record<string, unknown>,
-  request: LoggedRequest,
-  precomputed: PrecomputedLogParts,
-  config: Options['config']
-): string => {
+const formatLine = ({
+  data,
+  level,
+  options: { config },
+  options,
+  precomputed,
+  request
+}: LogToFileInput): string => {
+  if (config?.fileFormat === 'json') {
+    return `${formatJsonLine(level, data, request, precomputed, options)}\n`
+  }
   const message = typeof data.message === 'string' ? data.message : ''
-  const { durationMs, time = new Date() } = precomputed
-
-  const pathname = resolvePathname(config?.logQueryParams, precomputed)
-  const head = `${time.toISOString()} ${level} ${request.method} ${sanitizeLogText(pathname, 1024)} ${resolveStatus(data.status)} ${durationMs.toFixed(2)}ms`
-  return `${head}${message ? ` ${sanitizeLogText(message)}` : ''}${resolveContext(data.context)}\n`
+  const { durationMs, pathname, search, time = new Date() } = precomputed
+  const target = config?.logQueryParams ? `${pathname}${search}` : pathname
+  const head = `${time.toISOString()} ${level} ${request.method} ${sanitizeLogText(target, 1024)} ${statusText(data.status)} ${durationMs.toFixed(2)}ms`
+  return `${head}${message ? ` ${sanitizeLogText(message)}` : ''}${contextText(data.context)}\n`
 }
 
-export const logToFile = async (input: LogToFileInput): Promise<void> => {
-  const { filePath, level, request, data, options, precomputed } = input
-  const { config } = options
-  const useTransportsOnly = config?.useTransportsOnly === true
-  const disableFileLogging = config?.disableFileLogging === true
-  if (useTransportsOnly || disableFileLogging) {
-    return
+/** What the file of a config needs. One for all its lines, as each holds it. */
+export const fileOptions = (config: Options['config']): FileSinkOptions => {
+  const onError = config?.onError
+  const reportFailure = (error: unknown): void =>
+    reportFileError(error, onError)
+  return {
+    logDirMode: config?.logDirMode,
+    logFileMode: config?.logFileMode,
+    logRotation: config?.logRotation,
+    onCloseError: reportFailure,
+    onLostLine: reportFailure,
+    onRotationError: error => reportRotationError(error, onError)
   }
+}
 
-  const line =
-    config?.fileFormat === 'json'
-      ? `${formatJsonLine(level, data, request, precomputed, options)}\n`
-      : formatTextLine(level, data, request, precomputed, config)
-
-  const onRotationError = (error: unknown): void =>
-    reportRotationError(error, config?.onError)
-
+/** Adds the line of a record to the file, and does not wait for the disk. */
+export const addToFile = (
+  input: LogToFileInput,
+  options: FileSinkOptions
+): void => {
   try {
-    await getFileSink(filePath).write(line, {
-      logDirMode: config?.logDirMode,
-      logFileMode: config?.logFileMode,
-      logRotation: config?.logRotation,
-      onRotationError
-    })
+    getFileSink(input.filePath).add(formatLine(input), options)
   } catch (error) {
-    reportFileError(error, config?.onError)
-    throw error
+    reportFormatError(error, input.options.config?.onError)
+  }
+}
+
+/** Resolves once the line of a record is in the file. */
+export const logToFile = async (input: LogToFileInput): Promise<void> => {
+  const { config } = input.options
+  if (!(config?.useTransportsOnly || config?.disableFileLogging)) {
+    await getFileSink(input.filePath).write(
+      formatLine(input),
+      fileOptions(config)
+    )
   }
 }

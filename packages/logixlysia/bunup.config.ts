@@ -46,7 +46,11 @@ const config = defineConfig({
   ],
   external: ['elysia', 'chalk', 'pino', 'pino-pretty', './load-pino.cjs'],
   format: ['esm'],
-  minify: true,
+  minifyIdentifiers: true,
+  minifySyntax: true,
+  // Elysia 1.x awaits a hook when a call follows `return` or `=>` in its text
+  // with no space between. Node keeps the text as it is in the file.
+  minifyWhitespace: false,
   name: 'Logixlysia',
   outDir: OUT_DIR,
   plugins: [cleanOutDirBeforeBuild, copy('src/logger/load-pino.cjs')],

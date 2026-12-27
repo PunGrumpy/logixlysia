@@ -10,3 +10,20 @@ export const readOrUnserializable = (read: () => unknown): unknown => {
     return UNSERIALIZABLE_TEXT
   }
 }
+
+/** `value[key]`, or `unread` when that throws. Lines read every field this way, so it takes no closure. */
+export const readKey = (
+  value: object,
+  key: PropertyKey,
+  unread: unknown = UNSERIALIZABLE_TEXT
+): unknown => {
+  try {
+    return (value as Record<PropertyKey, unknown>)[key]
+  } catch {
+    return unread
+  }
+}
+
+/** The enumerable fields of `value`, each read on its own. */
+export const readFields = (value: object): Record<string, unknown> =>
+  Object.fromEntries(Object.keys(value).map(key => [key, readKey(value, key)]))

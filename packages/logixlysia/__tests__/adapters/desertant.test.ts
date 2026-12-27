@@ -1441,6 +1441,17 @@ describe('walks what a transport serializes', () => {
     expect(meta.value).toEqual({ name: '[GIVEN_NAME_1]' })
   })
 
+  test('redacts what the toJSON of a function returns', async () => {
+    const value = Object.assign(() => 1, {
+      toJSON: () => ({ name: 'Anna Müller' })
+    })
+    const meta = await deliveredMeta({ list: [value], value })
+
+    expect(stringifyForLog(meta)).toBe(
+      '{"list":[{"name":"[GIVEN_NAME_1]"}],"value":{"name":"[GIVEN_NAME_1]"}}'
+    )
+  })
+
   test('redacts a Map and delivers it as an object with string keys', async () => {
     const meta = await deliveredMeta({
       value: new Map<number | string, string>([
@@ -1471,6 +1482,20 @@ describe('walks what a transport serializes', () => {
     )
 
     expect(meta.value).toBe(`https://x.example/p?who=${EMAIL_MASK}`)
+  })
+
+  test('redacts an Error whose name is a symbol, and its cause', async () => {
+    const cause = new Error('Anna Müller caused it')
+    const meta = await deliveredMeta({
+      value: Object.assign(new Error('Anna Müller failed', { cause }), {
+        name: Symbol('declined')
+      })
+    })
+
+    expect(JSON.parse(stringifyForLog(meta.value))).toEqual({
+      cause: { message: '[GIVEN_NAME_1] caused it', name: 'Error' },
+      message: '[GIVEN_NAME_1] failed'
+    })
   })
 
   test('delivers a toJSON that throws as [Unserializable]', async () => {
@@ -1686,6 +1711,14 @@ describe('unboxes primitive wrappers as JSON does', () => {
     expect(meta).toEqual({ big: 12n, count: 3, flag: false })
     expect(stringifyForLog(meta)).toBe('{"big":"12","flag":false,"count":3}')
   })
+
+  test('reads an object that only has the tag of a wrapper by its fields', async () => {
+    const meta = await deliveredMeta({
+      value: { name: 'Anna Müller', [Symbol.toStringTag]: 'String' }
+    })
+
+    expect(meta.value).toEqual({ name: '[GIVEN_NAME_1]' })
+  })
 })
 
 describe('calls toJSON as JSON.stringify does', () => {
@@ -1706,6 +1739,17 @@ describe('calls toJSON as JSON.stringify does', () => {
     const meta = await deliveredMeta({ value })
 
     expect(stringifyForLog(meta.value)).toBe('{"name":"[GIVEN_NAME_1]"}')
+  })
+
+  test('a function that toJSON returns is left out, whatever its own toJSON says', async () => {
+    const holder = {
+      toJSON: () => Object.assign(() => 1, { toJSON: () => 'Anna Müller' })
+    }
+    const value = { list: [holder], one: holder }
+    const meta = await deliveredMeta({ value })
+
+    expect(stringifyForLog(meta.value)).toBe('{"list":[null]}')
+    expect(stringifyForLog(value)).toBe('{"list":[null]}')
   })
 
   test('a Map entry named toJSON does not become the toJSON of what is delivered', async () => {

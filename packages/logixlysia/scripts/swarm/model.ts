@@ -34,7 +34,7 @@ type Reply = 'bad' | 'big' | 'err' | 'hang' | 'hold' | 'ok' | 'part' | 'retry'
 
 export const rank = (level?: string): number => LEVELS.indexOf(level as Level)
 
-const dice = (seed: number) => {
+export const dice = (seed: number) => {
   let state = seed + 1
   const next = (): number => {
     state = (state * 48_271) % 2_147_483_647

@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { types } from 'node:util'
 import { Elysia } from 'elysia'
 import { resolveOptions, validateTimeoutMs } from './config/resolve-options'
 import {
@@ -9,7 +10,21 @@ import {
 import { LINE_SETTLED } from './context/line-settled'
 import { createRequestContextStore, keyOf } from './context/request-context'
 import { REQUEST_LOGGER } from './context/request-logger'
-import { forgetRoute, rememberRoute, routeOf } from './context/route'
+import {
+  currentRequest,
+  findRequest,
+  isWrapOnly,
+  markUpgraded,
+  openRequest,
+  startRequest
+} from './context/shared-request'
+import type {
+  ChosenRequestId,
+  InstanceRecord,
+  ResponseSet,
+  SharedRequest,
+  Visit
+} from './context/shared-request'
 import {
   assertForkArguments,
   loggerStorage,
@@ -18,12 +33,21 @@ import {
 } from './context/storage'
 import { startServer } from './extensions'
 import { platformWaitUntil } from './helpers/platform-wait-until'
-import { fileFailure } from './helpers/served-file'
+import {
+  bodyOf,
+  fileAnswer,
+  givenHeaders,
+  holdsStoredBody,
+  isBodiless,
+  withoutPath
+} from './helpers/served-file'
 import {
   getStatusCode,
   asStatusResponse,
+  errorStatus,
   isStatusResponse,
-  levelForStatus
+  levelForStatus,
+  unwrapStatus
 } from './helpers/status'
 import type {
   LogFields,
@@ -37,7 +61,7 @@ import { createPluginLogger } from './logger'
 import {
   isExcludedRequest,
   isSuppressed,
-  reportFormatError,
+  loggedRequest,
   resolveSinks
 } from './logger/emit'
 import {
@@ -48,7 +72,9 @@ import type { ResolvedRequestIdConfig } from './middleware/request-id'
 import { closeTransports } from './output'
 import { closeAllFileSinks } from './output/file-sink'
 import {
+  afterResponseHooks,
   flushAll,
+  flushedAfterHooks,
   holdFlushes,
   shutdownWithin,
   startDeadline
@@ -57,8 +83,11 @@ import { resolveAccessLineFilter } from './sampling/access-line'
 import { elapsedMs } from './utils/duration'
 import { normalizeLoggedError } from './utils/error'
 import { catchRejection } from './utils/hook'
-import { createErrorReporter } from './utils/report'
+import { isObject, isResponse } from './utils/is-record'
+import { replaceMethods, watchIterator } from './utils/iterator'
+import { createErrorReporter, reportFormatError } from './utils/report'
 import { parseRequestUrlOnce } from './utils/request-url'
+import { settle } from './utils/settle'
 import { syntheticRequest } from './utils/synthetic-request'
 import { createWsHandlerWrapper, isLoggedFailure } from './websocket/wrap-ws'
 
@@ -71,7 +100,9 @@ export interface EmptyElysiaSlot {
 }
 
 const DEFAULT_STATUS = 200
+const NO_CONTENT_STATUS = 204
 const SWITCHING_PROTOCOLS_STATUS = 101
+const REDIRECT_STATUS = 300
 const CLIENT_ERROR_STATUS = 400
 const SERVER_ERROR_STATUS = 500
 const reportWaitUntilError = createErrorReporter('shutdown', 'waitUntil failed')
@@ -84,62 +115,91 @@ const reportWaitUntilError = createErrorReporter('shutdown', 'waitUntil failed')
  */
 const resolveHandledStatus = (
   setStatus: unknown,
-  response: unknown
+  response?: unknown
 ): number => {
   const statusResponse = asStatusResponse(response)
   if (statusResponse) {
     return statusResponse.code
   }
 
-  if (response instanceof Response && response.status !== DEFAULT_STATUS) {
+  if (isResponse(response) && response.status !== DEFAULT_STATUS) {
     return response.status
   }
 
-  if (setStatus === undefined || setStatus === null) {
-    return DEFAULT_STATUS
-  }
-
-  return getStatusCode(setStatus)
+  return setStatus === undefined ? DEFAULT_STATUS : getStatusCode(setStatus)
 }
 
 /**
- * Shared by every plugin instance. Elysia keeps only the first instance's
- * `onRequest` and `wrap` (both dedupe by plugin name), so a second instance,
- * mounted in a sibling module, never sees its requests start. It opens its
- * request scope from its derive and closes them from its own route hooks. It
- * times them from the start the first instance saw, and its line replaces the
- * one the first instance's wrap would write. Instances in one dispatch reuse
- * the request id another instance chose for the same header name, and the
- * header key it wrote, so the response carries one id.
+ * The status of a failed request, where no hook has seen the answer. With
+ * `aot: false` an error hook that waits for something can still be running. The
+ * status is then the one that Elysia 1.x sends if that hook does not answer: a
+ * 500 for a thrown `status()` too.
  */
-const requestStarts = new WeakMap<Request, bigint>()
+const statusAfterError = (
+  { error, shared }: RequestRecord,
+  set: ResponseSet
+): number => {
+  const status = resolveHandledStatus(set.status)
+  if (!shared.isDynamic || status >= REDIRECT_STATUS) {
+    return status
+  }
+  return asStatusResponse(error) ? SERVER_ERROR_STATUS : errorStatus(error)
+}
+
+/** What the client got, as far as the last hook can tell. */
+const answerSeen = (
+  record: RequestRecord,
+  set: ResponseSet,
+  response: unknown,
+  responseValue: unknown
+): { headers?: Headers; status: number } => {
+  const { error } = record
+  const answered = responseValue ?? response
+  if (error !== undefined && answered === undefined) {
+    return { status: statusAfterError(record, set) }
+  }
+  const status = resolveHandledStatus(set.status)
+  // After an error, `responseValue` can be a Response the client never got.
+  // With `aot: false` there is only `response`, the one the client got.
+  const isSent = error === undefined || responseValue === undefined
+  try {
+    if (isSent && isResponse(answered)) {
+      return {
+        headers: answered.headers,
+        status: status === DEFAULT_STATUS ? answered.status : status
+      }
+    }
+  } catch {
+    // A class of the app whose getters throw.
+  }
+  return { status }
+}
 
 /**
- * What `log.discard()` was called for: a dispatch, keyed like `lineOwners`
- * below so a Request forwarded to another app's `handle()` keeps its line
- * there, or the record itself for a job and for a call made before the
- * dispatch is known. Shared by every instance: the instance that writes the
- * line is not always the one whose `log` the handler held.
+ * On what a wrap returns, the same for a dispatch that has started: Elysia 2 can
+ * run the wraps of several instances, one inside the other.
  */
-const discarded = new WeakSet<object>()
+const VISIT = Symbol('logixlysia.visit')
+
+interface Fetch {
+  (request: Request, server: unknown): unknown
+  [VISIT]?: Visit
+}
 
 /**
- * The instance that writes a dispatch's line, keyed like `chosenRequestIds`
- * below: a Request forwarded to another app's `handle()` gets a line there
- * and keeps its own here.
+ * The state in which each instance of an app leaves its name. Elysia merges the
+ * state of every module into one, and its first `onRequest` hook can read it.
  */
-const lineOwners = new WeakMap<object, symbol>()
+const INSTANCES = '~logixlysia'
 
-/**
- * The logger current when the hook path entered a request's scope, given
- * back when it leaves: `enterWith` runs in the caller's async context, which
- * for `app.handle()` from another handler is that handler's. Shared by every
- * instance, and set by the first, so all of them give back the same one.
- */
-const callerLoggers = new WeakMap<Request, RequestScopedLogger | undefined>()
+let instanceCount = 0
 
-const upgradedRequests = new WeakSet<Request>()
-const patchedServers = new WeakSet<object>()
+/** Whether another instance on the app can write the line of a wrapped request. */
+const isContested = ({
+  seenByWrap,
+  shared: { instances = {}, set }
+}: RequestRecord): boolean =>
+  seenByWrap && set !== undefined && Object.keys(instances).length > 1
 
 /**
  * Records each request the server upgrades to a WebSocket. After an upgrade
@@ -147,14 +207,10 @@ const patchedServers = new WeakSet<object>()
  * got 101.
  */
 const trackUpgrades = (server: unknown): void => {
-  if (typeof server !== 'object' || server === null) {
+  if (!isObject(server) || typeof server.upgrade !== 'function') {
     return
   }
-  const original: unknown = Reflect.get(server, 'upgrade')
-  if (typeof original !== 'function' || patchedServers.has(server)) {
-    return
-  }
-  patchedServers.add(server)
+  const { upgrade: original } = server
   Reflect.set(
     server,
     'upgrade',
@@ -162,64 +218,334 @@ const trackUpgrades = (server: unknown): void => {
       const upgraded: unknown = Reflect.apply(original, this, args)
       const [request] = args
       if (upgraded === true && request instanceof Request) {
-        upgradedRequests.add(request)
+        markUpgraded(request)
       }
       return upgraded
     }
   )
 }
 
-interface ChosenRequestId {
-  /** The header key, as the instance that chose the id spelled it. */
-  header: string
-  id: string
+/** The id another instance in this dispatch already chose for the header name. */
+const findRequestId = (
+  { requestIds }: SharedRequest,
+  config: ResolvedRequestIdConfig
+): ChosenRequestId | undefined => {
+  const name = config.header.toLowerCase()
+  return requestIds?.find(({ header }) => header.toLowerCase() === name)
 }
 
-/**
- * Keyed by a dispatch's `set.headers`, which every instance in that dispatch
- * is handed, then by the lower-cased header name. Not by the Request: a
- * handler can pass its Request to another app's `handle()`, a new dispatch
- * whose plugin chooses its own id.
- */
-const chosenRequestIds = new WeakMap<object, Map<string, ChosenRequestId>>()
-
-/**
- * The id another instance in this dispatch already chose for the header name,
- * else one this instance chooses now under its own header key.
- */
+/** That one, else one this instance chooses now under its own header key. */
 const chooseRequestId = (
   request: Request,
-  setHeaders: object,
+  shared: SharedRequest,
   config: ResolvedRequestIdConfig
 ): ChosenRequestId => {
-  const name = config.header.toLowerCase()
-  const chosen =
-    chosenRequestIds.get(setHeaders) ?? new Map<string, ChosenRequestId>()
-  const existing = chosen.get(name)
-  if (existing !== undefined) {
+  const existing = findRequestId(shared, config)
+  if (existing) {
     return existing
   }
   const choice: ChosenRequestId = {
     header: config.header,
-    id: getOrCreateRequestId(request, config)
+    id: getOrCreateRequestId(request, config),
+    isStamped: false
   }
-  chosen.set(name, choice)
-  chosenRequestIds.set(setHeaders, chosen)
+  shared.requestIds ??= []
+  shared.requestIds.push(choice)
   return choice
 }
 
-/**
- * The key the request id goes out under: the one the instance that chose the
- * id wrote, else this instance's own.
- */
-const requestIdHeaderKey = (
-  setHeaders: object,
-  config: ResolvedRequestIdConfig
-): string =>
-  chosenRequestIds.get(setHeaders)?.get(config.header.toLowerCase())?.header ??
-  config.header
+/** The id in `set.headers`, which can be a `Headers` of the app. */
+const heldRequestId = (
+  headers: ResponseSet['headers'] | Headers | undefined,
+  { header }: ChosenRequestId
+): number | string | undefined =>
+  headers instanceof Headers
+    ? (headers.get(header) ?? undefined)
+    : headers?.[header]
 
-type WaitUntil = (promise: Promise<void>) => void
+/** On a copy, because an app may assign one object from every request. */
+const withRequestId = (
+  headers: ResponseSet['headers'],
+  { header, isStamped }: ChosenRequestId,
+  id: number | string
+): ResponseSet['headers'] | Headers => {
+  if (headers instanceof Headers) {
+    const copy = new Headers(headers)
+    copy.set(header, `${id}`)
+    return copy
+  }
+  const copy = { ...headers }
+  return Object.defineProperty(copy, header, {
+    configurable: true,
+    enumerable: !isStamped || Object.keys(copy).length > 0,
+    value: id,
+    writable: true
+  })
+}
+
+/**
+ * The request ids that a headers object shows, all of one dispatch. One that
+ * hides an id has no entry: no app hides its own, so the id is that of a
+ * request.
+ */
+const shownIds = new WeakMap<
+  ResponseSet['headers'],
+  SharedRequest['requestIds']
+>()
+
+/** Those of another dispatch, when the app shares the object. */
+const idsLeftIn = (
+  headers: ResponseSet['headers'],
+  { requestIds }: SharedRequest
+): SharedRequest['requestIds'] => {
+  const ids = shownIds.get(headers)
+  return ids === requestIds ? undefined : ids
+}
+
+/**
+ * Puts the request id on `set.headers` as the request starts. In place, because
+ * a hook may have kept the object to add a header later. On a copy when it is
+ * a `Headers`, or an object that holds the id of another request because the
+ * app shares it. The copy of a frozen object is frozen, so that a later write
+ * to it fails as it does without the plugin.
+ */
+const addRequestIdHeader = (
+  shared: SharedRequest,
+  set: ResponseSet,
+  choice: ChosenRequestId
+): void => {
+  const { headers } = set
+  const { header, id, isStamped } = choice
+  const written = headers?.[header]
+  const left = idsLeftIn(headers, shared)
+  if (left) {
+    shared.leftover = headers
+  } else if (written === id) {
+    return
+  }
+  const names = Object.keys(headers ?? {})
+  const isShown = !isStamped || names.length > 0
+  if (
+    headers &&
+    !left &&
+    (written === undefined || names.includes(header)) &&
+    !(headers instanceof Headers) &&
+    Reflect.defineProperty(headers, header, {
+      configurable: true,
+      enumerable: isShown,
+      value: id,
+      writable: true
+    })
+  ) {
+    if (isShown) {
+      shownIds.set(headers, shared.requestIds)
+    }
+    return
+  }
+  const copy = withRequestId(headers, choice, id)
+  for (const { header: name } of left ?? []) {
+    if (name !== header) {
+      Reflect.deleteProperty(copy, name)
+    }
+  }
+  Reflect.set(
+    set,
+    'headers',
+    Object.isFrozen(headers) ? Object.freeze(copy) : copy
+  )
+}
+
+/** In place of what Elysia made an answer of, when no hook of ours saw that. */
+const UNSEEN = Symbol('unseen')
+
+/** What Elysia made the answer of, out of the `status()` it can be in. */
+const answeredWith = ({ context, contextError }: SharedRequest): unknown =>
+  // The answer to an error is not in there.
+  context === undefined || context.error !== contextError
+    ? UNSEEN
+    : unwrapStatus(context.responseValue)
+
+/** What a promise gave. One that is still open is not what Elysia sent. */
+const peek = async (promise: Promise<unknown>): Promise<unknown> => {
+  try {
+    return unwrapStatus(await Promise.race([promise, UNSEEN]))
+  } catch {
+    return UNSEEN
+  }
+}
+
+/**
+ * Whether Elysia makes a new `Response` of `answered` for each request. A look
+ * at the body can tell this too, but on Bun it can take longer than all else
+ * the id needs.
+ */
+const isMadeAnew = (answered: unknown): boolean =>
+  answered !== UNSEEN &&
+  (Object(answered) !== answered ||
+    answered instanceof Blob ||
+    answered instanceof ReadableStream ||
+    isIterator(answered))
+
+/**
+ * Whether an answer shows the id of an earlier request, out of a headers object
+ * that the requests of the app share. A hook of ours may not have seen a handler
+ * assign that object, or a copy of it.
+ */
+const showsOldId = (
+  { requestId, shared }: RequestRecord,
+  written: string
+): boolean => {
+  const { set } = shared
+  if (!requestId || !set) {
+    return false
+  }
+  const { headers } = set
+  const old = heldRequestId(
+    idsLeftIn(headers, shared) ? headers : shared.leftover,
+    requestId
+  )
+  return old !== undefined && written === `${old}`
+}
+
+/**
+ * Puts the request id on the response when `set.headers` hides it. With a header
+ * in there Elysia builds each `Response` of the app anew. The new one has no
+ * content type if the app gave none, forgets where a part of a file ends, and
+ * has a proxied body read as text. The value is the one in `set.headers`, which
+ * a handler can have changed or removed.
+ *
+ * An app can answer every request with one `Response`. An id written into it
+ * would go out with every later answer that Elysia builds from it, so one
+ * without a body is copied. A body can be sent once, so any other `Response`
+ * gets the id itself. One in `stamped` has the id of a request already: it is
+ * sent again, or the app got it from its own `handle()`.
+ */
+const withRequestIdHeader = (
+  record: RequestRecord,
+  answered: unknown,
+  response: unknown,
+  stamped: WeakSet<object>
+): unknown => {
+  const { requestId, setHeaders } = record
+  const id = requestId && heldRequestId(setHeaders, requestId)
+  if (!requestId || id === undefined || !isResponse(response)) {
+    return response
+  }
+  const { header } = requestId
+  const stamp = (answer: Response): Response => {
+    answer.headers.set(header, `${id}`)
+    stamped.add(answer)
+    return answer
+  }
+  try {
+    if (stamped.has(response)) {
+      return stamp(bodyOf(response) === 'stream' ? response : response.clone())
+    }
+    // What Elysia builds from a stamped one has the id of an earlier request.
+    if (!stamped.has(answered as object)) {
+      const written = response.headers.get(header)
+      if (written !== null && !showsOldId(record, written)) {
+        // Elysia wrote it there, when `set.headers` shows it.
+        if (written === `${id}`) {
+          stamped.add(response)
+        }
+        return response
+      }
+      if (!isMadeAnew(answered) && isBodiless(response)) {
+        return stamp(new Response(null, response))
+      }
+    }
+    return stamp(response)
+  } catch {
+    // On Node the headers of a `fetch()` response cannot be changed.
+  }
+  try {
+    return stamp(new Response(response.body, response))
+  } catch {
+    return response
+  }
+}
+
+/**
+ * The server sets `transfer-encoding` itself. When the answer of the app has it
+ * and `set.headers` is not empty, Elysia reads the body as text and hides its
+ * failure, and before 1.4 that can take Bun down.
+ */
+const dropTransferEncoding = (
+  { headers }: ResponseSet,
+  returned: unknown
+): void => {
+  if (
+    process.versions.bun &&
+    isResponse(returned) &&
+    (headers instanceof Headers || Object.keys(headers ?? {}).length > 0) &&
+    givenHeaders(returned).has('transfer-encoding')
+  ) {
+    returned.headers.delete('transfer-encoding')
+  }
+}
+
+/** Shows a hidden id, so that Elysia builds a `Response` with it. */
+const showRequestId = (
+  { requestIds }: SharedRequest,
+  { headers }: ResponseSet,
+  { header }: ChosenRequestId
+): void => {
+  if (
+    !Object.keys(headers).includes(header) &&
+    Object.hasOwn(headers, header)
+  ) {
+    Reflect.defineProperty(headers, header, { enumerable: true })
+    shownIds.set(headers, requestIds)
+  }
+}
+
+/** Readies what a handler returned for Elysia and for the wrap. */
+const readyAnswer = (
+  { requestId, shared }: RequestRecord,
+  set: ResponseSet,
+  returned: unknown
+): void => {
+  if (requestId) {
+    dropTransferEncoding(set, returned)
+    if (isResponse(returned) && !(returned instanceof Response)) {
+      // A server cannot send every one of these, but Elysia can read them.
+      showRequestId(shared, set, requestId)
+    }
+  }
+  if (shared.wrapper && isStoredEvents(returned, set.headers)) {
+    storedEvents.add(returned as Response)
+  }
+}
+
+/** For a promise that Elysia hands on. It reads what that gave after this. */
+const readyLater = async (
+  record: RequestRecord,
+  set: ResponseSet,
+  pending: Promise<unknown>
+): Promise<void> => {
+  try {
+    readyAnswer(record, set, unwrapStatus(await pending))
+  } catch {
+    // Elysia answers for a handler that failed.
+  }
+}
+
+/** Only with `aot: false` does Elysia 1.x still call `status` by its old name. */
+const isDynamic = ({ context }: Pick<SharedRequest, 'context'>): boolean =>
+  context?.status !== undefined && context.error === context.status
+
+/** Lets the wrap see later what Elysia made the answer of, or what failed. */
+const keepContext = (
+  { shared }: RequestRecord,
+  { context }: Pick<SharedRequest, 'context'>,
+  contextError: unknown
+): void => {
+  if (shared.wrapper) {
+    shared.context = context
+    shared.contextError = contextError
+  }
+}
 
 /**
  * Inside a flush handed to `waitUntil`, and in anything it starts, holds that
@@ -234,25 +560,160 @@ const handOffFlushes = new AsyncLocalStorage<{
 /** Lines a flush's own descendants write past this generation get no flush. */
 const LAST_LATE_FLUSH_GENERATION = 1
 
-interface RequestRecord {
+interface RequestRecord extends InstanceRecord {
+  /** Lets another instance end it. */
+  readonly finish: (
+    request: Request,
+    record: RequestRecord,
+    status: number,
+    responseHeaders?: Headers
+  ) => void
+  /** Lets another instance hand over the flush of its lines. */
+  readonly handOff: (record: RequestRecord, line: Promise<void>) => void
   error?: unknown
-  /** The final line is written and its flush handed over, so a later line needs its own. */
-  finalFlushHandedOff: boolean
+  /**
+   * The flush that delivers the final line. `waiting` is with `waitUntil` and
+   * starts once that line is written. `started` leaves out any later line,
+   * which needs a flush of its own.
+   */
+  finalFlush: 'due' | 'waiting' | 'started'
+  /** The app logged through this instance during the request. */
+  hasOwnLines: boolean
+  readonly instance: string
+  /** A hook of this instance saw what the handler returned. */
+  isAnswered: boolean
   lateFlushQueued: boolean
   log?: RequestScopedLogger
   /** The promise a handler returned unawaited; the line waits for it. */
   pendingHandler?: Promise<unknown>
   phase: 'open' | 'streaming' | 'closed'
-  /** What the handler returned, which the wrap cannot read off the response. */
-  returned?: unknown
+  requestId?: ChosenRequestId
   scopeOpen: boolean
   seenByWrap: boolean
-  set?: object
-  setHeaders?: Record<string, string | number>
-  startedAt: bigint
+  /** The `set.headers` the scope opened with, the request id in it. */
+  setHeaders?: ResponseSet['headers']
+  streamHeaders?: Headers
   streamPulled: boolean
   streamStatus?: number
   waitUntil?: WaitUntil
+}
+
+const recordsOf = ({ records }: SharedRequest): RequestRecord[] =>
+  Object.values(records) as RequestRecord[]
+
+/**
+ * Takes the dispatch's line, unless another instance took it first, which
+ * then only finalizes its record.
+ */
+const claimLine = ({ instance, shared }: RequestRecord): void => {
+  shared.owner ??= instance
+}
+
+/**
+ * The one to write the line, for the hooks of an instance on the app. Elysia
+ * runs these after an error in any route, also in one of a module that has an
+ * instance of its own.
+ */
+const ownerOf = (record: RequestRecord): RequestRecord => {
+  const { handlerRecord, routeRecord } = record.shared
+  return (routeRecord ?? handlerRecord ?? record) as RequestRecord
+}
+
+/**
+ * For the `line` that `owner` writes after the answer. Each instance has its own
+ * transports, and one that wrote lines for the app needs a flush as well.
+ */
+const handOffLines = (owner: RequestRecord, line: Promise<void>): void => {
+  for (const record of recordsOf(owner.shared)) {
+    if (record === owner || record.hasOwnLines) {
+      record.handOff(record, line)
+    }
+  }
+}
+
+/**
+ * Called from the hooks that Elysia runs for the routes of this instance
+ * alone, while the wrap of each instance sees every request of the app.
+ */
+const claimAmongWraps = (record: RequestRecord): void => {
+  if (record.seenByWrap) {
+    claimLine(record)
+  }
+}
+
+/**
+ * Ends a dispatch for the other instances that have no wrap to do so. They hold
+ * the lines that the app wrote through them for tail sampling.
+ */
+const finishOthers = (
+  request: Request,
+  { error, shared }: RequestRecord,
+  status: number
+): void => {
+  for (const other of recordsOf(shared)) {
+    if (other.phase === 'open' && !other.seenByWrap) {
+      other.error ??= error
+      other.finish(request, other, status)
+    }
+  }
+}
+
+/**
+ * Another instance can hold lines whose fate depends on the error, and Elysia
+ * does not run its hook.
+ */
+const keepError = ({ shared }: RequestRecord, error: unknown): void => {
+  for (const record of recordsOf(shared)) {
+    if (record.phase !== 'closed') {
+      record.error = error
+    }
+  }
+}
+
+/**
+ * Whether a hook saw it before. Inside `guard()` Elysia runs the error hooks
+ * twice, and with `aot: false` the last hook can run before one of them.
+ */
+const isSeenAgain = ({ shared }: RequestRecord, error: unknown): boolean => {
+  const { lastError } = shared
+  shared.lastError =
+    Object(error) === error ? new WeakRef(error as object) : error
+  return (
+    error === (lastError instanceof WeakRef ? lastError.deref() : lastError)
+  )
+}
+
+const rememberRoute = ({ shared }: RequestRecord, route: unknown): void => {
+  if (typeof route === 'string' && route.length > 0) {
+    shared.route = route
+  }
+}
+
+/**
+ * Puts the request ids on the headers object a handler assigned over the one
+ * they were written to, each if the handler gave it none, and shows the one of
+ * the instance in an object that got another header. The ids are those in the
+ * old object, where the handler can have changed or removed them.
+ */
+const keepRequestIdHeader = (record: RequestRecord, set: ResponseSet): void => {
+  const { requestId, setHeaders, shared } = record
+  const { headers } = set
+  if (setHeaders === headers) {
+    if (requestId && Object.keys(headers).length > 0) {
+      showRequestId(shared, set, requestId)
+    }
+    return
+  }
+  const isHeld = shownIds.has(headers)
+  for (const choice of shared.requestIds ?? []) {
+    const id = heldRequestId(setHeaders, choice)
+    const given = writtenHeader(headers, choice.header.toLowerCase())
+    const old = heldRequestId(shared.leftover, choice)
+    if (id !== undefined && (isHeld || (given ?? old) === old)) {
+      Reflect.set(set, 'headers', withRequestId(set.headers, choice, id))
+    }
+  }
+  record.setHeaders = set.headers
 }
 
 /**
@@ -275,37 +736,75 @@ const streamFailure = (thrown: unknown): unknown =>
     ? new Error('The response stream failed with undefined')
     : thrown
 
-const responseStatus = (response: unknown): number =>
-  response instanceof Response ? response.status : DEFAULT_STATUS
+/** `missing` is the status the server sends when it gets no `Response`. */
+const responseStatus = (response: unknown, missing: number): number =>
+  isResponse(response) ? response.status : missing
 
-const isEventStream = (response: unknown): boolean =>
-  response instanceof Response &&
-  (response.headers.get('content-type')?.startsWith('text/event-stream') ??
-    false)
+/**
+ * What `set.headers` has under a name, given in lower case. An app can assign a
+ * `Headers` to it. Of two spellings Elysia puts the last on a `Response`.
+ */
+const writtenHeader = (
+  headers: ResponseSet['headers'] | Headers | undefined,
+  name: string
+): unknown =>
+  !headers || headers instanceof Headers
+    ? headers?.get(name)
+    : Object.entries(headers).findLast(
+        ([key]) => key.toLowerCase() === name
+      )?.[1]
 
 /** Set by the AI SDK's `toUIMessageStreamResponse()`. */
 const UI_MESSAGE_STREAM_HEADER = 'x-vercel-ai-ui-message-stream'
 
 /**
- * The body of a response sent as a live stream of events, whose end is the
- * end of the request. Only the headers are read first: a file, JSON or HTML
- * response never matches, and its body is never touched, so the runtime
- * still sends it as it does today. An encoded body is left alone because
- * re-wrapping it can hand the client decoded bytes.
+ * Every `Response` over a file or bytes that a handler returned as a stream of
+ * events. Elysia can build a new one from it, which has a stream.
  */
-const liveStreamBody = (
-  response: Response
-): ReadableStream<Uint8Array> | undefined => {
-  const { headers } = response
-  if (headers.has('content-encoding')) {
-    return
-  }
-  const type = headers.get('content-type')?.toLowerCase() ?? ''
-  const live =
+const storedEvents = new WeakSet<Response>()
+
+/** What the client gets: Elysia adds what only `setHeaders` has. */
+const sentHeader = (
+  name: string,
+  headers: Headers,
+  setHeaders: ResponseSet['headers'] | Headers | undefined
+): unknown => headers.get(name) ?? writtenHeader(setHeaders, name)
+
+/** Whether a response with these headers is sent as a live stream of events. */
+const isLive = (
+  headers: Headers,
+  setHeaders?: ResponseSet['headers'] | Headers
+): boolean => {
+  const type = String(
+    sentHeader('content-type', headers, setHeaders)
+  ).toLowerCase()
+  return (
     type.startsWith('text/event-stream') ||
     type.startsWith('application/x-ndjson') ||
-    headers.has(UI_MESSAGE_STREAM_HEADER)
-  if (!live) {
+    Boolean(sentHeader(UI_MESSAGE_STREAM_HEADER, headers, setHeaders))
+  )
+}
+
+/**
+ * The body of a response sent as a live stream of events, whose end is the
+ * end of the request. A JSON or HTML response never matches, nor does a file
+ * or text sent under one of these types. Their `body` is never read, so the
+ * runtime still sends them as it does today. An encoded body is left alone
+ * because re-wrapping it can hand the client decoded bytes. With `mayIterate`
+ * a stream of any type counts, as Elysia may be reading an iterator for it.
+ */
+const liveStreamBody = (
+  response: Response,
+  mayIterate: boolean,
+  answered: unknown
+): ReadableStream<Uint8Array> | undefined => {
+  const { headers } = response
+  if (
+    headers.has('content-encoding') ||
+    !(mayIterate || isLive(headers)) ||
+    storedEvents.has(answered as Response) ||
+    holdsStoredBody(response)
+  ) {
     return
   }
   const { body } = response
@@ -313,27 +812,174 @@ const liveStreamBody = (
 }
 
 /**
- * Passes `body` through unchanged and calls `onEnd` once, when it ends,
- * fails or is cancelled.
+ * Whether `response` is surely what Elysia streams from an iterator. A later
+ * hook can have read its first value and then answered with something else.
+ */
+const isIterated = (response: unknown): boolean =>
+  !(response instanceof Response) || response.headers.has('transfer-encoding')
+
+/**
+ * Whether the iterator we follow is the body being sent. A recorded error means
+ * Elysia failed to build the stream after its first pull and answered with an
+ * error response instead. Bun makes the signal of a request when it is asked
+ * for, which most requests can do without.
+ */
+const isBodyPulled = (
+  request: Request,
+  { error, phase, streamPulled }: RequestRecord
+): boolean =>
+  phase === 'streaming' &&
+  streamPulled &&
+  error === undefined &&
+  !request.signal.aborted
+
+/**
+ * Whether Elysia streams an iterator that no hook of ours saw, as in an app that
+ * mounts the plugin through a setup plugin. Only then is this header in `set`.
+ */
+const isUnseenStream = (
+  { error, shared }: RequestRecord,
+  answered: unknown
+): boolean =>
+  answered === UNSEEN &&
+  error === undefined &&
+  Reflect.has(shared.set?.headers ?? {}, 'transfer-encoding')
+
+/** Whether what a handler returned belongs in `storedEvents`. */
+const isStoredEvents = (
+  returned: unknown,
+  setHeaders: ResponseSet['headers']
+): boolean => {
+  if (!isResponse(returned)) {
+    return false
+  }
+  const headers = givenHeaders(returned)
+  if (!isLive(headers, setHeaders) || !holdsStoredBody(returned)) {
+    return false
+  }
+  if (!headers.has('content-type')) {
+    returned.headers.delete('content-type')
+  }
+  return true
+}
+
+/**
+ * The headers of what a handler returned, before Elysia maps it. Next to a
+ * request id Elysia builds a new `Response`, which has the type that Bun picks
+ * for a file or a Blob only if it was read here. An app's own type goes first.
+ */
+const headersToMap = (
+  returned: unknown,
+  setHeaders: ResponseSet['headers']
+): Headers | undefined => {
+  if (!isResponse(returned)) {
+    return
+  }
+  return writtenHeader(setHeaders, 'content-type')
+    ? givenHeaders(returned)
+    : returned.headers
+}
+
+/** For a later read: Bun takes the length out of a response as it sends it. */
+const keptHeaders = (headers: Headers | undefined): Headers | undefined =>
+  headers && new Headers(headers)
+
+/**
+ * Before 1.4, JavaScript that reads a `type: 'direct'` stream, which is also
+ * the body of `new Response(asyncGenerator)`, can take Bun down: a stream that
+ * waits hangs the process, and one that fails rejects a promise that nobody
+ * can catch.
+ */
+const BREAKS_DIRECT_STREAMS =
+  process.versions.bun !== undefined &&
+  Bun.semver.satisfies(process.versions.bun, '<1.4.0')
+
+const DIRECT_STREAM = new Error('Only Bun can read a direct stream')
+
+const NoSink = function NoSink(): never {
+  throw DIRECT_STREAM
+}
+
+/** What the plugin asks the server that its app started. */
+interface StartedServer {
+  requestIP?: (request: Request) => unknown
+}
+
+/**
+ * Whether a server received `request`. A client of HTTP/1.0 can leave `host`
+ * out. The URL is then only a path, which `new Request()` refuses, unless the
+ * client sent a whole one.
+ */
+const isServed = (request: Request, server: StartedServer | null): boolean =>
+  request.headers.has('host') ||
+  request.url.startsWith('/') ||
+  Boolean(server?.requestIP?.(request))
+
+/**
+ * A reader for `body`, or `undefined` when it is left to Bun, untouched. Only
+ * a server can send a body that no JavaScript reads, so the answer to any other
+ * request gets a reader. Nothing on a direct stream tells it from another one,
+ * but Bun builds an `ArrayBufferSink` before anything else to start it.
+ */
+const readerOf = (
+  body: ReadableStream<Uint8Array>,
+  request: Request,
+  server: StartedServer | null
+): ReadableStreamDefaultReader<Uint8Array> | undefined => {
+  if (!BREAKS_DIRECT_STREAMS || !isServed(request, server)) {
+    return body.getReader()
+  }
+  const { ArrayBufferSink } = Bun
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
+  Reflect.set(Bun, 'ArrayBufferSink', NoSink)
+  try {
+    // `getReader()` forgets how to start a stream before it starts it, so a
+    // direct one could not be read any more. `pipeTo()` does not. It starts
+    // the stream, finds it locked by the reader taken here, and throws.
+    body.pipeTo(new WritableStream(), {
+      get preventCancel() {
+        reader = new ReadableStreamDefaultReader(body)
+        return true
+      }
+    })
+  } catch (error) {
+    if (error === DIRECT_STREAM) {
+      reader?.releaseLock()
+      return
+    }
+    if (!(error instanceof TypeError)) {
+      throw error
+    }
+  } finally {
+    Reflect.set(Bun, 'ArrayBufferSink', ArrayBufferSink)
+  }
+  return reader
+}
+
+/**
+ * Whether Bun can send `chunk`. It ends the response at any other one, and
+ * before 1.4 it neither reads nor cancels the stream after that.
+ */
+const isTextOrBytes = (chunk: unknown): boolean =>
+  typeof chunk === 'string' ||
+  types.isStringObject(chunk) ||
+  types.isAnyArrayBuffer(chunk) ||
+  ArrayBuffer.isView(chunk)
+
+/**
+ * Passes what `reader` gives through unchanged and calls `onEnd` when it ends,
+ * fails or is cancelled, which can be more than once.
  */
 const observeBody = (
-  body: ReadableStream<Uint8Array>,
+  reader: ReadableStreamDefaultReader<Uint8Array>,
   onEnd: (thrown?: unknown) => void
-): ReadableStream<Uint8Array> => {
-  const reader = body.getReader()
-  let ended = false
-  const end = (thrown?: unknown): void => {
-    if (!ended) {
-      ended = true
-      onEnd(thrown)
-    }
-  }
-  return new ReadableStream<Uint8Array>({
+): ReadableStream<Uint8Array> =>
+  new ReadableStream<Uint8Array>({
     cancel: async reason => {
       try {
         await reader.cancel(reason)
       } finally {
-        end()
+        onEnd()
       }
     },
     pull: async controller => {
@@ -341,160 +987,84 @@ const observeBody = (
       try {
         next = await reader.read()
       } catch (error) {
-        end(streamFailure(error))
+        onEnd(streamFailure(error))
         controller.error(error)
         return
       }
       if (next.done) {
-        end()
+        onEnd()
         controller.close()
         return
+      }
+      if (!isTextOrBytes(next.value)) {
+        onEnd(
+          new TypeError(
+            `The response stream sent a chunk of type ${typeof next.value}, which is neither text nor bytes`
+          )
+        )
       }
       controller.enqueue(next.value)
     }
   })
+
+type BodyIterator = AsyncIterator<unknown> | Iterator<unknown>
+
+/** Elysia streams whatever has a `next()`. A getter of the app can throw. */
+const isIterator = (value: unknown): value is BodyIterator => {
+  try {
+    return isObject(value) && typeof value.next === 'function'
+  } catch {
+    return false
+  }
 }
 
-const ITERATOR_METHODS = new Set(['next', 'return', 'throw'])
-
-const isGeneratorObject = (
-  value: unknown
-): value is AsyncIterable<unknown> | Iterable<unknown> =>
-  typeof value === 'object' &&
-  value !== null &&
-  typeof (value as { next?: unknown }).next === 'function' &&
-  (Symbol.asyncIterator in value || Symbol.iterator in value)
+/**
+ * Whether no other request can answer with this iterator. Elysia 2 hands the
+ * hooks a branch of the generator, which is an object without a prototype.
+ */
+const isOneTimeBody = (value: BodyIterator): boolean =>
+  types.isGeneratorObject(value) || Object.getPrototypeOf(value) === null
 
 /**
- * Elysia uses a `ReadableStream` yielded first as the whole body and never
- * pulls the generator again. A `Response` yielded anywhere, or a stream
- * yielded later, is encoded like any other chunk. Only the first value can
- * take the response over.
+ * The iterator one request gets of a body that can answer several. It keeps
+ * the class and the marks of the body, such as the one of `sse(iterator)`, by
+ * which Elysia tells how to send it.
  */
-const takesOverResponse = (first: unknown): boolean =>
-  first instanceof ReadableStream
-
-/**
- * Pulls a handler's generator, inside the request's logger scope when
- * `useAsyncLocalStorage` is on. Elysia pulls every value after the first
- * from a ReadableStream `pull`, which Bun 1.3.14 runs in the context of
- * whoever reads the body rather than the one the wrap entered, so the
- * body would otherwise lose `useLogger()` after its first `yield`.
- */
-type RunInScope = <T>(pull: () => T) => T
-
-const runUnscoped: RunInScope = pull => pull()
-
-/** Resolves once Elysia has run the `afterResponse` hooks of this turn. */
-const afterResponseHooks = (): Promise<void> => {
-  const { promise, resolve }: PromiseWithResolvers<void> =
-    Promise.withResolvers()
-  setImmediate(() => {
-    setImmediate(resolve)
+const ownIterator = (body: BodyIterator): object => {
+  const own: object = Object.create(Object.getPrototypeOf(body), {
+    ...Object.getOwnPropertyDescriptors(body),
+    [Symbol.asyncIterator in body ? Symbol.asyncIterator : Symbol.iterator]: {
+      value: () => own
+    },
+    next: {
+      configurable: true,
+      value: (...args: [] | [unknown]) => body.next(...args)
+    },
+    return: {
+      configurable: true,
+      value: (value?: unknown) => body.return?.(value) ?? { done: true }
+    }
   })
-  return promise
+  return own
 }
 
-const runInLoggerScope =
-  (logger: RequestScopedLogger): RunInScope =>
-  pull =>
-    loggerStorage.run(logger, pull)
+/** Whose logger the body of a generator gets that was returned to the hooks. */
+const bodyLoggers = new WeakMap<object, RequestScopedLogger>()
 
-const returnRecordingError = async (
-  record: RequestRecord,
-  iterator: AsyncIterator<unknown>
-): Promise<void> => {
-  try {
-    await iterator.return?.()
-  } catch (error) {
-    record.error ??= streamFailure(error)
-    throw error
-  }
-}
-
-const returnSyncRecordingError = (
-  record: RequestRecord,
-  iterator: Iterator<unknown>
-): void => {
-  try {
-    iterator.return?.()
-  } catch (error) {
-    record.error ??= streamFailure(error)
-    throw error
-  }
-}
-
-const wrapAsyncStream = async function* wrapAsyncStream(
-  record: RequestRecord,
-  source: AsyncIterable<unknown>,
-  runInScope: RunInScope,
-  onSettled: () => void
-): AsyncGenerator<unknown, unknown> {
-  record.streamPulled = true
-  const iterator = source[Symbol.asyncIterator]()
-  const scoped: AsyncIterator<unknown> = {
-    next: (...args) => runInScope(() => iterator.next(...args)),
-    return: iterator.return?.bind(iterator),
-    throw: iterator.throw?.bind(iterator)
-  }
-  try {
-    const first = await scoped.next()
-    if (first.done) {
-      return first.value
-    }
-    if (takesOverResponse(first.value)) {
-      record.phase = 'open'
-    }
-    yield first.value
-    return yield* { [Symbol.asyncIterator]: () => scoped }
-  } catch (error) {
-    record.error = streamFailure(error)
-    throw error
-  } finally {
-    // A body cancelled before its first read parks this generator at the
-    // `yield` above, outside the delegation, so forward the cancel by hand
-    // (a no-op on a source that already finished). The request settles even
-    // when the source's own cleanup throws.
-    try {
-      await returnRecordingError(record, iterator)
-    } finally {
-      onSettled()
-    }
-  }
-}
-
-const wrapSyncStream = function* wrapSyncStream(
-  record: RequestRecord,
-  source: Iterable<unknown>,
-  runInScope: RunInScope,
-  onSettled: () => void
-): Generator<unknown, unknown> {
-  record.streamPulled = true
-  const iterator = source[Symbol.iterator]()
-  const scoped: Iterator<unknown> = {
-    next: (...args) => runInScope(() => iterator.next(...args)),
-    return: iterator.return?.bind(iterator),
-    throw: iterator.throw?.bind(iterator)
-  }
-  try {
-    const first = scoped.next()
-    if (first.done) {
-      return first.value
-    }
-    if (takesOverResponse(first.value)) {
-      record.phase = 'open'
-    }
-    yield first.value
-    return yield* { [Symbol.iterator]: () => scoped }
-  } catch (error) {
-    record.error = streamFailure(error)
-    throw error
-  } finally {
-    try {
-      returnSyncRecordingError(record, iterator)
-    } finally {
-      onSettled()
-    }
+/**
+ * Runs `finish` when the body ends, and when its client leaves: a source that
+ * waits for its next value would otherwise get no line until that wait
+ * settles, which may be never.
+ */
+const finishOnAbort = (
+  { signal }: Request,
+  finish: (thrown?: unknown) => void
+): ((thrown?: unknown) => void) => {
+  const onAbort = (): void => finish()
+  signal.addEventListener('abort', onAbort)
+  return thrown => {
+    signal.removeEventListener('abort', onAbort)
+    finish(thrown)
   }
 }
 
@@ -546,6 +1116,8 @@ export type LogixlysiaPlugin<TFields extends object = LogFields> =
 
 const DEFAULT_FLUSH_TIMEOUT_MS = 5000
 
+type WaitUntil = (promise: Promise<void>) => void
+
 /**
  * The scope that lifts a plugin's hooks into the app that mounts it. Elysia
  * 1.x calls it `'scoped'` and promotes any other name to global; 2.x calls it
@@ -561,43 +1133,62 @@ const parentScope = (): 'scoped' => {
     return 'plugin' as 'scoped'
   }
 }
+const PARENT_SCOPE = parentScope()
 
 /**
- * The response headers an enricher gets to read, merged the way Elysia builds
- * the wire response: a header on a returned `Response` wins, and
- * `set.headers` fills in the ones it lacks. `set-cookie` is the exception:
- * Elysia sends the cookies from both, so an enricher sees every one (a string
- * for a single cookie, an array for several). A response that already went
- * through Elysia's merge carries the `set.headers` cookie, so it is not added
- * twice. A `set.headers` cookie that is an array is split into one cookie
- * each, and Elysia drops it when the Response has a cookie of its own, so
- * the enricher does too. Only built when an enricher will actually read it.
+ * Next to a cookie of a `Response`, Elysia 2 sends each other cookie of
+ * `set.headers` once. 1.4 sends only a string under the lower-case name.
+ */
+const SENDS_EVERY_COOKIE = PARENT_SCOPE !== 'scoped'
+
+/**
+ * The response headers an enricher gets to read, under lower-case names and
+ * merged the way Elysia builds the wire response: a header on a returned
+ * `Response` wins, and `set.headers` fills in the ones it lacks. `set-cookie`
+ * is the exception: Elysia sends the cookies from both, so an enricher sees
+ * every one (a string for a single cookie, an array for several). Only built
+ * when an enricher will actually read it.
  */
 const readableResponseHeaders = (
-  setHeaders: Record<string, string | number>,
+  setHeaders: object,
   responseHeaders?: Headers
 ): Record<string, unknown> => {
-  const merged: Record<string, unknown> = {}
-  if (responseHeaders) {
-    for (const [key, value] of responseHeaders) {
-      merged[key] = value
-    }
-  }
-  for (const [key, value] of Object.entries(setHeaders)) {
-    if (key !== 'set-cookie' && !responseHeaders?.has(key)) {
-      merged[key] = value
-    }
-  }
+  const merged: Record<string, unknown> = Object.fromEntries(
+    responseHeaders ?? []
+  )
   const cookies = responseHeaders?.getSetCookie() ?? []
-  const setCookie: unknown = setHeaders['set-cookie']
-  if (Array.isArray(setCookie)) {
-    // Elysia turns an array into a `Headers` before it merges, and that merge
-    // keeps the array's cookies only when the Response has none of its own.
-    if (cookies.length === 0) {
-      cookies.push(...setCookie.map(String))
+  const hasOwnCookies = cookies.length > 0
+  try {
+    // The request id can be a property that is not enumerable.
+    const fields: Iterable<[string, unknown]> =
+      setHeaders instanceof Headers
+        ? setHeaders
+        : Object.getOwnPropertyNames(setHeaders).map(name => [
+            name,
+            Reflect.get(setHeaders, name)
+          ])
+    for (const [name, value] of fields) {
+      const key = name.toLowerCase()
+      if (key === 'set-cookie') {
+        const written = [value].flat().map(String)
+        if (!hasOwnCookies) {
+          cookies.push(...written)
+        } else if (SENDS_EVERY_COOKIE) {
+          cookies.push(...written.filter(cookie => !cookies.includes(cookie)))
+        } else if (name === key && typeof value === 'string') {
+          cookies.push(value)
+        }
+      } else if (!responseHeaders?.has(key)) {
+        // Elysia sends two spellings of a name joined, and next to a `Response`
+        // only the last.
+        merged[key] =
+          !responseHeaders && Object.hasOwn(merged, key)
+            ? `${merged[key]}, ${value}`
+            : value
+      }
     }
-  } else if (setCookie !== undefined && !cookies.includes(String(setCookie))) {
-    cookies.push(String(setCookie))
+  } catch {
+    // A value has no text, so Elysia cannot send it either.
   }
   if (cookies.length > 0) {
     merged['set-cookie'] = cookies.length === 1 ? cookies[0] : cookies
@@ -614,72 +1205,53 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
   rawOptions: Options = {}
 ): LogixlysiaPlugin<TFields> => {
   const options = resolveOptions(rawOptions)
-  const records = new WeakMap<Request, RequestRecord>()
-  const previousBySet = new WeakMap<object, RequestRecord>()
-  const instance = Symbol('logixlysia')
-  const scope = parentScope()
-  // Elysia 2 builds an `sse()` response before the body's first pull. 1.x
-  // reads the first value first, so there an unread event stream is a body
-  // a mapResponse put in place of the wrapped one.
-  const buildsSseBeforePull = scope !== 'scoped'
-  const openRecord = (request: Request): RequestRecord => {
-    const existing = records.get(request)
+  const instance = `instance ${(instanceCount += 1)}`
+  /** Each `Response` that this instance gave the id of a request. */
+  const stamped = new WeakSet<object>()
+  const findWaitUntil = (): WaitUntil | undefined =>
+    options.config?.waitUntil ?? platformWaitUntil()
+  const recordIn = (shared: SharedRequest): RequestRecord => {
+    const existing = shared.records[instance] as RequestRecord | undefined
     if (existing) {
       return existing
     }
-    let startedAt = requestStarts.get(request)
-    if (startedAt === undefined) {
-      startedAt = process.hrtime.bigint()
-      requestStarts.set(request, startedAt)
-    }
+    // With every field here from the start, V8 never has to grow the record.
     const record: RequestRecord = {
-      finalFlushHandedOff: false,
+      error: undefined,
+      finalFlush: 'due',
+      finish: finishRequest,
+      handOff: handOffEarly,
+      hasOwnLines: false,
+      instance,
+      isAnswered: false,
       lateFlushQueued: false,
+      log: undefined,
       phase: 'open',
+      requestId: undefined,
       scopeOpen: false,
       seenByWrap: false,
-      startedAt,
-      streamPulled: false
+      setHeaders: undefined,
+      shared,
+      streamPulled: false,
+      // Late lines and abort listeners may run in a different invocation.
+      waitUntil: findWaitUntil()
     }
-    records.set(request, record)
+    shared.records[instance] = record
     return record
   }
-  const findWaitUntil = (): WaitUntil | undefined =>
-    options.config?.waitUntil ?? platformWaitUntil()
+  const currentRecord = (request: Request): RequestRecord =>
+    recordIn(currentRequest(request, instance))
   const contextStore = createRequestContextStore(key =>
-    key instanceof Request ? openRecord(key) : keyOf(key)
+    key instanceof Request ? currentRecord(key) : keyOf(key)
   )
-
-  // Late hooks must still see the closed record. Only a new dispatch replaces it.
-  const openDispatch = (request: Request, set?: object): RequestRecord => {
-    const previous = records.get(request)
-    // An instance whose sibling wrote the line can still have an open record.
-    const nextDispatch = set && previous?.set && previous.set !== set
-    if (
-      previous &&
-      (previous.phase === 'closed' ||
-        (nextDispatch && previous.phase !== 'streaming'))
-    ) {
-      // An unwrapped error may still be waiting for its afterResponse hook.
-      if (previous.set) {
-        previousBySet.set(previous.set, previous)
-      }
-      rememberRoute(previous, routeOf(request))
-      records.delete(request)
-      // A later instance must not clear the new dispatch's route or clock.
-      if (requestStarts.get(request) === previous.startedAt) {
-        requestStarts.delete(request)
-        callerLoggers.delete(request)
-        upgradedRequests.delete(request)
-        forgetRoute(request)
-      }
-    }
-    const record = openRecord(request)
-    record.set ??= set
-    // Late lines and abort listeners may run in a different invocation.
-    record.waitUntil ??= findWaitUntil()
-    return record
-  }
+  const recordOf = (
+    request: Request,
+    set: ResponseSet,
+    store: { [INSTANCES]?: object }
+  ): RequestRecord =>
+    recordIn(
+      findRequest(request, set) ?? openRequest(request, set, store[INSTANCES])
+    )
   const sinks = resolveSinks(options.config)
   const baseLogger = createPluginLogger(options, contextStore, sinks)
   const wrapWs = createWsHandlerWrapper(
@@ -692,40 +1264,65 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     options.config?.requestId,
     options.config?.onError
   )
+  // Elysia 1.x resolves to nothing when a `beforeHandle` returns `null`. Bun
+  // sends a 204 for that, and in development mode a page with a 200.
+  let missingStatus = DEFAULT_STATUS
+  let startedServer: StartedServer | null = null
   const enrichers = resolveEnrichers(options.config?.enrichers)
   const onSinkError = options.config?.onError
   const reportWaitUntilFailure = (error: unknown): void =>
     reportWaitUntilError(error, onSinkError)
-  const flushWithinDeadline = async (timeoutMs: number): Promise<void> => {
-    const deadline = startDeadline(timeoutMs)
+  const flushTimeoutMs =
+    options.config?.flushTimeoutMs ?? DEFAULT_FLUSH_TIMEOUT_MS
+  const flushWithinDeadline = async (): Promise<void> => {
+    const deadline = startDeadline(flushTimeoutMs)
+    await flushAll(options, deadline.signal)
+    deadline.dispose()
+  }
+  const handOver = (waitUntil: WaitUntil, work: () => Promise<void>): void => {
     try {
-      await flushAll(options, deadline.signal)
-    } finally {
-      deadline.dispose()
+      const answer: unknown = waitUntil(work())
+      catchRejection(answer, reportWaitUntilFailure)
+    } catch (error) {
+      reportWaitUntilFailure(error)
     }
   }
-  const handOffFlush = (record: RequestRecord, generation = 0): void => {
+  /** With `line`, the flush waits until that line is written. */
+  const handOffFlush = (
+    record: RequestRecord,
+    line?: Promise<void>,
+    generation = 0
+  ): void => {
     const waitUntil = record.waitUntil ?? findWaitUntil()
     if (!waitUntil) {
       return
     }
     const flush = { generation, running: true }
-    try {
-      const answer: unknown = waitUntil(
-        handOffFlushes.run(flush, async () => {
-          try {
-            await flushWithinDeadline(
-              options.config?.flushTimeoutMs ?? DEFAULT_FLUSH_TIMEOUT_MS
-            )
-          } finally {
-            flush.running = false
-          }
-        })
-      )
-      catchRejection(answer, reportWaitUntilFailure)
-    } catch (error) {
-      reportWaitUntilFailure(error)
+    handOver(waitUntil, () =>
+      handOffFlushes.run(flush, async () => {
+        if (line) {
+          await line
+        }
+        await flushWithinDeadline()
+        flush.running = false
+      })
+    )
+  }
+  /**
+   * For a final line that can come after the answer. A platform may freeze the
+   * function by then, unless `waitUntil` knew of the line before.
+   */
+  const handOffEarly = (record: RequestRecord, line: Promise<void>): void => {
+    if (record.finalFlush === 'due') {
+      handOffFlush(record, line)
+      record.finalFlush = 'waiting'
     }
+  }
+  const handOffFinalFlush = (record: RequestRecord, isNeeded = true): void => {
+    if (isNeeded && record.finalFlush === 'due') {
+      handOffFlush(record)
+    }
+    record.finalFlush = 'started'
   }
   /**
    * A line written after the request's final one, from a body still being
@@ -737,37 +1334,31 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
    */
   const handOffLateFlush = (record: RequestRecord): void => {
     const parent = handOffFlushes.getStore()
+    const generation = (parent?.generation ?? -1) + 1
     if (
-      !record.finalFlushHandedOff ||
+      record.finalFlush !== 'started' ||
       record.lateFlushQueued ||
-      parent?.running === true ||
-      (parent?.generation ?? -1) >= LAST_LATE_FLUSH_GENERATION
+      parent?.running ||
+      generation > LAST_LATE_FLUSH_GENERATION
     ) {
       return
     }
-    const generation = parent === undefined ? 0 : parent.generation + 1
     record.lateFlushQueued = true
     queueMicrotask(() => {
       record.lateFlushQueued = false
-      handOffFlush(record, generation)
+      handOffFlush(record, undefined, generation)
     })
   }
   const logFilter = options.config?.logFilter
   const hidesAccessLinePath = resolveAccessLineFilter(logFilter?.accessLine)
-  const isDiscarded = (record: RequestRecord): boolean =>
-    discarded.has(record) ||
-    (record.setHeaders !== undefined && discarded.has(record.setHeaders))
   const hidesAccessLine = (
     request: Request,
     record: RequestRecord,
     status: number
   ): boolean =>
     status < CLIENT_ERROR_STATUS &&
-    (isDiscarded(record) ||
+    (record.shared.isDiscarded ||
       hidesAccessLinePath?.(parseRequestUrlOnce(request).pathname) === true)
-  const isExcluded = (request: Request): boolean =>
-    isExcludedRequest(sinks, request)
-
   const emitCustomLog = (
     level: LogLevel,
     request: Request,
@@ -780,49 +1371,40 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       return
     }
 
-    const record = dispatch ?? openRecord(request)
-    const timing = { beforeTime: record.startedAt, dispatch: record }
+    const record = dispatch ?? currentRecord(request)
+    const { shared } = record
+    if (!record.scopeOpen && shared.set) {
+      // Elysia 2 has the logger of the last instance in the store.
+      openRequestScope(request, record, shared.set, true)
+    }
+    const timing = { beforeTime: shared.startedAt, dispatch: record }
     const outcome = baseLogger.log(
       level,
       request,
       error === undefined ? { context, message } : { context, error, message },
       timing
     )
+    record.hasOwnLines = true
     if (outcome === 'written') {
       handOffLateFlush(record)
     }
   }
 
+  const logAt =
+    (level: LogLevel) =>
+    (
+      request: Request,
+      message: string,
+      context?: Record<string, unknown>
+    ): void =>
+      emitCustomLog(level, request, message, context)
+
   const logger = {
     ...baseLogger,
-    debug: (
-      request: Request,
-      message: string,
-      context?: Record<string, unknown>
-    ) => {
-      emitCustomLog('DEBUG', request, message, context)
-    },
-    error: (
-      request: Request,
-      message: string,
-      context?: Record<string, unknown>
-    ) => {
-      emitCustomLog('ERROR', request, message, context)
-    },
-    info: (
-      request: Request,
-      message: string,
-      context?: Record<string, unknown>
-    ) => {
-      emitCustomLog('INFO', request, message, context)
-    },
-    warn: (
-      request: Request,
-      message: string,
-      context?: Record<string, unknown>
-    ) => {
-      emitCustomLog('WARNING', request, message, context)
-    }
+    debug: logAt('DEBUG'),
+    error: logAt('ERROR'),
+    info: logAt('INFO'),
+    warn: logAt('WARNING')
   }
 
   // Elysia 2 deep-merges a later instance's state into an earlier one's
@@ -830,16 +1412,15 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
   // later instance's. A tagged object is stored by reference instead.
   Object.defineProperty(logger, Symbol.toStringTag, { value: 'Logixlysia' })
 
-  const getRequestScopedLogger = (request: Request): RequestScopedLogger => {
-    const record = openRecord(request)
-    if (record.log) {
-      return record.log
-    }
+  const createRequestLogger = (
+    request: Request,
+    record: RequestRecord
+  ): RequestScopedLogger => {
     const log: RequestScopedLogger = {
       debug: (message, context) =>
         emitCustomLog('DEBUG', request, message, context, undefined, record),
       discard: () => {
-        discarded.add(record.setHeaders ?? record)
+        record.shared.isDiscarded = true
       },
       error: (error, context) => {
         if (typeof error === 'string') {
@@ -871,80 +1452,109 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
         emitCustomLog('WARNING', request, message, context, undefined, record)
     }
     Object.defineProperty(log, LINE_SETTLED, {
-      enumerable: false,
       value: (): boolean => record.phase === 'closed'
     })
-    record.log = log
     return log
   }
+  const getRequestScopedLogger = (
+    request: Request,
+    record = currentRecord(request)
+  ): RequestScopedLogger => {
+    record.log ??= createRequestLogger(request, record)
+    return record.log
+  }
   Object.defineProperty(logger, REQUEST_LOGGER, {
-    enumerable: false,
     value: getRequestScopedLogger
   })
 
   /**
    * Opened once per request: from `onRequest`, from `runJob`, or, for a later
-   * instance whose `onRequest` Elysia drops, from its derive.
+   * instance whose `onRequest` Elysia drops, from its derive. A line can come
+   * without any of them, or before. `isForLine` then opens it with the id that
+   * another instance has chosen, if any, and gives the client none.
    */
   const openRequestScope = (
     request: Request,
     record: RequestRecord,
-    setHeaders: Record<string, string | number>
+    set: ResponseSet,
+    isForLine = false
   ): void => {
-    if (record.scopeOpen) {
+    const isFirst = !record.scopeOpen
+    if (!isFirst && (record.requestId || !requestIdConfig)) {
       return
     }
-    record.scopeOpen = true
-    logger.beginRequest(request)
-    if (requestIdConfig) {
-      const choice = chooseRequestId(request, setHeaders, requestIdConfig)
-      contextStore.pinContext(request, { requestId: choice.id })
-      // Set at the start as well as at close: a short-circuited request
-      // never reaches the later hooks, and the wrap runs after the Response
-      // exists.
-      setHeaders[choice.header] = choice.id
+    if (isFirst) {
+      record.scopeOpen = true
+      if (!record.seenByWrap && record.shared.set) {
+        flushedAfterHooks.add(options)
+        // From JavaScript this can be `false`, which keeps every default.
+        if (isObject(rawOptions)) {
+          flushedAfterHooks.add(rawOptions)
+        }
+      }
+      logger.beginRequest(request, record)
     }
+    const choice =
+      requestIdConfig &&
+      (isForLine
+        ? findRequestId(record.shared, requestIdConfig)
+        : chooseRequestId(request, record.shared, requestIdConfig))
+    if (choice) {
+      // The answer to an upgrade gets its headers from `set` alone. Outside Bun
+      // Elysia 1.x adds a length to the one for a HEAD request, which fails and
+      // ends the process when it did not build that answer itself.
+      choice.isStamped ||=
+        record.seenByWrap &&
+        !request.headers.has('upgrade') &&
+        (process.versions.bun !== undefined || request.method !== 'HEAD')
+      record.requestId = choice
+      contextStore.pinContext(record, { requestId: choice.id })
+      if (!isForLine) {
+        // Set at the start: a short-circuited request never reaches the later
+        // hooks, and the wrap runs after the Response exists.
+        addRequestIdHeader(record.shared, set, choice)
+      }
+    }
+    record.setHeaders = set.headers
 
-    if (enrichers && !isExcluded(request)) {
-      applyRequestEnrichers(enrichers, contextStore, request, onSinkError)
+    if (isFirst && enrichers && !isExcludedRequest(sinks, request)) {
+      applyRequestEnrichers(
+        enrichers,
+        contextStore,
+        request,
+        onSinkError,
+        record
+      )
     }
   }
 
-  /**
-   * Puts the request id on the headers object a handler assigned over the one
-   * the id was written to. On a copy, because an app may assign one shared
-   * object from every request.
-   */
-  const keepRequestIdHeader = (
+  const openLogger = (
+    request: Request,
     record: RequestRecord,
-    set: { headers: Record<string, string | number> }
-  ): void => {
-    const written = record.setHeaders
-    if (!requestIdConfig || written === undefined || written === set.headers) {
-      return
-    }
-    const key = requestIdHeaderKey(written, requestIdConfig)
-    const id = written[key]
-    if (id === undefined) {
-      return
-    }
-    if (set.headers instanceof Headers) {
-      const headers = new Headers(set.headers)
-      headers.set(key, String(id))
-      Reflect.set(set, 'headers', headers)
-    } else {
-      set.headers = { ...set.headers, [key]: id }
-    }
+    set: ResponseSet
+  ): RequestScopedLogger => {
+    openRequestScope(request, record, set)
+    record.shared.handlerRecord = record
+    return getRequestScopedLogger(request, record)
+  }
+
+  const routeLogger = (
+    request: Request,
+    record: RequestRecord,
+    set: ResponseSet,
+    route: unknown,
+    { context }: Pick<SharedRequest, 'context'>
+  ): RequestScopedLogger => {
+    rememberRoute(record, route)
+    keepContext(record, { context }, UNSEEN)
+    return openLogger(request, record, set)
   }
 
   /**
-   * Everything the exits share once the status is known: echo the request id,
-   * run the response-phase enrichers, and resolve tail sampling — all before
-   * the request's final log line, so it and any replayed records see the same
-   * context. Returns the timing store for that final line.
-   *
-   * `setHeaders` is the live `set.headers` and is written to; the merged view
-   * handed to enrichers is read-only, so it must not stand in for it.
+   * Everything the exits share once the status is known: run the response-phase
+   * enrichers and resolve tail sampling, both before the request's final log
+   * line, so it and any replayed records see the same context. Returns the
+   * timing store for that final line.
    */
   const closeRequest = (
     request: Request,
@@ -953,25 +1563,27 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     responseHeaders?: Headers,
     error?: unknown
   ): StoreData => {
-    const setHeaders = record.setHeaders ?? {}
-    if (requestIdConfig) {
-      const id = contextStore.peekContext(record).requestId as
-        | string
-        | undefined
-      if (id) {
-        setHeaders[requestIdHeaderKey(setHeaders, requestIdConfig)] = id
-      }
-    }
+    const store = { beforeTime: record.shared.startedAt, dispatch: record }
 
-    const store = { beforeTime: record.startedAt, dispatch: record }
-
-    if (enrichers && enrichers.response.length > 0 && !isExcluded(request)) {
+    if (
+      enrichers &&
+      enrichers.response.length > 0 &&
+      !isExcludedRequest(sinks, request)
+    ) {
+      const { answer, set } = record.shared
+      // A wrap sees the final response, `set.headers` merged into it.
+      const isFinal = record.seenByWrap || answer !== undefined
       applyResponseEnrichers(
         enrichers,
         contextStore,
         {
           durationMs: elapsedMs(store.beforeTime),
-          headers: readableResponseHeaders(setHeaders, responseHeaders),
+          headers: readableResponseHeaders(
+            isFinal && responseHeaders
+              ? {}
+              : (set?.headers ?? record.setHeaders ?? {}),
+            responseHeaders
+          ),
           request,
           status
         },
@@ -986,19 +1598,39 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
 
   const useAsyncLocalStorage = options.config?.useAsyncLocalStorage === true
   recordStorageMode(useAsyncLocalStorage)
+  const scope = PARENT_SCOPE
+  /**
+   * What a request failed with, boxed, as its last hook can tell. An app can
+   * have an `error` of its own in there. Elysia 1.x puts a `code` next to a
+   * failure, and Elysia 2 runs a hook of ours before every other answer.
+   */
+  const failureIn = (
+    { contextError }: SharedRequest,
+    { context }: { context: { error?: unknown; status?: unknown } }
+  ): { error: unknown } | undefined => {
+    const { error, status } = context
+    const hasFailed =
+      scope === 'scoped'
+        ? 'code' in context && error !== status
+        : Object.hasOwn(context, 'error') && error !== contextError
+    return hasFailed ? { error } : undefined
+  }
 
-  const exitRequestScope = (request: Request): void => {
-    if (useAsyncLocalStorage) {
-      loggerStorage.enterWith(callerLoggers.get(request) ?? noopRequestLogger)
+  /** For a route behind a setup plugin, which our error hook does not reach. */
+  const keepFailure = (request: Request, record: RequestRecord): void => {
+    const { shared } = record
+    const { context, routeRecord } = shared
+    const failure =
+      context && !routeRecord ? failureIn(shared, { context }) : undefined
+    if (failure && !isLoggedFailure(request, failure.error)) {
+      keepError(record, failure.error)
     }
   }
 
-  const emitAccessLine = (
-    request: Request,
-    status: number,
-    store: StoreData
-  ): void => {
-    logger.log(levelForStatus(status), request, { status }, store)
+  const exitRequestScope = ({ shared }: RequestRecord): void => {
+    if (useAsyncLocalStorage) {
+      loggerStorage.enterWith(shared.callerLogger?.deref() ?? noopRequestLogger)
+    }
   }
 
   /**
@@ -1024,31 +1656,52 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     if (record.phase === 'closed') {
       return
     }
-    const status = upgradedRequests.has(request)
-      ? SWITCHING_PROTOCOLS_STATUS
-      : givenStatus
+    const { shared } = record
+    // Elysia runs the last hook of another instance even after an error.
+    if (isContested(record) && shared.owner !== instance) {
+      const headers = keptHeaders(responseHeaders)
+      shared.answer = { headers, status: givenStatus }
+      if (!shared.owner) {
+        // Elysia skipped the hooks from which another instance takes the
+        // line, all but the last, and Elysia 2 that one too for a WebSocket.
+        const owner = ownerOf(record)
+        const finishAfterHooks = async (): Promise<void> => {
+          await afterResponseHooks()
+          claimLine(owner)
+          owner.finish(request, owner, givenStatus, headers)
+          finishRequest(request, record, givenStatus, headers)
+        }
+        handOffLines(owner, holdFlushes(finishAfterHooks()))
+        return
+      }
+    }
+    claimLine(record)
+    const status = shared.isUpgraded ? SWITCHING_PROTOCOLS_STATUS : givenStatus
     record.phase = 'closed'
+    shared.isOver = true
+    if (shared.owner === instance) {
+      if (shared.set) {
+        // Only the last hook of this instance may have run, or none.
+        openRequestScope(request, record, shared.set, true)
+      }
+      finishOthers(request, record, status)
+    }
     const { error: thrown } = record
     record.error = undefined
     const answered = threwAnswer(thrown)
     const error = answered ? undefined : thrown
-    const owner =
-      record.setHeaders === undefined
-        ? undefined
-        : lineOwners.get(record.setHeaders)
-    const lineWrittenByAnotherInstance =
-      record.seenByWrap && owner !== undefined && owner !== instance
-    if (lineWrittenByAnotherInstance) {
+    if (shared.owner !== instance) {
       try {
         logger.finalizeRequest(
           request,
-          { beforeTime: record.startedAt },
+          { beforeTime: shared.startedAt, dispatch: record },
           status,
           error
         )
       } catch (failure) {
         reportFormatError(failure, onSinkError)
       }
+      handOffFinalFlush(record, record.hasOwnLines)
       return
     }
     try {
@@ -1059,7 +1712,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
         responseHeaders,
         error
       )
-      if (!isExcluded(request)) {
+      if (!isExcludedRequest(sinks, request)) {
         // A thrown status() still takes its message from its body; a thrown
         // Response is logged like a returned one, its body left unread.
         const thrownLine = answered
@@ -1069,14 +1722,21 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
         if (thrownLine) {
           logger.handleHttpError(request, thrown, { ...store, status })
         } else if (!hidesAccessLine(request, record, status)) {
-          emitAccessLine(request, status, store)
+          logger.log(levelForStatus(status), request, { status }, store)
         }
       }
     } catch (failure) {
       reportFormatError(failure, onSinkError)
     }
-    handOffFlush(record)
-    record.finalFlushHandedOff = true
+    handOffFinalFlush(record)
+  }
+
+  /** Keeps what the line of a body that still streams needs of its response. */
+  const keepAnswer = (record: RequestRecord, response: unknown): void => {
+    record.streamStatus = responseStatus(response, missingStatus)
+    if (enrichers?.response.length && response instanceof Response) {
+      record.streamHeaders = keptHeaders(response.headers)
+    }
   }
 
   /**
@@ -1093,61 +1753,85 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       record.phase = 'open'
       return
     }
-    finishRequest(request, record, record.streamStatus)
-  }
-
-  const wrapStream = (
-    request: Request,
-    record: RequestRecord,
-    response: unknown
-  ): unknown => {
-    if (!isGeneratorObject(response)) {
-      return
-    }
-    record.phase = 'streaming'
-    // A client that disconnects while the source awaits its next value would
-    // otherwise get no line until that await settles, which may be never.
-    const onAbort = (): void => {
-      if (record.phase === 'streaming' && record.streamStatus !== undefined) {
-        finishRequest(request, record, record.streamStatus)
-      }
-    }
-    request.signal.addEventListener('abort', onAbort, { once: true })
-    const onSettled = (): void => {
-      request.signal.removeEventListener('abort', onAbort)
-      settleStream(request, record)
-    }
-    const runInScope = useAsyncLocalStorage
-      ? runInLoggerScope(getRequestScopedLogger(request))
-      : runUnscoped
-    const wrapper =
-      Symbol.asyncIterator in response
-        ? wrapAsyncStream(record, response, runInScope, onSettled)
-        : wrapSyncStream(record, response, runInScope, onSettled)
-    // Elysia reads markers off the generator object itself: `sse(generator)`
-    // sets the one that selects event-stream framing. Elysia 2 hands over a
-    // tee branch whose iterator methods are own properties, and copying
-    // those would route every pull around the wrapper.
-    for (const key of Object.keys(response)) {
-      if (!ITERATOR_METHODS.has(key)) {
-        Reflect.set(wrapper, key, Reflect.get(response, key))
-      }
-    }
-    return wrapper
+    finishRequest(request, record, record.streamStatus, record.streamHeaders)
   }
 
   /**
-   * Takes the dispatch's line for an instance the wrap did not see, unless
-   * another instance took it first. An instance whose wrap saw the request
-   * then only finalizes its record. The `set.headers` a hook gets stands for
-   * the dispatch until the record holds the one an earlier hook got: Elysia
-   * swaps in a new object when it maps a response with several cookies.
+   * Follows a body through methods of its own. A wrapper would have to be
+   * returned from the hook, and Elysia 2 then skips the app's later hooks.
    */
-  const claimLine = (record: RequestRecord, setHeaders: object): void => {
-    const dispatch = record.setHeaders ?? setHeaders
-    if (!lineOwners.has(dispatch)) {
-      lineOwners.set(dispatch, instance)
+  const followBody = (
+    request: Request,
+    record: RequestRecord,
+    body: object
+  ): void => {
+    record.phase = 'streaming'
+    const finish = finishOnAbort(request, () => settleStream(request, record))
+    const log = useAsyncLocalStorage
+      ? getRequestScopedLogger(request, record)
+      : undefined
+    let isFirst = true
+    watchIterator(body, {
+      onEnd: failure => {
+        if (failure) {
+          record.error ??= streamFailure(failure.error)
+        }
+        finish()
+      },
+      onValue: value => {
+        // Elysia uses a `ReadableStream` yielded first as the whole body and
+        // never pulls the generator again. A `Response` yielded anywhere, or a
+        // stream yielded later, is encoded like any other chunk.
+        if (isFirst && value instanceof ReadableStream) {
+          record.phase = 'open'
+        }
+        isFirst = false
+      },
+      // Elysia pulls every value after the first from a ReadableStream `pull`,
+      // which Bun 1.3.14 runs in the context of whoever reads the body.
+      run: call => {
+        record.streamPulled = true
+        return log ? loggerStorage.run(log, call) : call()
+      }
+    })
+  }
+
+  /** The same for an iterator of the app, which keeps its own methods. */
+  const followOwn = (
+    request: Request,
+    record: RequestRecord,
+    body: BodyIterator
+  ): object => {
+    const own = ownIterator(body)
+    followBody(request, record, own)
+    return own
+  }
+
+  /**
+   * Keeps the body of a generator in its request's logger scope, which the
+   * hooks leave when they write the line. They cannot return a wrapper for
+   * it: with `aot: false` Elysia then skips the app's later hooks. An iterator
+   * can answer several requests, so its methods are replaced only once.
+   */
+  const scopeBody = (
+    request: Request,
+    record: RequestRecord,
+    handled: unknown
+  ): void => {
+    const body = unwrapStatus(handled)
+    if (!useAsyncLocalStorage || !isIterator(body)) {
+      return
     }
+    const log = getRequestScopedLogger(request, record)
+    if (!bodyLoggers.has(body)) {
+      replaceMethods(
+        body,
+        call =>
+          (...args) =>
+            loggerStorage.run(bodyLoggers.get(body) ?? log, () => call(...args))
+      )
+    }
+    bodyLoggers.set(body, log)
   }
 
   /**
@@ -1158,13 +1842,17 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
   const finishUnwrapped = (
     request: Request,
     record: RequestRecord,
-    setHeaders: object,
     status: number,
     responseHeaders?: Headers
   ): void => {
-    claimLine(record, setHeaders)
-    finishRequest(request, record, status, responseHeaders)
-    exitRequestScope(request)
+    const { answer } = record.shared
+    record.finish(
+      request,
+      record,
+      answer?.status ?? status,
+      answer ? answer.headers : responseHeaders
+    )
+    exitRequestScope(record)
   }
 
   /**
@@ -1176,20 +1864,21 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
   const finishWhenSettled = async (
     request: Request,
     record: RequestRecord,
-    set: { headers: object; status?: number | string },
+    set: ResponseSet,
     pending: Promise<unknown>
   ): Promise<void> => {
     record.pendingHandler = pending
     const hooksRan = holdFlushes(afterResponseHooks())
-    claimLine(record, set.headers)
-    exitRequestScope(request)
+    claimLine(record)
+    exitRequestScope(record)
     let status = SERVER_ERROR_STATUS
     let headers: Headers | undefined
     let failure: unknown
     try {
       const handled = await pending
+      scopeBody(request, record, handled)
       status = resolveHandledStatus(set.status, handled)
-      headers = handled instanceof Response ? handled.headers : undefined
+      headers = keptHeaders(headersToMap(handled, set.headers))
     } catch (error) {
       failure = error
     }
@@ -1203,49 +1892,124 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     finishRequest(request, record, status, headers)
   }
 
-  const closeUnwrappedLater = (
+  /**
+   * Readies what a handler returned for the wrap, or closes a request that the
+   * wrap did not see. Gives what Elysia is to send in its place, if anything.
+   */
+  const keepAnswered = (
     request: Request,
     record: RequestRecord,
-    set: { headers: object; status?: number | string }
+    set: ResponseSet,
+    handled: unknown,
+    // Elysia lets a hook that calls something with its context have all of it,
+    // a parsed body too. It goes by the text and does not see this.
+    { context }: Pick<SharedRequest, 'context'>
+  ): object | undefined => {
+    const body = unwrapStatus(handled)
+    record.isAnswered = true
+    keepRequestIdHeader(record, set)
+    keepContext(record, { context }, context?.error)
+    try {
+      readyAnswer(record, set, body)
+      if (types.isPromise(body)) {
+        readyLater(record, set, body)
+      }
+      if (!record.seenByWrap) {
+        finishReturned(request, record, set, handled)
+        return
+      }
+      if (!isIterator(body)) {
+        return
+      }
+      if (isOneTimeBody(body) && Object.isExtensible(body)) {
+        followBody(request, record, body)
+        return
+      }
+      // Not inside `status()`: Elysia sends some of these as JSON.
+      return body === handled ? followOwn(request, record, body) : undefined
+    } catch {
+      // It threw as it was read. A later hook of the app can still answer in
+      // its place.
+      if (!record.seenByWrap) {
+        finishReturned(request, record, set, undefined)
+      }
+    }
+  }
+
+  /** Closes a request the wrap did not see with what its handler returned. */
+  const finishReturned = (
+    request: Request,
+    record: RequestRecord,
+    set: ResponseSet,
+    returned: unknown
+  ): void => {
+    scopeBody(request, record, returned)
+    if (types.isPromise(returned)) {
+      handOffEarly(record, finishWhenSettled(request, record, set, returned))
+      return
+    }
+    finishUnwrapped(
+      request,
+      record,
+      resolveHandledStatus(set.status, returned),
+      headersToMap(returned, set.headers)
+    )
+  }
+
+  const closeUnwrappedLater = (
+    request: Request,
+    owner: RequestRecord,
+    set: ResponseSet
   ): void => {
     const closeIfStillOpen = async (): Promise<void> => {
       await afterResponseHooks()
-      if (record.phase === 'closed') {
-        return
+      if (owner.phase !== 'closed') {
+        finishUnwrapped(request, owner, statusAfterError(owner, set))
       }
-      const status =
-        set.status === undefined || set.status === null
-          ? DEFAULT_STATUS
-          : getStatusCode(set.status)
-      finishUnwrapped(request, record, set.headers, status)
     }
-    holdFlushes(closeIfStillOpen())
+    handOffLines(owner, holdFlushes(closeIfStillOpen()))
   }
 
-  const finishJob = (
-    request: Request,
-    record: RequestRecord,
-    status: number,
-    error?: unknown,
-    successLine = true,
-    handOff = true
-  ): void => {
-    record.phase = 'closed'
+  const openJob = (name: string) => {
+    const request = syntheticRequest('JOB', name)
+    const record = currentRecord(request)
     try {
-      const store = closeRequest(request, record, status, undefined, error)
-      if (status >= CLIENT_ERROR_STATUS) {
-        logger.handleHttpError(request, error, { ...store, status })
-      } else if (successLine && !isDiscarded(record)) {
-        emitAccessLine(request, status, store)
-      }
+      openRequestScope(request, record, { headers: {} })
     } catch (failure) {
       reportFormatError(failure, onSinkError)
     }
-    if (handOff) {
-      handOffFlush(record)
+    return { log: getRequestScopedLogger(request, record), record, request }
+  }
+
+  /** Runs `fn` in the scope of a job and writes the job's final line. */
+  const runInJob = async <T>(
+    { log, record, request }: ReturnType<typeof openJob>,
+    fn: (log: RequestScopedLogger) => T | Promise<T>,
+    successLine: boolean
+  ): Promise<T> => {
+    const finish = (status: number, error?: unknown): void => {
+      record.phase = 'closed'
+      try {
+        const store = closeRequest(request, record, status, undefined, error)
+        if (status >= CLIENT_ERROR_STATUS) {
+          logger.handleHttpError(request, error, { ...store, status })
+        } else if (successLine && !record.shared.isDiscarded) {
+          logger.log(levelForStatus(status), request, { status }, store)
+        }
+      } catch (failure) {
+        reportFormatError(failure, onSinkError)
+      }
+      handOffFinalFlush(record)
     }
-    // A fork's flush was handed over when it started and runs after this.
-    record.finalFlushHandedOff = true
+    let value: T
+    try {
+      value = await loggerStorage.run(log, () => fn(log))
+    } catch (error) {
+      finish(SERVER_ERROR_STATUS, error)
+      throw error
+    }
+    finish(DEFAULT_STATUS)
+    return value
   }
 
   const runJob = async <T>(
@@ -1258,31 +2022,17 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
         "logixlysia: runJob(name, fn) expects a non-empty job name first, e.g. plugin.runJob('nightly-sync', log => {})"
       )
     }
-    const successLine = jobOptions?.successLine
-    if (successLine !== undefined && typeof successLine !== 'boolean') {
+    const { successLine = true } = jobOptions ?? {}
+    if (typeof successLine !== 'boolean') {
       throw new TypeError(
         "logixlysia: runJob options.successLine must be a boolean, e.g. plugin.runJob('nightly-sync', fn, { successLine: false })"
       )
     }
-    const request = syntheticRequest('JOB', name)
-    const record = openDispatch(request)
-    try {
-      openRequestScope(request, record, {})
-    } catch (failure) {
-      reportFormatError(failure, onSinkError)
-    }
-    const log = getRequestScopedLogger(request)
-    let value: T
-    try {
-      value = await loggerStorage.run(log, () =>
-        fn(log as RequestScopedLogger<TFields>)
-      )
-    } catch (error) {
-      finishJob(request, record, SERVER_ERROR_STATUS, error)
-      throw error
-    }
-    finishJob(request, record, DEFAULT_STATUS, undefined, successLine)
-    return value
+    return await runInJob(
+      openJob(name),
+      fn as (log: RequestScopedLogger) => T | Promise<T>,
+      successLine
+    )
   }
 
   const parentLink = (
@@ -1295,31 +2045,9 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       : {
           parentRequest: {
             method: parent.method,
-            path: parseRequestUrlOnce(parent).pathname
+            path: parseRequestUrlOnce(loggedRequest(sinks, parent)).pathname
           }
         }
-  }
-
-  const runForked = async (
-    request: Request,
-    record: RequestRecord,
-    fn: (log: RequestScopedLogger) => unknown
-  ): Promise<void> => {
-    const log = getRequestScopedLogger(request)
-    try {
-      await loggerStorage.run(log, () => fn(log))
-    } catch (error) {
-      finishJob(request, record, SERVER_ERROR_STATUS, error, true, false)
-      return
-    }
-    finishJob(request, record, DEFAULT_STATUS, undefined, true, false)
-  }
-
-  const flushAfter = async (lifetime: Promise<void>): Promise<void> => {
-    await lifetime
-    await flushWithinDeadline(
-      options.config?.flushTimeoutMs ?? DEFAULT_FLUSH_TIMEOUT_MS
-    )
   }
 
   const forkJob = (
@@ -1329,23 +2057,10 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     fn: (log: RequestScopedLogger) => unknown
   ): Promise<void> => {
     assertForkArguments(label, fn)
-    const request = syntheticRequest('JOB', label)
-    const record = openDispatch(request)
-    try {
-      openRequestScope(request, record, {})
-    } catch (failure) {
-      reportFormatError(failure, onSinkError)
-    }
-    contextStore.pinContext(request, parentLink(parent, dispatch))
-    const lifetime = runForked(request, record, fn)
-    if (record.waitUntil) {
-      try {
-        const answer: unknown = record.waitUntil(flushAfter(lifetime))
-        catchRejection(answer, reportWaitUntilFailure)
-      } catch (error) {
-        reportWaitUntilFailure(error)
-      }
-    }
+    const job = openJob(label)
+    contextStore.pinContext(job.request, parentLink(parent, dispatch))
+    const lifetime = settle(runInJob(job, fn, true))
+    handOffEarly(job.record, lifetime)
     return lifetime
   }
 
@@ -1361,32 +2076,54 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     source: ReadableStream<Uint8Array>
   ): Response => {
     const { headers, status, statusText } = response
-    // A client that leaves while the source waits would otherwise get no
-    // line until that wait settles, which may be never.
-    const onAbort = (): void => {
-      finishRequest(request, record, status, headers)
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
+    try {
+      reader = request.signal.aborted
+        ? undefined
+        : readerOf(source, request, startedServer)
+    } catch (error) {
+      // A file is opened here. When that fails nothing can read the stream any
+      // more, so the request fails with it and the server answers 500.
+      record.error ??=
+        options.config?.autoRedact === true
+          ? withoutPath(error as Error)
+          : error
+      finishRequest(request, record, SERVER_ERROR_STATUS)
+      throw error
     }
-    request.signal.addEventListener('abort', onAbort, { once: true })
-    const finishOnEnd = (thrown?: unknown): void => {
-      request.signal.removeEventListener('abort', onAbort)
-      if (thrown !== undefined) {
-        record.error ??= thrown
-      }
+    if (!reader) {
       finishRequest(request, record, status, headers)
+      return response
     }
-    const body = observeBody(source, finishOnEnd)
-    return new Response(body, { headers, status, statusText })
+    const finish = finishOnAbort(request, thrown => {
+      record.error ??= thrown
+      finishRequest(request, record, status, headers)
+    })
+    const body = observeBody(reader, finish)
+    const followed = new Response(body, { headers, status, statusText })
+    if (stamped.has(response)) {
+      stamped.add(followed)
+    }
+    return followed
   }
 
-  const wrapFetch =
-    (fetch: (request: Request, server: unknown) => unknown) =>
-    (request: Request, server: unknown): unknown => {
-      const record = openDispatch(request)
+  const createWrap = (fetch: Fetch) => {
+    const inner = fetch[VISIT] ?? ((request, server) => fetch(request, server))
+    const visit: Visit = (request, server, shared) => {
+      const record = recordIn(shared)
       record.seenByWrap = true
-      const settle = async (): Promise<unknown> => {
+      shared.wrapper = instance
+      const respond = async (): Promise<unknown> => {
+        let answered: unknown
         let response: unknown
         try {
-          response = await fetch(request, server)
+          response = await inner(request, server, shared)
+          // The first hook can have given the record to another wrap's dispatch.
+          answered = answeredWith(record.shared)
+          if (types.isPromise(answered)) {
+            answered = await peek(answered)
+          }
+          response = withRequestIdHeader(record, answered, response, stamped)
         } catch (error) {
           // Elysia rejects when mapping an error throws again (a cookie it
           // cannot serialize, say), and the server then answers 500.
@@ -1394,53 +2131,88 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
           finishRequest(request, record, SERVER_ERROR_STATUS)
           throw error
         }
-        const { returned } = record
-        record.returned = undefined
+        keepFailure(request, record)
+        record.shared.context = undefined
         // The runtime neither reads nor cancels the body of a HEAD response, so
-        // waiting for its end would leave the request without a line.
+        // waiting for its end would leave the request without a line. Bun 1.3
+        // does the same once the client has left.
         const sendsBody = request.method !== 'HEAD'
-        if (
-          sendsBody &&
-          record.phase === 'streaming' &&
-          (record.streamPulled ||
-            (buildsSseBeforePull && isEventStream(response))) &&
-          record.error === undefined
-        ) {
+        const isPulled = isBodyPulled(request, record)
+        if (sendsBody && isPulled && isIterated(response)) {
           // The body is still being produced; the stream wrapper finishes it.
-          // A recorded error means Elysia failed to build the stream after
-          // its first pull and answered with an error response instead.
-          // Elysia 2 hands an `sse()` body over before its first pull.
-          record.streamStatus = responseStatus(response)
+          keepAnswer(record, response)
           return response
         }
+        // Elysia 2 hands an `sse()` body over before its first pull, and a
+        // later hook can have put another body in the place of that one.
         if (sendsBody && response instanceof Response) {
-          const live = liveStreamBody(response)
+          const live = liveStreamBody(
+            response,
+            isPulled || isUnseenStream(record, answered),
+            answered
+          )
           if (live) {
             return finishWhenBodyEnds(request, record, response, live)
           }
         }
-        const unsent =
+        const sent =
           record.error === undefined
-            ? fileFailure(
+            ? fileAnswer(
                 request,
-                returned,
+                answered,
                 response,
                 options.config?.autoRedact === true
               )
             : undefined
-        record.error ??= unsent?.error
+        record.error ??= sent?.error
         finishRequest(
           request,
           record,
-          unsent?.status ?? responseStatus(response),
+          sent?.status ?? responseStatus(response, missingStatus),
           response instanceof Response ? response.headers : undefined
         )
         return response
       }
       return useAsyncLocalStorage
-        ? loggerStorage.run(getRequestScopedLogger(request), settle)
-        : settle()
+        ? loggerStorage.run(getRequestScopedLogger(request, record), respond)
+        : respond()
     }
+    const wrapped: Fetch = (request, server) =>
+      startRequest(request, server, visit)
+    wrapped[VISIT] = visit
+    return { fetch, wrapped }
+  }
+  let wrap: ReturnType<typeof createWrap> | undefined
+  const wrapFetch = (fetch: Fetch): Fetch => {
+    // Elysia 1.x wraps the same function again for every request.
+    if (wrap?.fetch !== fetch) {
+      wrap = createWrap(fetch)
+    }
+    return wrap.wrapped
+  }
+
+  // A scoped derive reaches one parent. This global one gives `log` to an app
+  // that mounts the plugin through a setup plugin. It has its own name because
+  // Elysia drops a later instance's hooks whose checksum matches a merged global
+  // hook, which would remove the per-module derive below.
+  const logPlugin = new Elysia({ name: 'Logixlysia/log' }).derive(context => {
+    const { request, route, set, store } = context
+    const record = recordOf(request, set, store)
+    return { log: routeLogger(request, record, set, route, { context }) }
+  })
+  if (scope !== 'scoped') {
+    // It would change what such an app answers on Elysia 1.x: in a route with an
+    // `afterHandle` hook all `mapResponse` hooks run, not only up to the first
+    // that answers. There the wrap goes by the `Response` alone.
+    logPlugin.onAfterHandle(context => {
+      const { request, response, responseValue, set, store } = context
+      const record = recordOf(request, set, store)
+      const handled = responseValue ?? response
+      return record.seenByWrap && ownerOf(record) === record
+        ? keepAnswered(request, record, set, handled, { context })
+        : undefined
+    })
+  }
 
   const app = new Elysia({
     detail: {
@@ -1456,138 +2228,139 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     .state('logger', logger)
     .state('pino', logger.pino)
     .state('beforeTime', 0n)
-    // A scoped derive reaches one parent. This global one gives `log` to an
-    // app that mounts the plugin through a setup plugin. It has its own name
-    // because Elysia drops a later instance's hooks whose checksum matches a
-    // merged global hook, which would remove the per-module derive below.
-    .use(
-      new Elysia({ name: 'Logixlysia/log' })
-        .derive(({ request, route, set }) => {
-          openDispatch(request, set)
-          rememberRoute(request, route)
-          return { log: getRequestScopedLogger(request) }
-        })
-        .as('global')
-    )
-    .derive(({ request, set }) => {
-      const record = openDispatch(request, set)
-      record.setHeaders ??= set.headers
-      openRequestScope(request, record, set.headers)
-      return { log: getRequestScopedLogger(request) }
+    .state(INSTANCES, { [instance]: true })
+    .use(logPlugin.as('global'))
+    .derive(({ request, set, store }) => {
+      const record = recordOf(request, set, store)
+      record.shared.routeRecord = record
+      claimAmongWraps(record)
+      return { log: openLogger(request, record, set) }
     })
     .onStart(({ server }): void => {
+      startedServer = server
       trackUpgrades(server)
+      if (server?.development === false) {
+        missingStatus = NO_CONTENT_STATUS
+      }
       startServer(server ?? undefined, options)
     })
     .onStop(async () => {
-      await shutdownWithin(
-        options,
-        options.config?.flushTimeoutMs ?? DEFAULT_FLUSH_TIMEOUT_MS,
-        { close: false }
-      )
+      await shutdownWithin(options, flushTimeoutMs, { close: false })
     })
-    .onRequest(({ request, set, store }) => {
-      const record = openDispatch(request, set)
-      record.setHeaders = set.headers
-      store.beforeTime = record.startedAt
-      openRequestScope(request, record, set.headers)
-
-      if (useAsyncLocalStorage && !record.seenByWrap) {
-        if (!callerLoggers.has(request)) {
-          callerLoggers.set(request, loggerStorage.getStore())
-        }
-        loggerStorage.enterWith(getRequestScopedLogger(request))
-      }
-    })
-    .onAfterHandle(({ request, response, responseValue, set }) => {
-      // Elysia 2 fills only `responseValue`, and 1.x with `aot: false` only
-      // `response`.
-      const handled = responseValue ?? response
-      const record = openRecord(request)
-      keepRequestIdHeader(record, set)
-      if (!record.seenByWrap) {
-        if (handled instanceof Promise) {
-          finishWhenSettled(request, record, set, handled)
-          return
-        }
-        finishUnwrapped(
-          request,
-          record,
-          set.headers,
-          resolveHandledStatus(set.status, handled),
-          handled instanceof Response ? handled.headers : undefined
-        )
-        return
-      }
-      record.returned = handled
-      const wrapped = wrapStream(request, record, handled)
-      if (wrapped !== undefined) {
-        return wrapped
-      }
-    })
-    .onError(({ request, error, route, set }) => {
-      // A body that fails to parse ends the request before any derive runs.
-      rememberRoute(request, route)
-      const record = openRecord(request)
-      record.error = error
-      keepRequestIdHeader(record, set)
+    .onRequest(context => {
+      const { request, set, store } = context
+      const record = recordOf(request, set, store)
+      const { shared } = record
+      store.beforeTime = shared.startedAt
+      shared.instances = store[INSTANCES]
+      openRequestScope(request, record, set)
       if (record.seenByWrap) {
         return
       }
-      if (record.phase === 'closed') {
+
+      shared.isDynamic = isDynamic({ context })
+      if (useAsyncLocalStorage) {
+        if (shared.callerLogger === undefined) {
+          const caller = loggerStorage.getStore()
+          shared.callerLogger = caller ? new WeakRef(caller) : null
+        }
+        loggerStorage.enterWith(getRequestScopedLogger(request, record))
+        queueMicrotask(() => {
+          // Until it has run a microtask, Bun before 1.4 keeps what a server
+          // callback entered for whatever comes next: a timer or a request.
+        })
+      }
+    })
+    .onAfterHandle(context => {
+      const { request, response, responseValue, set, store } = context
+      const record = recordOf(request, set, store)
+      // Elysia 2 fills only `responseValue`, and 1.x with `aot: false` only
+      // `response`.
+      const handled = responseValue ?? response
+      // Elysia would wait for this hook if a call came right after `return`.
+      return record.isAnswered
+        ? undefined
+        : keepAnswered(request, record, set, handled, { context })
+    })
+    .onError(({ request, error, route, set, store }) => {
+      // The socket's hook wrote a line for it. The upgrade did not fail, and
+      // can still be open here.
+      if (isLoggedFailure(request, error)) {
+        return
+      }
+      // A body that fails to parse ends the request before any derive runs.
+      const record = recordOf(request, set, store)
+      const { shared } = record
+      if (shared.wrapper) {
+        // A compiled app runs this for the routes of the instance alone.
+        shared.routeRecord ??= record
+      }
+      const isKnown = isSeenAgain(record, error)
+      rememberRoute(record, route)
+      keepError(record, error)
+      keepRequestIdHeader(record, set)
+      const owner = ownerOf(record)
+      if (owner.seenByWrap) {
+        claimLine(owner)
+      } else if (owner.phase === 'closed') {
         // Thrown after the line was written (a route afterHandle, a response
         // schema): a second, error line.
-        if (!isLoggedFailure(request, error)) {
-          logger.handleHttpError(request, error, {
-            beforeTime: record.startedAt
-          })
+        if (!isKnown) {
+          openRequestScope(request, record, set, true)
+          const line = { beforeTime: shared.startedAt, dispatch: record }
+          logger.handleHttpError(request, error, line)
         }
-        exitRequestScope(request)
+        exitRequestScope(record)
       } else {
         // An instance whose wrap saw the request finishes it before the close
         // below runs, and must find the line taken. The line is taken here
         // and not earlier, in the derive: an error hook registered before
         // this instance can throw, and then no hook of this instance runs
         // again to write the line it took.
-        claimLine(record, set.headers)
+        claimLine(owner)
         // Compiled Elysia 1.x skips a scoped afterResponse after an error, so
         // the close onAfterResponse would do is also scheduled here.
-        closeUnwrappedLater(request, record, set)
+        closeUnwrappedLater(request, owner, set)
       }
     })
     .onAfterResponse(context => {
-      const { request, response, responseValue, set } = context
-      const record = previousBySet.get(set) ?? openRecord(request)
-      if (record.seenByWrap || record.phase === 'closed') {
+      const { request, response, responseValue, set, store } = context
+      const instances = store[INSTANCES]
+      const known = findRequest(request, set)
+      if (!known && isWrapOnly(request, instances)) {
         return
       }
-      const answered = responseValue ?? response
+      const shared = known ?? openRequest(request, set, instances)
+      const failure = failureIn(shared, { context })
+      const own = recordIn(shared)
+      if (!(failure && shared.wrapper)) {
+        // After an error a compiled app runs those of the app for any route.
+        shared.routeRecord ??= own
+      }
+      const record = ownerOf(own)
+      if (record.seenByWrap || record.phase === 'closed') {
+        claimAmongWraps(record)
+        return
+      }
       if (
         record.pendingHandler !== undefined &&
-        record.pendingHandler === answered
+        record.pendingHandler === (responseValue ?? response)
       ) {
         return
       }
       // An exit that reached neither hook above (a resolve short-circuit, or an
-      // error an earlier app-wide onError answered). Elysia 1.x leaves its
-      // `status` helper on `context.error` when nothing was thrown.
-      const error: unknown = 'error' in context ? context.error : undefined
-      const isStatusHelper = 'status' in context && error === context.status
-      if (error !== undefined && !isStatusHelper) {
-        record.error = error
+      // error an earlier app-wide onError answered).
+      if (failure) {
+        record.error = failure.error
+        isSeenAgain(record, failure.error)
       }
-      const setStatus =
-        set.status === undefined || set.status === null
-          ? DEFAULT_STATUS
-          : getStatusCode(set.status)
-      // After an error, `responseValue` can be a Response the client never got.
-      const early =
-        record.error === undefined && answered instanceof Response
-          ? answered
-          : undefined
-      const status =
-        setStatus === DEFAULT_STATUS && early ? early.status : setStatus
-      finishUnwrapped(request, record, set.headers, status, early?.headers)
+      const { headers, status } = answerSeen(
+        record,
+        set,
+        response,
+        responseValue
+      )
+      finishUnwrapped(request, record, status, headers)
     })
     .as(scope) as Logixlysia<TFields>
 

@@ -2,7 +2,7 @@ import { describe, expect, mock, test } from 'bun:test'
 import { Elysia, sse, status } from 'elysia'
 import { logixlysia, useLogger } from '../../src'
 import type { Options } from '../../src/interfaces'
-import { isElysia2 } from '../_helpers/elysia'
+import { APP_WIDE, isElysia2 } from '../_helpers/elysia'
 import { neverSettles } from '../_helpers/never-settles'
 import { sleep } from '../_helpers/sleep'
 import { waitFor } from '../_helpers/wait-for'
@@ -166,7 +166,7 @@ describe('logixlysia plugin - final line', () => {
   test('logs the status an app-wide onError registered before the plugin answers with', async () => {
     const { options, transport } = createCaptureTransport()
     const app = new Elysia()
-      .onError({ as: 'global' }, () => status(404, 'gone'))
+      .onError(APP_WIDE, () => status(404, 'gone'))
       .use(logixlysia(options))
       .get('/x', () => {
         throw new Error('m')

@@ -71,6 +71,45 @@ test('stops at a cause that loops back to an earlier error', () => {
   expect(caused[0]).toContain('Caused by: Error: second')
 })
 
+const causesOf = async (error: Error): Promise<string[]> => {
+  const text = await printedFor(() => {
+    throw error
+  })
+  return text.split('\n').flatMap(line => line.split('Caused by: ')[1] ?? [])
+}
+
+test('leaves out a cause that leads back to an error above it', async () => {
+  const own = new Error('own')
+  own.cause = own
+  const first = new Error('first')
+  first.cause = new Error('second', { cause: first })
+  // The message and the stack of each try are those of the one before.
+  const retried = new Error('no answer', { cause: new Error('socket closed') })
+  const again = Object.assign(new Error('no answer', { cause: retried }), {
+    stack: retried.stack
+  })
+
+  expect(await causesOf(own)).toEqual([])
+  expect(await causesOf(first)).toEqual(['Error: second'])
+  expect(await causesOf(again)).toEqual(['Error: socket closed'])
+})
+
+test('prints each cause of a client error, which is logged without a stack', async () => {
+  const cause = Object.assign(new TypeError('moved'), { status: 410 })
+  const moved = Object.assign(new Error('moved', { cause }), { status: 410 })
+  const error = Object.assign(new Error('gone', { cause: moved }), {
+    status: 410
+  })
+
+  expect(await causesOf(error)).toEqual(['Error: moved', 'TypeError: moved'])
+})
+
+test('prints a cause with the text of the error above it when it was made elsewhere', async () => {
+  const error = new Error('no answer', { cause: new Error('no answer') })
+
+  expect(await causesOf(error)).toEqual(['Error: no answer'])
+})
+
 test('prints a string cause as its text', async () => {
   const text = await printedFor(() => {
     throw new Error('order failed', { cause: 'upstream said no' })

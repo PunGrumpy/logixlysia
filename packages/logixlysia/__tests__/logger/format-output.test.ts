@@ -427,6 +427,36 @@ describe('buildContextTreeLines', () => {
     expect(lines[1]).toContain('/x/y.ts:1:2')
   })
 
+  test('adds error.at for frames that have another indent', () => {
+    const lines = buildContextTreeLines(
+      'ERROR',
+      { error: { message: 'm', stack: 'm\n\tat /x/y.ts:1:2' } },
+      { config: { useColors: false } }
+    )
+
+    expect(lines[1]).toContain('error.at  /x/y.ts:1:2')
+  })
+
+  test.each([
+    ['name', 2],
+    ['stack', 1]
+  ])('an error whose %s cannot be read gives %i lines', (key, count) => {
+    const error = Object.defineProperty(new Error('nope'), key, {
+      get: () => {
+        throw new Error('unreadable')
+      }
+    })
+
+    const lines = buildContextTreeLines(
+      'ERROR',
+      { error },
+      { config: { useColors: false } }
+    )
+
+    expect(lines).toHaveLength(count)
+    expect(lines[0]).toContain('nope')
+  })
+
   test('expands nested context when contextDepth > 1', () => {
     const lines = buildContextTreeLines(
       'INFO',

@@ -7,6 +7,7 @@ import { Elysia } from 'elysia'
 import { logixlysia } from '../../src'
 import type { Options } from '../../src'
 import { createMemoryTransport } from '../../src/testing'
+import type { MemoryRecord } from '../../src/testing'
 import { CHILD_PROCESS_TIMEOUT_MS } from '../_helpers/child-process'
 import { isElysia2 } from '../_helpers/elysia'
 import { runScript } from '../_helpers/run-script'
@@ -33,7 +34,7 @@ interface Answer {
 // fails on the error Bun reports for a file it cannot open.
 const serverScript = `
   import { rmSync, writeFileSync } from 'node:fs'
-  import { Elysia, file } from 'elysia'
+  import { Elysia, file, status } from 'elysia'
   import { logixlysia } from './src'
   import { createMemoryTransport } from './src/testing'
 
@@ -44,6 +45,7 @@ const serverScript = `
     await Bun.sleep(1)
     return missing()
   }
+  const loadFound = async () => status(200, await load())
   const renamed = (name, to) => () => {
     const opened = Bun.file(at(name))
     opened.name = to
@@ -67,6 +69,14 @@ const serverScript = `
     '/status-404': [({ status }) => status(404, missing())],
     '/async': [async () => await load()],
     '/unawaited': [({ query }) => query.none ? 'none' : load()],
+    '/unawaited-status': [({ query }) => query.none ? 'none' : loadFound()],
+    '/ndjson': [({ set }) => {
+      set.headers['content-type'] = 'application/x-ndjson'
+      return missing()
+    }],
+    '/ndjson-response': [() => new Response(missing(), {
+      headers: { 'content-type': 'application/x-ndjson' }
+    })],
     '/shared': [() => shared],
     '/shared-deleted': [() => {
       rmSync(at('shared.txt'))
@@ -180,6 +190,8 @@ describe('a file returned by a route', () => {
     ['/status-404', 'ENOENT', 'missing.txt'],
     ['/async', 'ENOENT', 'missing.txt'],
     ['/unawaited', 'ENOENT', 'missing.txt'],
+    ['/unawaited-status', 'ENOENT', 'missing.txt'],
+    ['/ndjson', 'ENOENT', 'missing.txt'],
     ['/shared-deleted', 'ENOENT', 'shared.txt'],
     ['/hook-keeps', 'ENOENT', 'missing.txt']
   ])(
@@ -214,6 +226,13 @@ describe('a file returned by a route', () => {
       lines: [{ level: 'INFO', message: '', status: 200 }],
       status: 200
     })
+  })
+
+  test('a file the handler wrapped in a Response keeps the status it set', () => {
+    const { lines, status } = results.app['/ndjson-response'] as Answer
+
+    expect(status).toBeGreaterThanOrEqual(400)
+    expect(lines).toEqual([{ level: 'INFO', message: '', status: 200 }])
   })
 
   // A process that runs as root can read the file.
@@ -289,6 +308,68 @@ test('app.handle() logs a file that cannot be sent', async () => {
   const folder = await handled(() => Bun.file(at('folder')))
   expect(folder?.error).toMatchObject({ code: 'EISDIR' })
 })
+
+/** What `app.handle()` rejects with for a stream over a file, and the lines. */
+const streamFile = async (
+  name: string,
+  headers: Record<string, string>,
+  config: Options['config'] = {}
+): Promise<{ failure: unknown; records: readonly MemoryRecord[] }> => {
+  const transport = createMemoryTransport()
+  const app = new Elysia()
+    .use(
+      logixlysia({
+        config: { transports: [transport], useTransportsOnly: true, ...config }
+      })
+    )
+    .get(
+      '/',
+      () =>
+        new Response(Bun.file(at(name)).stream(), {
+          headers: { 'content-type': 'application/x-ndjson' }
+        })
+    )
+  const failure: unknown = await app
+    .handle(new Request('http://localhost/', { headers }))
+    .catch((error: unknown) => error)
+  return { failure, records: transport.records }
+}
+
+// Only a request with a `host` counts as one a server received.
+describe.each<[string, Record<string, string>]>([
+  ['made by hand', {}],
+  ['a server received', { host: 'localhost' }]
+])(
+  'a stream over a file that cannot be opened, for a request %s',
+  (_request, headers) => {
+    // The server answers 500 to a request that rejects.
+    test.each([
+      ['missing.txt', 'ENOENT'],
+      ['folder', 'EISDIR']
+    ])('%s rejects with %s and is logged as a 500', async (name, code) => {
+      const { failure, records } = await streamFile(name, headers)
+
+      expect(failure).toMatchObject({ code })
+      expect(records).toMatchObject([
+        { error: { code }, level: 'ERROR', status: 500 }
+      ])
+    })
+
+    test('with autoRedact the error does not hold the path', async () => {
+      const { records } = await streamFile('missing.txt', headers, {
+        autoRedact: true
+      })
+
+      expect(records).toMatchObject([
+        {
+          error: { code: 'ENOENT' },
+          message: 'ENOENT: no such file or directory'
+        }
+      ])
+      expect(JSON.stringify(records)).not.toContain('missing.txt')
+    })
+  }
+)
 
 test.each(['missing.txt', 'folder'])(
   'with autoRedact the error for %s does not hold its path',

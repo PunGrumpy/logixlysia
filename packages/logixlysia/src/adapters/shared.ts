@@ -1,16 +1,17 @@
 import { LOG_LEVELS, levelRank } from '../helpers/level'
 import type { LogLevel, Transport } from '../interfaces'
+import { describeType } from '../utils/describe'
 import { entryTime } from '../utils/entry-time'
-import { runHook } from '../utils/hook'
-import { stringifyForLog } from '../utils/json'
+import { catchRejection, runHook } from '../utils/hook'
+import { isRecord } from '../utils/is-record'
+import { plainJson, stringifyForLog } from '../utils/json'
 import { REDACTED_TEXT } from '../utils/redact'
-import { describeFailure, printFailure } from '../utils/report'
+import { createPrinter, createThrottle } from '../utils/report'
 import { sanitizeLogText } from '../utils/sanitize'
 import { settle } from '../utils/settle'
-import { settlesBefore } from '../utils/settles-before'
-import { onlyReads, snapshotOnce } from '../utils/shared-snapshot'
+import { onlyReads, writeOnce } from '../utils/shared-text'
+import type { RecordText } from '../utils/shared-text'
 import { jobPathOfRecord } from '../utils/synthetic-request'
-import { UNSERIALIZABLE_TEXT } from '../utils/unserializable'
 
 export const OTEL_SEVERITY: Record<LogLevel, number> = {
   DEBUG: 5,
@@ -19,30 +20,16 @@ export const OTEL_SEVERITY: Record<LogLevel, number> = {
   WARNING: 13
 }
 
-const DEFAULT_FLUSH_INTERVAL_MS = 2000
 export const DEFAULT_MAX_BATCH_SIZE = 20
-const DEFAULT_MAX_ENTRIES_PER_REQUEST = 500
 const DEFAULT_MAX_PENDING_BATCHES = 32
-const MAX_CONCURRENT_REQUESTS = 16
-const DEFAULT_RETRIES = 2
-const REPORT_INTERVAL_MS = 5000
-const DEFAULT_TIMEOUT_MS = 5000
+/** `setTimeout` runs a timer above 2^31 - 1 ms after 1 ms. */
+const MAX_TIMER_DELAY_MS = 2_147_483_647
 const RETRY_BASE_DELAY_MS = 250
-const RETRY_JITTER_MIN = 0.5
+/** A backend that asks for a longer wait gets no retry. */
 const MAX_RETRY_AFTER_MS = 30_000
 /** The longest a `Retry-After` holds a queue's own sends. */
 const MAX_RETRY_HOLD_MS = 3_600_000
-/** `setTimeout` runs a timer above 2^31 - 1 ms after 1 ms. */
-const MAX_TIMER_DELAY_MS = 2_147_483_647
-const MILLIS_PER_SECOND = 1000
-const HTTP_REDIRECT_MIN = 300
-const HTTP_BAD_REQUEST = 400
-const HTTP_REQUEST_TIMEOUT = 408
-const HTTP_PAYLOAD_TOO_LARGE = 413
-const HTTP_TOO_MANY_REQUESTS = 429
-const HTTP_SERVER_ERROR_MIN = 500
 const ERROR_BODY_PREVIEW_LENGTH = 200
-const DEBUG_TRANSPORT_ERRORS_ENV = 'LOGIXLYSIA_DEBUG_TRANSPORT_ERRORS'
 const ERROR_BODY_MAX_READ = 1024
 const SUCCESS_BODY_MAX_READ = 1_048_576
 const FLATTEN_MAX_DEPTH = 3
@@ -162,33 +149,41 @@ export interface LogEntry {
   timestamp: Date
 }
 
-const snapshotValue = (value: unknown): unknown => {
-  const json = stringifyForLog(value)
-  if (json === '') {
-    return
+/** Half of a surrogate pair as JSON escapes it, or any other escape. */
+const JSON_ESCAPE = /\\(?:(?<half>ud[89a-f][\da-f]{2})|.)/gu
+
+/**
+ * Half of a surrogate pair, which any client can put in a JSON string, becomes
+ * U+FFFD: some parsers refuse it, and with it the whole batch.
+ */
+const withoutHalves = (json: string): string =>
+  json.includes(String.raw`\ud`)
+    ? json.replaceAll(JSON_ESCAPE, (escape, half?: string) =>
+        half ? String.raw`\ufffd` : escape
+      )
+    : json
+
+const fieldsText = (meta: Record<string, unknown>): string => {
+  const plain = plainJson(meta)
+  // From JavaScript it can be a list or a text, whose fields are its indexes.
+  if (plain?.startsWith('{')) {
+    return withoutHalves(plain)
   }
-  return JSON.parse(json) as unknown
+  const fields: string[] = []
+  // Each field is written on its own, so one that fails costs no other.
+  for (const [key, value] of Object.entries(meta)) {
+    const text = stringifyForLog(value)
+    if (text !== '') {
+      fields.push(`${JSON.stringify(key)}:${text}`)
+    }
+  }
+  return withoutHalves(`{${fields.join(',')}}`)
 }
 
 export const snapshotMeta = (
   meta: Record<string, unknown>
-): Record<string, unknown> => {
-  const entries: [string, unknown][] = []
-  for (const [key, value] of Object.entries(meta)) {
-    const copy = snapshotValue(value)
-    if (copy !== undefined) {
-      entries.push([key, copy])
-    }
-  }
-  // fromEntries defines own properties, so an own `__proto__` key in the
-  // logged data stays a key instead of reaching the setter.
-  return Object.fromEntries(entries)
-}
-
-export const recordService = (entry: LogEntry): string | undefined => {
-  const { service } = entry.meta
-  return typeof service === 'string' && service !== '' ? service : undefined
-}
+): Record<string, unknown> =>
+  JSON.parse(fieldsText(meta)) as Record<string, unknown>
 
 export const stripTrailingSlashes = (url: string): string => {
   let end = url.length
@@ -198,10 +193,8 @@ export const stripTrailingSlashes = (url: string): string => {
   return url.slice(0, end)
 }
 
-export const envString = (name: string): string | undefined => {
-  const value = process.env[name]
-  return value && value.length > 0 ? value : undefined
-}
+export const envString = (name: string): string | undefined =>
+  process.env[name] || undefined
 
 export const transportError = (
   adapter: string,
@@ -209,9 +202,23 @@ export const transportError = (
   options?: ErrorOptions
 ): Error => new Error(`[logixlysia] ${adapter} transport: ${detail}`, options)
 
+/** Throws for an option that is set to anything but `true` or `false`. */
+export const checkBooleans = (
+  adapter: string,
+  options: Record<string, unknown>
+): void => {
+  for (const [name, value] of Object.entries(options)) {
+    if (value !== undefined && typeof value !== 'boolean') {
+      throw transportError(
+        adapter,
+        `${name} must be true or false, got ${describeType(value)}`
+      )
+    }
+  }
+}
+
 const URL_SCHEME = /^[a-z][a-z0-9+.-]*:\/\//iu
 const URL_USERINFO = /^(?<scheme>[a-z][a-z0-9+.-]*:\/\/)?.*@/isu
-const URL_QUERY_OR_FRAGMENT_MARK = /[?#]/u
 
 const withoutUserinfo = (url: string): string =>
   url.replace(URL_USERINFO, '$<scheme><redacted>@')
@@ -221,14 +228,13 @@ const withoutUserinfo = (url: string): string =>
 // same as that mark, so when an `@` follows it the end of the userinfo is
 // unknown and only the scheme is kept.
 const withoutCredentials = (url: string): string => {
-  const markIndex = url.search(URL_QUERY_OR_FRAGMENT_MARK)
-  if (markIndex === -1) {
+  const mark = url.search(/[?#]/u)
+  if (mark === -1) {
     return withoutUserinfo(url)
   }
-  if (url.includes('@', markIndex + 1)) {
-    return `${URL_SCHEME.exec(url)?.[0] ?? ''}<redacted>`
-  }
-  return `${withoutUserinfo(url.slice(0, markIndex))}${url.charAt(markIndex)}<redacted>`
+  return url.includes('@', mark)
+    ? `${URL_SCHEME.exec(url)?.[0] ?? ''}<redacted>`
+    : `${withoutUserinfo(url.slice(0, mark))}${url.charAt(mark)}<redacted>`
 }
 
 export const tryParseUrl = (value: string): URL | undefined =>
@@ -251,11 +257,6 @@ export const resolveEndpoint = (name: string, url: string): string => {
   return parsed.toString()
 }
 
-interface Endpoint {
-  authorization?: string
-  url: string
-}
-
 /** The raw value when it is not valid percent-encoding. */
 export const decodeOrKeep = (value: string): string => {
   try {
@@ -265,36 +266,9 @@ export const decodeOrKeep = (value: string): string => {
   }
 }
 
-/** Node's `fetch` rejects a URL that carries credentials, so they travel as Basic auth. */
-const splitCredentials = (url: string): Endpoint => {
-  const parsed = new URL(url)
-  if (!(parsed.username || parsed.password)) {
-    return { url }
-  }
-  const credentials = `${decodeOrKeep(parsed.username)}:${decodeOrKeep(parsed.password)}`
-  parsed.username = ''
-  parsed.password = ''
-  return {
-    authorization: `Basic ${Buffer.from(credentials).toString('base64')}`,
-    url: parsed.toString()
-  }
-}
-
-const hasAuthorizationHeader = (headers: Record<string, string>): boolean =>
-  Object.keys(headers).some(key => key.toLowerCase() === 'authorization')
-
-const NANOS_PER_MILLI = 1_000_000n
-
 /** Unix-epoch nanoseconds as a string, the timestamp shape OTLP and Loki expect. */
 export const toUnixNanos = (date: Date): string =>
-  String(BigInt(date.getTime()) * NANOS_PER_MILLI)
-
-const sleepWithoutHolding = (ms: number): Promise<void> => {
-  const { promise, resolve }: PromiseWithResolvers<void> =
-    Promise.withResolvers()
-  setTimeout(resolve, ms).unref?.()
-  return promise
-}
+  String(BigInt(date.getTime()) * 1_000_000n)
 
 /** Entries a backend said it did not store, in a response that otherwise succeeded. */
 export interface RejectedEntries {
@@ -303,12 +277,10 @@ export interface RejectedEntries {
   detail?: string
 }
 
-export interface PostWithRetryInput {
-  body: string | Uint8Array<ArrayBuffer>
-  headers: Record<string, string>
+/** How a backend answers, where it differs from plain HTTP. */
+interface BackendAnswers {
   /** A 2xx status that means the backend stored none of the batch. */
   failureStatus?: number
-  name: string
   /**
    * Reads a 400 response's whole body for entries a backend dropped from a
    * push it otherwise stored. A count means the batch was delivered with
@@ -317,9 +289,15 @@ export interface PostWithRetryInput {
   partial?: (body: string) => RejectedEntries | undefined
   /** Reads a successful response; see `HttpTransportInput.rejected`. */
   rejected?: (response: unknown) => RejectedEntries | undefined
-  retries: number
   /** Which error statuses get another try; 408, 429 and 5xx without it. */
   retryableStatus?: (status: number) => boolean
+}
+
+export interface PostWithRetryInput extends BackendAnswers {
+  body: string | Uint8Array<ArrayBuffer>
+  headers: Record<string, string>
+  name: string
+  retries: number
   /** Aborts the request in flight and ends the retries; an abort is not retried. */
   signal?: AbortSignal
   /**
@@ -331,219 +309,155 @@ export interface PostWithRetryInput {
   url: string
 }
 
-const DELTA_SECONDS_REGEX = /^\d+$/u
-
-const parseRetryAfterMs = (value: string): number | undefined => {
-  const trimmed = value.trim()
-  if (DELTA_SECONDS_REGEX.test(trimmed)) {
-    return Number(trimmed) * MILLIS_PER_SECOND
-  }
-  // `Date.parse` is lenient enough to read `"+5"` and `"5.5"` as dates in
-  // 2001, so a date already in the past is no hint at all rather than a delay
-  // of zero, which would retry with no backoff.
-  const at = Date.parse(trimmed)
-  if (Number.isNaN(at)) {
-    return
-  }
-  const delta = at - Date.now()
-  return delta > 0 ? delta : undefined
+const sleepWithoutHolding = (ms: number): Promise<void> => {
+  const { promise, resolve }: PromiseWithResolvers<void> =
+    Promise.withResolvers()
+  setTimeout(resolve, ms).unref?.()
+  return promise
 }
 
 /** The delay a `Retry-After` header asks for, uncapped; `undefined` without one. */
 const retryAfterOf = (response: Response | undefined): number | undefined => {
-  const header = response?.headers.get('retry-after')
-  const ms = header ? parseRetryAfterMs(header) : undefined
-  return ms === undefined ? undefined : Math.max(ms, 0)
+  const value = response?.headers.get('retry-after')?.trim()
+  if (!value) {
+    return
+  }
+  if (/^\d+$/u.test(value)) {
+    return Number(value) * 1000
+  }
+  // `Date.parse` is lenient enough to read `"+5"` and `"5.5"` as dates in
+  // 2001, so a date already in the past is no hint at all rather than a delay
+  // of zero, which would retry with no backoff.
+  const delta = Date.parse(value) - Date.now()
+  return delta > 0 ? delta : undefined
 }
 
 export const resolveRetryDelay = (
   response: Response | undefined,
   attempt: number
 ): number => {
-  const retryAfterMs = retryAfterOf(response)
-  if (retryAfterMs !== undefined) {
-    return Math.min(retryAfterMs, MAX_RETRY_AFTER_MS)
-  }
-  return (
-    RETRY_BASE_DELAY_MS * (attempt + 1) * (RETRY_JITTER_MIN + Math.random())
-  )
+  const backoff = RETRY_BASE_DELAY_MS * (attempt + 1) * (0.5 + Math.random())
+  return Math.min(retryAfterOf(response) ?? backoff, MAX_RETRY_AFTER_MS)
 }
 
-interface ReadBody {
-  /** The body is at least as long as the limit, and `text` is only its start. */
-  cut: boolean
-  text: string
-}
-
-const readChunks = async (
-  reader: ReadableStreamDefaultReader<Uint8Array>,
-  limit: number,
-  decoder: TextDecoder,
-  text: string,
-  bytesRead: number
-): Promise<ReadBody> => {
-  if (bytesRead >= limit) {
-    return { cut: true, text }
-  }
-  const { done, value } = await reader.read()
-  return done
-    ? { cut: false, text }
-    : readChunks(
-        reader,
-        limit,
-        decoder,
-        text + decoder.decode(value, { stream: true }),
-        bytesRead + value.byteLength
-      )
-}
-
-/** The body up to about `limit` bytes, or `undefined` when it cannot be read. */
+/** The body up to about `limit` bytes; not `whole` when it is longer or breaks off. */
 const readBody = async (
   response: Response,
   limit: number
-): Promise<ReadBody | undefined> => {
+): Promise<{ text: string; whole: boolean }> => {
   const reader = response.body?.getReader()
-  if (!reader) {
-    return { cut: false, text: '' }
+  const decoder = new TextDecoder()
+  let text = ''
+  let size = 0
+  const readOn = async (): Promise<boolean> => {
+    const chunk = await reader?.read()
+    if (!chunk || chunk.done) {
+      return true
+    }
+    text += decoder.decode(chunk.value, { stream: true })
+    size += chunk.value.byteLength
+    return size < limit && readOn()
   }
   try {
-    return await readChunks(reader, limit, new TextDecoder(), '', 0)
+    const whole = await readOn()
+    return { text, whole }
   } catch {
-    return undefined
+    return { text: '', whole: false }
   } finally {
-    await settle(reader.cancel())
+    await settle(reader?.cancel())
   }
-}
-
-/** The whole body, or `undefined` when it is longer than the limit or unreadable. */
-const readWholeBody = async (
-  response: Response
-): Promise<string | undefined> => {
-  const body = await readBody(response, SUCCESS_BODY_MAX_READ + 1)
-  return body?.cut ? undefined : body?.text
-}
-
-const readErrorPreview = async (response: Response): Promise<string> => {
-  const body = await readBody(response, ERROR_BODY_MAX_READ)
-  return body?.text ?? ''
 }
 
 /** What `read` says was rejected, when it is a positive whole count; a throw counts as nothing. */
 const checkedRejected = (
   read: () => RejectedEntries | undefined
 ): RejectedEntries | undefined => {
-  let result: RejectedEntries | undefined
   try {
-    result = read()
+    const result = read()
+    catchRejection(result)
+    const { count, detail } = result ?? {}
+    if (!(Number.isInteger(count) && Number(count) > 0)) {
+      return
+    }
+    return {
+      count: Number(count),
+      ...(typeof detail === 'string' && {
+        detail: sanitizeLogText(detail.slice(0, ERROR_BODY_PREVIEW_LENGTH))
+      })
+    }
   } catch {
-    return
+    // The hook could not read this body.
   }
-  const count = result?.count
-  if (
-    !(
-      result &&
-      typeof count === 'number' &&
-      Number.isInteger(count) &&
-      count > 0
-    )
-  ) {
-    return
-  }
-  return typeof result.detail === 'string'
-    ? {
-        count,
-        detail: sanitizeLogText(
-          result.detail.slice(0, ERROR_BODY_PREVIEW_LENGTH)
-        )
-      }
-    : { count }
 }
 
-const readRejected = async (
-  response: Response,
-  hook: NonNullable<PostWithRetryInput['rejected']>
-): Promise<RejectedEntries | undefined> => {
-  const text = await readWholeBody(response)
-  if (text === undefined) {
-    return
-  }
-  return checkedRejected(() => hook(JSON.parse(text)))
-}
+/** Whatever was thrown, as something to read fields from. */
+const asRecord = (value: unknown): Record<string, unknown> =>
+  isRecord(value) ? value : {}
 
 /** A network failure's code: Bun's `code`, Node's `cause.code`, or the error name. */
-const failureCode = (fetchError: unknown): string | undefined => {
-  if (typeof fetchError !== 'object' || fetchError === null) {
-    return
-  }
-  const { cause, code, name } = fetchError as Record<string, unknown>
-  const causeCode =
-    typeof cause === 'object' && cause !== null
-      ? (cause as Record<string, unknown>).code
-      : undefined
-  return [code, causeCode, name].find(
+const failureCode = (error: unknown): string | undefined => {
+  const { cause, code, name } = asRecord(error)
+  return [code, asRecord(cause).code, name].find(
     (value): value is string => typeof value === 'string'
   )
 }
 
-/** The error for a failed response; its body shows only when debugging. */
-const httpErrorOf = (
-  name: string,
-  status: number,
-  body: string,
-  debugging: boolean
-): Error => {
-  const detail = debugging
-    ? sanitizeLogText(body.slice(0, ERROR_BODY_PREVIEW_LENGTH))
-    : ''
-  // Not enumerable, so the error a user's onError or stderr sees is unchanged.
-  return Object.defineProperty(
-    new Error(
-      `[logixlysia] ${name} transport: HTTP ${status}${
-        detail ? ` — ${detail}` : ''
-      }`
-    ),
-    'status',
-    { value: status }
-  )
-}
-
-const isRedirect = (status: number): boolean =>
-  status >= HTTP_REDIRECT_MIN && status < HTTP_BAD_REQUEST
-
-/** Releases a redirect's body and returns its error, which is not retried. */
-const redirectError = async (
-  name: string,
-  response: Response
-): Promise<Error> => {
-  await settle(response.body?.cancel())
-  // The Location stays out of the error: it can hold a key in its query.
-  return transportError(
-    name,
-    `HTTP ${response.status}, a redirect, which is not followed`
-  )
-}
-
 const isRetryableStatus = (status: number): boolean =>
-  status === HTTP_REQUEST_TIMEOUT ||
-  status === HTTP_TOO_MANY_REQUESTS ||
-  status >= HTTP_SERVER_ERROR_MIN
+  status === 408 || status === 429 || status >= 500
 
-const attemptPost = async (
-  input: PostWithRetryInput,
-  attempt: number
-): Promise<RejectedEntries | undefined> => {
-  const retryOrRethrow = async (
-    error: Error,
-    delayMs: number
-  ): Promise<RejectedEntries | undefined> => {
-    if (attempt >= input.retries || input.signal?.aborted) {
-      throw error
-    }
-    await (input.sleep ?? sleepWithoutHolding)(delayMs)
-    return attemptPost(input, attempt + 1)
+/** What came of one request. Without an `error` the backend took the batch. */
+interface Answer {
+  error?: Error
+  rejected?: RejectedEntries
+  response?: Response
+  retryable?: boolean
+}
+
+/** Reads an answer that is not a success. */
+const readFailure = async (
+  { name, partial, retryableStatus = isRetryableStatus }: PostWithRetryInput,
+  response: Response
+): Promise<Answer> => {
+  const { status } = response
+  if (status >= 300 && status < 400) {
+    await settle(response.body?.cancel())
+    // The Location stays out of the error: it can hold a key in its query.
+    const detail = `HTTP ${status}, a redirect, which is not followed`
+    return { error: transportError(name, detail) }
   }
+  // Some backends quote the request's credentials back in an error body, so
+  // the body reaches an error only when debugging asks for it.
+  const debugging = envString('LOGIXLYSIA_DEBUG_TRANSPORT_ERRORS') === '1'
+  const readsAll = partial && status === 400
+  const { text, whole } = await readBody(
+    response,
+    readsAll ? SUCCESS_BODY_MAX_READ + 1 : ERROR_BODY_MAX_READ
+  )
+  const rejected =
+    readsAll && whole ? checkedRejected(() => partial(text)) : undefined
+  if (rejected) {
+    return { rejected: debugging ? rejected : { count: rejected.count } }
+  }
+  const preview =
+    debugging && (whole || !readsAll)
+      ? sanitizeLogText(text.slice(0, ERROR_BODY_PREVIEW_LENGTH))
+      : ''
+  const retryable = retryableStatus(status)
+  const retryAfterMs = retryable ? retryAfterOf(response) : undefined
+  return {
+    // Not enumerable, so the error a user's onError or stderr sees is
+    // unchanged. The queue reads `retryAfterMs` to hold its own sends.
+    error: Object.defineProperties(
+      transportError(name, `HTTP ${status}${preview && ` — ${preview}`}`),
+      { retryAfterMs: { value: retryAfterMs }, status: { value: status } }
+    ),
+    response,
+    retryable: retryable && (retryAfterMs ?? 0) <= MAX_RETRY_AFTER_MS
+  }
+}
 
-  input.signal?.throwIfAborted()
+const postOnce = async (input: PostWithRetryInput): Promise<Answer> => {
+  const { name, rejected, signal } = input
   const timeout = AbortSignal.timeout(input.timeout)
   let response: Response
   try {
@@ -555,110 +469,111 @@ const attemptPost = async (
       // 'manual' hands back the 3xx so it fails once, by its status, instead
       // of as a network error that is retried.
       redirect: 'manual',
-      signal: input.signal ? AbortSignal.any([input.signal, timeout]) : timeout
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout
     })
-  } catch (fetchError) {
+  } catch (error) {
     // The rejection and its cause can hold the full endpoint URL, query
     // string included, so neither travels with the error.
-    const code = failureCode(fetchError)
-    return retryOrRethrow(
-      transportError(
-        input.name,
-        code ? `request failed (${code})` : 'request failed'
-      ),
-      resolveRetryDelay(undefined, attempt)
-    )
+    const code = failureCode(error)
+    const detail = code ? `request failed (${code})` : 'request failed'
+    return { error: transportError(name, detail), retryable: true }
   }
-  if (response.ok && response.status !== input.failureStatus) {
-    if (input.rejected) {
-      return readRejected(response, input.rejected)
-    }
+  if (!response.ok || response.status === input.failureStatus) {
+    return readFailure(input, response)
+  }
+  if (!rejected) {
     await settle(response.body?.cancel())
-    return
+    return {}
   }
-  if (isRedirect(response.status)) {
-    throw await redirectError(input.name, response)
-  }
-  // Some backends quote the request's credentials back in an error body, so
-  // the body reaches an error only when debugging asks for it.
-  const debugging = envString(DEBUG_TRANSPORT_ERRORS_ENV) === '1'
-  let body: string
-  if (input.partial && response.status === HTTP_BAD_REQUEST) {
-    const whole = await readWholeBody(response)
-    const { partial } = input
-    const rejected =
-      whole === undefined ? undefined : checkedRejected(() => partial(whole))
-    if (rejected) {
-      return debugging ? rejected : { count: rejected.count }
-    }
-    body = whole ?? ''
-  } else {
-    body = await readErrorPreview(response)
-  }
-  const httpError = httpErrorOf(input.name, response.status, body, debugging)
-  if (!(input.retryableStatus ?? isRetryableStatus)(response.status)) {
-    throw httpError
-  }
-  const retryAfterMs = retryAfterOf(response)
-  if (retryAfterMs !== undefined) {
-    // The queue reads it to hold its own sends; not enumerable, like `status`.
-    Object.defineProperty(httpError, 'retryAfterMs', { value: retryAfterMs })
-    if (retryAfterMs > MAX_RETRY_AFTER_MS) {
-      throw httpError
-    }
-  }
-  return retryOrRethrow(httpError, resolveRetryDelay(response, attempt))
+  const { text, whole } = await readBody(response, SUCCESS_BODY_MAX_READ + 1)
+  return whole
+    ? { rejected: checkedRejected(() => rejected(JSON.parse(text))) }
+    : {}
 }
 
-export const postWithRetry = (
-  input: PostWithRetryInput
-): Promise<RejectedEntries | undefined> => attemptPost(input, 0)
-
-const isPayloadTooLarge = (error: unknown): boolean =>
-  error instanceof Error &&
-  'status' in error &&
-  error.status === HTTP_PAYLOAD_TOO_LARGE
+export const postWithRetry = async (
+  input: PostWithRetryInput,
+  attempt = 0
+): Promise<RejectedEntries | undefined> => {
+  input.signal?.throwIfAborted()
+  const { error, rejected, response, retryable } = await postOnce(input)
+  if (!error) {
+    return rejected
+  }
+  if (!retryable || attempt >= input.retries || input.signal?.aborted) {
+    throw error
+  }
+  await (input.sleep ?? sleepWithoutHolding)(
+    resolveRetryDelay(response, attempt)
+  )
+  return postWithRetry(input, attempt + 1)
+}
 
 /**
- * Posts `entries`, and on a 413 posts each half on its own, the first half
+ * Posts `records`, and on a 413 posts each half on its own, the first half
  * first so order holds. A record too large by itself is rejected when it came
  * out of a split, so the rest still counts as delivered; on its own it fails.
  */
-const postSplittingOn413 = async (
-  entries: LogEntry[],
-  post: (entries: LogEntry[]) => Promise<RejectedEntries | undefined>,
-  split: boolean
+const postSplittingOn413 = async <T>(
+  records: T[],
+  post: (records: T[]) => Promise<RejectedEntries | undefined>,
+  split = false
 ): Promise<RejectedEntries | undefined> => {
+  const { length } = records
   try {
-    const rejected = await post(entries)
+    const rejected = await post(records)
     // A part's count is bounded by the part, so a backend that over-reports
     // one half cannot claim records the other half delivered.
-    return (
-      rejected && {
-        ...rejected,
-        count: Math.min(rejected.count, entries.length)
-      }
-    )
+    return rejected && { ...rejected, count: Math.min(rejected.count, length) }
   } catch (error) {
-    if (!isPayloadTooLarge(error)) {
+    const { status } = asRecord(error)
+    if (status !== 413 || (length === 1 && !split)) {
       throw error
     }
-    if (entries.length === 1) {
-      if (!split) {
-        throw error
+  }
+  if (length === 1) {
+    return { count: 1, detail: 'HTTP 413' }
+  }
+  const middle = Math.ceil(length / 2)
+  const first = await postSplittingOn413(records.slice(0, middle), post, true)
+  const second = await postSplittingOn413(records.slice(middle), post, true)
+  return first && second
+    ? {
+        count: first.count + second.count,
+        detail: first.detail || second.detail
       }
-      return { count: 1, detail: `HTTP ${HTTP_PAYLOAD_TOO_LARGE}` }
-    }
-    const middle = Math.ceil(entries.length / 2)
-    const first = await postSplittingOn413(entries.slice(0, middle), post, true)
-    const second = await postSplittingOn413(entries.slice(middle), post, true)
-    if (!(first && second)) {
-      return first ?? second
-    }
-    return {
-      count: first.count + second.count,
-      detail: first.detail || second.detail || undefined
-    }
+    : (first ?? second)
+}
+
+const textOf = ({ message, meta }: LogEntry): RecordText => {
+  const fields = fieldsText(meta)
+  // Through JSON as well: JavaScript callers log numbers, errors and objects.
+  const [text] = JSON.parse(withoutHalves(`[${stringifyForLog(message)}]`))
+  return { message: text as string, meta: fields }
+}
+
+/** An entry as the queue keeps it. */
+class HeldEntry implements LogEntry {
+  readonly level: LogLevel
+  readonly text: RecordText
+  readonly time: number
+
+  constructor({ level, timestamp }: LogEntry, text: RecordText) {
+    this.level = level
+    this.text = text
+    this.time = timestamp.getTime()
+  }
+
+  get message(): string {
+    return this.text.message
+  }
+
+  get meta(): Record<string, unknown> {
+    return JSON.parse(this.text.meta) as Record<string, unknown>
+  }
+
+  get timestamp(): Date {
+    return new Date(this.time)
   }
 }
 
@@ -668,67 +583,58 @@ export interface BatchQueue {
   push: (entry: LogEntry) => Promise<void> | undefined
 }
 
-/** Entries taken from the buffer for one request, kept until they end. */
+/** Entries taken from the buffer for one request, until it ends. */
 interface Batch {
-  /** Aborts this batch's request and retry sleep when it is given up. */
+  /** Aborts its request and its retry sleep when it is given up. */
   controller: AbortController
+  count: number
+  /** Set once: an answer that lands after a close gave it up is not counted. */
   ended: boolean
-  entries: LogEntry[]
-  /** `holdsBegun` when this batch's current attempt started. */
-  holdsAtAttempt: number
-  /** How many entries had left the buffer before this batch. */
+  /** `holdsBegun` when its latest request started. */
+  holdsSeen: number
+  /** How many entries had left the buffer before it. */
   start: number
 }
 
-type BatchEnd =
-  | { outcome: 'closed' }
-  | { outcome: 'delivered'; rejected?: RejectedEntries }
-  | { outcome: 'failed' }
-
-/** A `flush()`, `close()`, `log()` or timer waiting on a drain. */
-interface DrainCaller {
-  /** The first failure of a send the drain started. */
-  failure?: unknown
+/** A `flush()`, `close()` or `log()` that waits for all the queue held when it was called. */
+interface Waiter {
   /**
    * A `flush()` or `close()` sends through a `Retry-After` hold and a spent
-   * exit budget; a drain the interval timer or a `log()` started stops at
-   * either.
+   * exit budget; a `log()` stops waiting at either.
    */
   explicit: boolean
-  waiting: boolean
+  /** The first failure of a send it caused. */
+  failure?: { error: unknown }
+  resolve: () => void
+  /** It is done once this many entries have left the buffer and ended. */
+  target: number
+}
+
+/** What a queue lends to the send of one batch. */
+interface SendTools {
+  signal: AbortSignal
+  /** Waits before a retry, or until the batch is given up. */
+  sleep: (ms: number) => Promise<void>
+  /** To be called when a request starts without a `sleep` before it. */
+  started: () => void
 }
 
 export const createQueueReporter = (
   name: string,
   onError?: (error: unknown) => void
 ): ((error: unknown) => boolean) => {
-  let lastReportedAt = 0
-
+  const print = createPrinter(`${name} transport failed`)
   return error => {
-    if (onError) {
-      runHook(() => onError(error))
-      return true
+    if (!onError) {
+      return print(error)
     }
-
-    const now = Date.now()
-    if (now - lastReportedAt < REPORT_INTERVAL_MS) {
-      return false
-    }
-    lastReportedAt = now
-    printFailure(
-      `[logixlysia] ${name} transport failed: ${describeFailure(error)}`
-    )
+    runHook(() => onError(error))
     return true
   }
 }
 
-const notifyDropped = (
-  onDropped: BatchTransportOptions['onDropped'],
-  count: number,
-  reason: 'closed' | 'queue-full' | 'rejected' | 'send-failed'
-): void => {
-  runHook(() => onDropped?.({ count, reason }))
-}
+const entriesText = (count: number): string =>
+  count === 1 ? '1 entry' : `${count} entries`
 
 /** The longest a process waits for its adapters while it is about to exit. */
 const EXIT_SEND_TIMEOUT_MS = 5000
@@ -745,14 +651,12 @@ const MAX_EXIT_SENDS = 3
 const EXIT_SEND_WINDOW_MS = 10_000
 
 interface HeldQueue {
+  /** Reports all the queue still holds as lost, for a process that exits now. */
+  giveUp: () => void
+  /** Reports `count` entries as lost because the process exited. */
+  lose: (count: number) => void
   /** Sends what the queue holds, and gives up its requests when `signal` aborts. */
   send: (signal: AbortSignal) => Promise<void>
-  /** Reports what the queue still holds as lost, for a process that exits now. */
-  giveUp: () => void
-  /** Takes the count of entries logged after the process began to exit. */
-  takeLate: () => number
-  /** Reports `count` entries logged after the process began to exit as lost. */
-  giveUpLate: (count: number) => void
 }
 
 /**
@@ -761,15 +665,17 @@ interface HeldQueue {
  * otherwise exit without them.
  */
 const heldQueues = new Set<HeldQueue>()
-/** Queues that took entries after `exit`, reported once all held ones are. */
-const lateQueues = new Set<HeldQueue>()
+/** How many entries came after `exit`, from hooks that its report ran. */
+const lateEntries = new Map<HeldQueue, number>()
 let exitListenersAdded = false
+/** Set at `exit`, before any loss is reported: a queue takes no more entries. */
+let processExited = false
 
 /**
  * The send before exit, shared by every queue. Once `spent`, a queue starts
- * no send on its own, and a drain the timer or a `log()` started stops, so
- * nothing it starts can hold a process that is exiting. The budget starts
- * over if the process keeps running. Once `over`, no round starts again.
+ * no send on its own, so nothing it starts can hold a process that is
+ * exiting. The budget starts over if the process keeps running. Once `over`,
+ * no round starts again.
  */
 const exitBudget = {
   closesAt: 0,
@@ -778,9 +684,6 @@ const exitBudget = {
   sends: 0,
   spent: false
 }
-
-const entriesText = (count: number): string =>
-  count === 1 ? '1 entry' : `${count} entries`
 
 let stillRunning: ReturnType<typeof setTimeout> | undefined
 
@@ -793,10 +696,8 @@ const resetIfStillRunning = (): void => {
   clearTimeout(stillRunning)
   stillRunning = setTimeout(() => {
     exitBudget.spent = false
-    if (!exitBudget.over) {
-      exitBudget.deadlineAt = 0
-      exitBudget.sends = 0
-    }
+    exitBudget.deadlineAt = 0
+    exitBudget.sends = 0
   }, 1)
   stillRunning.unref?.()
 }
@@ -845,9 +746,6 @@ const sendHeldEntries = async (): Promise<void> => {
   }
 }
 
-/** Set at `exit`, before any loss is reported: a queue takes no more entries. */
-let processExited = false
-
 const reportHeldAtExit = (): void => {
   processExited = true
   for (const queue of heldQueues) {
@@ -856,23 +754,15 @@ const reportHeldAtExit = (): void => {
   // One more pass for what the reports' own hooks logged, to any queue. The
   // counts are taken before any of its hooks run, so what they log is never
   // reported, whatever the order of the queues, and a hook cannot run forever.
-  const late = Array.from(lateQueues, queue => ({
-    count: queue.takeLate(),
-    queue
-  }))
-  lateQueues.clear()
-  for (const { count, queue } of late) {
-    queue.giveUpLate(count)
+  const late = [...lateEntries]
+  for (const [queue, count] of late) {
+    queue.lose(count)
   }
 }
 
 const holdBeforeExit = (queue: HeldQueue): void => {
   heldQueues.add(queue)
-  if (
-    exitListenersAdded ||
-    typeof process === 'undefined' ||
-    typeof process.on !== 'function'
-  ) {
+  if (exitListenersAdded || !globalThis.process?.on) {
     return
   }
   exitListenersAdded = true
@@ -892,28 +782,39 @@ export const createBatchQueue = (input: {
   name: string
   onDropped?: BatchTransportOptions['onDropped']
   onError?: (error: unknown) => void
-  /** `send` may change an entry, so none is shared with another queue. */
-  ownsEntries?: boolean
+  /** Delivers one batch. The array is its own to empty. */
   send: (
     entries: LogEntry[],
-    retry: { signal: AbortSignal; sleep: (ms: number) => Promise<void> }
+    tools: SendTools
   ) => Promise<RejectedEntries | ReturnType<() => void>>
 }): BatchQueue => {
-  const snapshot = (meta: Record<string, unknown>): Record<string, unknown> =>
-    input.ownsEntries ? snapshotMeta(meta) : snapshotOnce(meta, snapshotMeta)
-  let buffer: LogEntry[] = []
+  const {
+    flushIntervalMs,
+    maxBatchSize,
+    maxConcurrentRequests = 1,
+    maxPendingBatches = DEFAULT_MAX_PENDING_BATCHES
+  } = input
+  const maxWaiting = maxPendingBatches * maxBatchSize
+  const maxPerRequest = input.maxEntriesPerRequest ?? maxWaiting
+
+  let buffer: HeldEntry[] = []
+  /** Batches on the wire or asleep before a retry. */
+  const inFlight = new Set<Batch>()
+  const waiters = new Set<Waiter>()
+  const sleepers = new Set<ReturnType<typeof setTimeout>>()
   let timer: ReturnType<typeof setTimeout> | undefined
-  /** Each batch on the wire or sleeping before a retry, and its send, settled. */
-  const inFlight = new Map<Batch, Promise<void>>()
-  let dropped = 0
-  /** When `push` last reported drops itself, with no send in flight to do it. */
-  let dropsReportedAt = 0
+  let closed = false
   /** Entries that left the buffer: taken into a batch, or given up by a close. */
   let taken = 0
-  let callers = 0
-  let closed = false
-  /** Entries logged after the process exited, by a hook the exit report ran. */
-  let loggedAfterExit = 0
+  /** Entries before this one have waited their interval and go out next. */
+  let dueBefore = 0
+  /** Dropped entries that no report has counted yet. */
+  let dropped = 0
+  /**
+   * No waiting entry ranks below this. Entries that leave can only raise the
+   * real minimum, so it stays true without being updated for them.
+   */
+  let quietest = -1
   /**
    * Until then the queue starts no send on its own, as a `Retry-After` asked.
    * On the monotonic clock: the wall clock can be set back during a hold.
@@ -921,48 +822,28 @@ export const createBatchQueue = (input: {
   let heldUntil = 0
   /** How many `Retry-After` answers have set the hold so far. */
   let holdsBegun = 0
+  /** Whether the last batch to end was lost. */
+  let failing = false
+
   const onHold = (): boolean => performance.now() < heldUntil
-  /** Whether the queue starts no send on its own: a hold, or a spent exit budget. */
-  const holdsOwnSends = (): boolean => onHold() || exitBudget.spent
-  const sleeping = new Set<ReturnType<typeof setTimeout>>()
+  const hasSlot = (): boolean => inFlight.size < maxConcurrentRequests
+  /** Whether a send that no `flush()` or `close()` waits for may start. */
+  const sendsOnItsOwn = (): boolean =>
+    hasSlot() && !exitBudget.spent && !onHold()
+  const isDue = (): boolean =>
+    taken < dueBefore || buffer.length >= maxBatchSize
 
   const report = createQueueReporter(input.name, input.onError)
   const reportDrops = createQueueReporter(input.name, input.onError)
-  const maxWaiting =
-    (input.maxPendingBatches ?? DEFAULT_MAX_PENDING_BATCHES) *
-    input.maxBatchSize
-  const maxPerRequest = input.maxEntriesPerRequest ?? maxWaiting
-  const maxConcurrent = input.maxConcurrentRequests ?? 1
+  const dropReportIsDue = createThrottle()
 
-  const takeBatch = (): Batch => {
-    const entries = buffer.slice(0, maxPerRequest)
-    buffer = buffer.slice(maxPerRequest)
-    const batch = {
-      controller: new AbortController(),
-      ended: false,
-      entries,
-      holdsAtAttempt: holdsBegun,
-      start: taken
+  const notifyDropped = (
+    count: number,
+    reason: 'closed' | 'queue-full' | 'rejected' | 'send-failed'
+  ): void => {
+    if (count > 0) {
+      runHook(() => input.onDropped?.({ count, reason }))
     }
-    taken += entries.length
-    return batch
-  }
-
-  /**
-   * Whether every entry that was waiting or in flight when a flush took
-   * `target` has ended. Batches can end out of order, so a batch that started
-   * before `target` keeps it open until it ends itself.
-   */
-  const reached = (target: number): boolean => {
-    if (taken < target) {
-      return false
-    }
-    for (const batch of inFlight.keys()) {
-      if (!batch.ended && batch.start < target) {
-        return false
-      }
-    }
-    return true
   }
 
   const reportDropped = (): void => {
@@ -971,22 +852,22 @@ export const createBatchQueue = (input: {
     }
     const count = dropped
     dropped = 0
-    const reported = reportDrops(
-      new Error(
-        `[logixlysia] ${input.name} transport: ${count} entries dropped while ${maxWaiting} were already waiting`
-      )
+    const error = transportError(
+      input.name,
+      `${count} entries dropped while ${maxWaiting} were already waiting`
     )
-    if (!reported) {
+    if (!reportDrops(error)) {
       dropped += count
     }
   }
 
-  const reportRejected = (sent: number, rejected: RejectedEntries): void => {
-    const count = Math.min(rejected.count, sent)
-    notifyDropped(input.onDropped, count, 'rejected')
+  const reportRejected = (batch: Batch, rejected: RejectedEntries): void => {
+    const count = Math.min(rejected.count, batch.count)
+    notifyDropped(count, 'rejected')
     report(
-      new Error(
-        `[logixlysia] ${input.name} transport: backend rejected ${count} of ${sent} entries${
+      transportError(
+        input.name,
+        `backend rejected ${count} of ${batch.count} entries${
           rejected.detail ? ` — ${rejected.detail}` : ''
         }`
       )
@@ -994,42 +875,21 @@ export const createBatchQueue = (input: {
   }
 
   /**
-   * Ends a batch: delivered, with what the backend said it rejected; failed
-   * after its retries; or given up by a close. A batch ends once. A later
-   * call for it does nothing and returns false, so a response that lands
-   * after a close gave its batch up is not counted again.
+   * Whether every entry before `target` has ended. Batches can end out of
+   * order, so one that started before `target` keeps it open until it ends.
    */
-  const endBatch = (batch: Batch, end: BatchEnd): boolean => {
-    if (batch.ended) {
-      return false
-    }
-    batch.ended = true
-    // A request already on the wire when the hold began says nothing
-    // about the backend's answer to a request sent after it.
-    if (
-      end.outcome === 'delivered' &&
-      onHold() &&
-      batch.holdsAtAttempt === holdsBegun
-    ) {
-      heldUntil = 0
-      if (timer) {
-        // It was armed for the end of the hold.
-        clearTimeout(timer)
-        armTimer()
-      }
-    }
-    if (end.outcome === 'failed') {
-      notifyDropped(input.onDropped, batch.entries.length, 'send-failed')
-    } else if (end.outcome === 'delivered' && end.rejected) {
-      reportRejected(batch.entries.length, end.rejected)
-    }
-    return true
-  }
+  const reached = (target: number): boolean =>
+    taken >= target &&
+    [...inFlight].every(batch => batch.ended || batch.start >= target)
 
-  const setCallers = (count: number): void => {
-    callers = count
-    for (const sleeper of sleeping) {
-      if (callers > 0) {
+  /** Whether a `flush()` or `close()` waits. */
+  const isAwaited = (): boolean => [...waiters].some(waiter => waiter.explicit)
+
+  /** A retry sleep holds the process open only while one waits. */
+  const holdOpenWhileAwaited = (): void => {
+    const awaited = isAwaited()
+    for (const sleeper of sleepers) {
+      if (awaited) {
         sleeper.ref?.()
       } else {
         sleeper.unref?.()
@@ -1037,60 +897,80 @@ export const createBatchQueue = (input: {
     }
   }
 
-  /**
-   * Runs `work` for a caller who awaits it. A retry sleep holds the process
-   * open only while there is such a caller, whichever send it belongs to.
-   */
-  const awaited = async (work: () => Promise<void>): Promise<void> => {
-    setCallers(callers + 1)
-    try {
-      await work()
-    } finally {
-      setCallers(callers - 1)
-    }
-  }
-
   const sleep = async (ms: number, signal: AbortSignal): Promise<void> => {
     const { promise, resolve }: PromiseWithResolvers<void> =
       Promise.withResolvers()
     const sleeper = setTimeout(resolve, ms)
-    if (callers === 0) {
-      sleeper.unref?.()
-    }
     const wake = (): void => {
       clearTimeout(sleeper)
       resolve()
     }
-    sleeping.add(sleeper)
-    signal.addEventListener('abort', wake, { once: true })
-    try {
-      await promise
-    } finally {
-      sleeping.delete(sleeper)
-      signal.removeEventListener('abort', wake)
-    }
+    sleepers.add(sleeper)
+    holdOpenWhileAwaited()
+    signal.addEventListener('abort', wake)
+    await promise
+    sleepers.delete(sleeper)
+    signal.removeEventListener('abort', wake)
   }
 
-  const runSend = async (batch: Batch, background: boolean): Promise<void> => {
+  /** Makes all that waits now due. */
+  const endInterval = (): void => {
+    clearTimeout(timer)
+    timer = undefined
+    dueBefore = taken + buffer.length
+  }
+
+  const startInterval = (ms: number): void => {
+    clearTimeout(timer)
+    timer = setTimeout(
+      () => {
+        endInterval()
+        pump()
+      },
+      Math.min(ms, MAX_TIMER_DELAY_MS)
+    )
+    timer.unref?.()
+  }
+
+  const runSend = async (
+    batch: Batch,
+    entries: LogEntry[],
+    cause: Waiter | undefined
+  ): Promise<void> => {
+    const { signal } = batch.controller
+    const started = (): void => {
+      batch.holdsSeen = holdsBegun
+    }
     try {
+      // A close in the turn that started the send still stops it.
       await Promise.resolve()
       if (batch.ended) {
         return
       }
-      const { signal } = batch.controller
-      const rejected = await input.send(batch.entries, {
+      const rejected = await input.send(entries, {
         signal,
         sleep: async ms => {
           await sleep(ms, signal)
-          batch.holdsAtAttempt = holdsBegun
-        }
+          started()
+        },
+        started
       })
-      endBatch(batch, { outcome: 'delivered', rejected: rejected || undefined })
+      if (batch.ended) {
+        return
+      }
+      batch.ended = true
+      failing = false
+      // A request already on the wire when the hold began says nothing
+      // about the backend's answer to a request sent after it.
+      if (batch.holdsSeen === holdsBegun && onHold()) {
+        heldUntil = 0
+        endInterval()
+      }
+      if (rejected) {
+        reportRejected(batch, rejected)
+      }
     } catch (error) {
-      const retryAfterMs =
-        typeof error === 'object' && error !== null
-          ? (error as { retryAfterMs?: unknown }).retryAfterMs
-          : undefined
+      const { retryAfterMs } = asRecord(error)
       if (typeof retryAfterMs === 'number' && retryAfterMs > 0) {
         holdsBegun += 1
         // A shorter answer from a request that was already in flight does not
@@ -1100,28 +980,27 @@ export const createBatchQueue = (input: {
           performance.now() + Math.min(retryAfterMs, MAX_RETRY_HOLD_MS)
         )
       }
-      if (endBatch(batch, { outcome: 'failed' })) {
-        if (!background) {
-          throw error
-        }
+      if (batch.ended) {
+        return
+      }
+      batch.ended = true
+      failing = true
+      notifyDropped(batch.count, 'send-failed')
+      if (cause && waiters.has(cause)) {
+        cause.failure ??= { error }
+      } else {
         report(error)
       }
     } finally {
       inFlight.delete(batch)
-      if (exitBudget.over && batch.controller.signal.aborted) {
+      if (exitBudget.over && signal.aborted) {
         // A request the exit deadline gave up holds the event loop until it
         // closes, so the budget may have started over on its account. Ask
         // again now that it is gone, before anything here starts a send.
         exitBudget.spent = true
         resetIfStillRunning()
       }
-      while (
-        buffer.length >= input.maxBatchSize &&
-        inFlight.size < maxConcurrent &&
-        !holdsOwnSends()
-      ) {
-        startSend(true)
-      }
+      pump()
       if (buffer.length === 0 && inFlight.size === 0) {
         heldQueues.delete(held)
       }
@@ -1129,217 +1008,169 @@ export const createBatchQueue = (input: {
     }
   }
 
-  /** Sends the next batch. A background send reports its own failure. */
-  const startSend = (background: boolean): Promise<void> => {
-    const batch = takeBatch()
-    const send = runSend(batch, background)
-    inFlight.set(batch, settle(send))
-    return send
+  const startSend = (cause: Waiter | undefined): void => {
+    // A backend that is down gets one batch at a time, so that a request it
+    // fails costs no more, and the other entries wait until it takes one.
+    const most =
+      failing && !isAwaited()
+        ? Math.max(maxBatchSize, DEFAULT_MAX_BATCH_SIZE)
+        : maxPerRequest
+    const entries = buffer.splice(0, Math.min(most, maxPerRequest))
+    const batch = {
+      controller: new AbortController(),
+      count: entries.length,
+      ended: false,
+      holdsSeen: holdsBegun,
+      start: taken
+    }
+    taken += entries.length
+    inFlight.add(batch)
+    runSend(batch, entries, cause)
   }
 
+  const nextWaiter = (): Waiter | undefined =>
+    [...waiters].find(waiter => taken < waiter.target)
+
   /**
-   * Waits for a send that a `flush()`, `close()` or `log()` started. Its
-   * failure goes to that caller while it waits, and is reported like one the
-   * queue started on its own once the caller stopped waiting.
+   * Runs after every change: ends the waits that are over and starts every
+   * send that can start. `starter` is the caller whose wait begins now: it gets
+   * the failure of a send that would have started without it too.
    */
-  const keepFailure = async (
-    send: Promise<void>,
-    caller: DrainCaller
-  ): Promise<void> => {
-    try {
-      await send
-    } catch (error) {
-      if (caller.waiting) {
-        caller.failure ??= error
-      } else {
-        report(error)
+  const pump = (starter?: Waiter): void => {
+    const heldBack = exitBudget.spent || onHold()
+    for (const waiter of waiters) {
+      if (reached(waiter.target) || (heldBack && !waiter.explicit)) {
+        waiters.delete(waiter)
+        waiter.resolve()
       }
     }
-  }
-
-  /** Whether an entry before `target` is waiting and a request slot is free. */
-  const canSendBefore = (target: number): boolean =>
-    taken < target && buffer.length > 0 && inFlight.size < maxConcurrent
-
-  /**
-   * Sends until every entry before `target` has ended, or until `signal`
-   * aborts.
-   */
-  const drainUntil = async (
-    target: number,
-    signal: AbortSignal | undefined,
-    caller: DrainCaller
-  ): Promise<void> => {
-    if (reached(target)) {
-      return
+    while (buffer.length > 0 && hasSlot()) {
+      const startsItself = isDue() && !heldBack
+      const cause = startsItself ? starter : nextWaiter()
+      if (!(startsItself || cause)) {
+        break
+      }
+      startSend(cause)
     }
-    if (!caller.explicit && holdsOwnSends()) {
-      // The drain cleared the interval timer, and a push during the wait may
-      // have armed it again. During a hold it next fires when the hold ends;
-      // once the exit budget is spent, after the usual interval, which fires
-      // only if the process keeps running.
-      clearTimeout(timer)
-      armTimer(
-        onHold()
-          ? Math.min(heldUntil - performance.now(), MAX_TIMER_DELAY_MS)
-          : input.flushIntervalMs
-      )
-      return
-    }
-    while (canSendBefore(target)) {
-      keepFailure(startSend(false), caller)
-    }
-    const finished = await settlesBefore(
-      Promise.race(inFlight.values()),
-      signal
-    )
-    if (finished && !signal?.aborted) {
-      return drainUntil(target, signal, caller)
-    }
-  }
-
-  /**
-   * Sends everything waiting or in flight now, and rethrows the first failure
-   * of a send it started.
-   */
-  const drain = async (
-    explicit: boolean,
-    signal?: AbortSignal
-  ): Promise<void> => {
-    if (timer) {
+    if (buffer.length === 0) {
       clearTimeout(timer)
       timer = undefined
+    } else if (heldBack && isDue() && hasSlot()) {
+      // After the hold, or once the exit budget is spent after the usual
+      // interval, which ends only if the process keeps running.
+      startInterval(
+        exitBudget.spent
+          ? flushIntervalMs
+          : Math.ceil(heldUntil - performance.now())
+      )
     }
-    const caller: DrainCaller = { explicit, waiting: true }
-    try {
-      await drainUntil(taken + buffer.length, signal, caller)
-    } finally {
-      caller.waiting = false
-    }
-    if (caller.failure !== undefined) {
-      throw caller.failure
-    }
+    holdOpenWhileAwaited()
   }
-
-  const flushFromTimer = async (): Promise<void> => {
-    try {
-      await drain(false)
-    } catch (error) {
-      report(error)
-    }
-  }
-
-  const armTimer = (delayMs = input.flushIntervalMs): void => {
-    timer = setTimeout(flushFromTimer, delayMs)
-    timer.unref?.()
-  }
-
-  const flush = (options?: { signal?: AbortSignal }): Promise<void> =>
-    awaited(async () => {
-      try {
-        await drain(true, options?.signal)
-      } finally {
-        // A flush that stopped at its deadline cleared the interval timer;
-        // what it left buffered goes out on the timer, as in normal running.
-        if (buffer.length > 0 && !timer) {
-          armTimer()
-        }
-      }
-    })
 
   /**
-   * Ends the batches on the wire or sleeping before a retry, and aborts their
-   * requests and sleeps. Returns how many entries they held.
+   * Waits until every entry held now has ended, and returns the first failure
+   * of a send it caused. When `signal` aborts first it stops waiting, after
+   * `giveUp`.
    */
-  const endInFlight = (): number => {
+  const settleHeld = async (
+    explicit: boolean,
+    signal?: AbortSignal,
+    giveUp?: () => void
+  ): Promise<Waiter['failure']> => {
+    const { promise, resolve }: PromiseWithResolvers<void> =
+      Promise.withResolvers()
+    const waiter: Waiter = { explicit, resolve, target: taken + buffer.length }
+    // Gives up in the turn the deadline passes, before a response that
+    // lands in that turn can end the batch.
+    const stop = (): void => {
+      giveUp?.()
+      waiters.delete(waiter)
+      resolve()
+      pump()
+    }
+    waiters.add(waiter)
+    pump(waiter)
+    if (signal?.aborted) {
+      stop()
+    }
+    signal?.addEventListener('abort', stop)
+    await promise
+    signal?.removeEventListener('abort', stop)
+    return waiter.failure
+  }
+
+  /**
+   * Ends the batches in flight and aborts their requests and sleeps, and with
+   * `all` drops what is buffered too. Returns how many entries that lost.
+   */
+  const release = (all: boolean): number => {
     let count = 0
-    for (const batch of inFlight.keys()) {
-      if (endBatch(batch, { outcome: 'closed' })) {
-        count += batch.entries.length
-      }
+    if (all) {
+      count = buffer.length
+      taken += count
+      buffer = []
+      heldQueues.delete(held)
+    }
+    for (const batch of inFlight) {
+      count += batch.ended ? 0 : batch.count
+      batch.ended = true
       batch.controller.abort()
     }
     return count
   }
 
-  /**
-   * Gives up everything the queue still holds: the buffer and the batches in
-   * flight. Reports them once and returns how many.
-   */
-  const abandon = (reason: 'closed' | 'send-failed'): number => {
-    if (timer) {
-      clearTimeout(timer)
-      timer = undefined
+  /** Settles all that is held now for a caller, who gets the failure. */
+  const settleFor = async (
+    explicit: boolean,
+    signal?: AbortSignal
+  ): Promise<void> => {
+    const failure = await settleHeld(explicit, signal)
+    if (failure) {
+      throw failure.error
     }
-    let count = buffer.length
-    taken += buffer.length
-    buffer = []
-    count += endInFlight()
-    heldQueues.delete(held)
-    if (count > 0) {
-      notifyDropped(input.onDropped, count, reason)
-    }
-    return count
-  }
-
-  /**
-   * Sends everything waiting or in flight, and calls `giveUp` when `signal`
-   * aborts. Returns how many entries it gave up.
-   */
-  const sendOrGiveUp = async (
-    signal: AbortSignal | undefined,
-    giveUp: () => number
-  ): Promise<number> => {
-    let lost = 0
-    // Gives up in the turn the deadline passes, before a response that
-    // lands in that turn can end the batch.
-    const stop = (): void => {
-      lost = giveUp()
-    }
-    if (signal?.aborted) {
-      stop()
-      return lost
-    }
-    signal?.addEventListener('abort', stop, { once: true })
-    try {
-      await awaited(() => drain(true, signal))
-    } catch (error) {
-      if (lost === 0) {
-        throw error
-      }
-    } finally {
-      signal?.removeEventListener('abort', stop)
-    }
-    return lost
   }
 
   const close = async (options?: { signal?: AbortSignal }): Promise<void> => {
     closed = true
-    const lost = await sendOrGiveUp(options?.signal, () => abandon('closed'))
+    let lost = 0
+    const giveUp = (): void => {
+      const count = release(true)
+      lost += count
+      notifyDropped(count, 'closed')
+    }
+    const failure = await settleHeld(true, options?.signal, giveUp)
     if (lost > 0) {
       throw transportError(
         input.name,
         `close gave up on ${lost} entries at its deadline`
       )
     }
-  }
-
-  const giveUpInFlight = (): number => {
-    const count = endInFlight()
-    if (count > 0) {
-      notifyDropped(input.onDropped, count, 'send-failed')
+    if (failure) {
+      throw failure.error
     }
-    return count
   }
 
-  /**
-   * Sends what the queue holds while the process is about to exit. At the
-   * deadline it gives up only the requests in flight: the process may keep
-   * running, and what is still buffered goes out on the interval timer.
-   */
-  const sendOnExit = async (signal: AbortSignal): Promise<void> => {
-    try {
-      const lost = await sendOrGiveUp(signal, giveUpInFlight)
+  const held: HeldQueue = {
+    giveUp: () => held.lose(release(true)),
+    lose: count => {
+      if (count > 0) {
+        notifyDropped(count, 'send-failed')
+        report(
+          transportError(
+            input.name,
+            `could not send ${entriesText(count)} before the process exited`
+          )
+        )
+      }
+    },
+    // At the deadline it gives up only the requests in flight: the process may
+    // keep running, and what is still buffered goes out on the interval timer.
+    send: async signal => {
+      let lost = 0
+      const failure = await settleHeld(true, signal, () => {
+        lost = release(false)
+        notifyDropped(lost, 'send-failed')
+      })
       if (lost > 0) {
         report(
           transportError(
@@ -1347,86 +1178,35 @@ export const createBatchQueue = (input: {
             `gave up on ${entriesText(lost)} in flight when the process was about to exit`
           )
         )
-      }
-    } catch (error) {
-      report(error)
-    } finally {
-      if (buffer.length > 0 && !timer) {
-        armTimer()
+      } else if (failure) {
+        report(failure.error)
       }
     }
   }
 
-  const reportLost = (lost: number): void => {
-    if (lost > 0) {
-      report(
-        transportError(
-          input.name,
-          `could not send ${entriesText(lost)} before the process exited`
-        )
-      )
-    }
-  }
+  const isFull = (): boolean => buffer.length >= maxWaiting && !sendsOnItsOwn()
 
-  const held: HeldQueue = {
-    giveUp: () => {
-      reportLost(abandon('send-failed'))
-    },
-    giveUpLate: count => {
-      if (count > 0) {
-        notifyDropped(input.onDropped, count, 'send-failed')
-        reportLost(count)
-      }
-    },
-    send: sendOnExit,
-    takeLate: () => {
-      const count = loggedAfterExit
-      loggedAfterExit = 0
-      return count
-    }
-  }
-
-  /**
-   * No waiting entry ranks below this. Entries that leave can only raise the
-   * real minimum, so the bound stays true without being updated for them.
-   */
-  let quietestBound = Number.POSITIVE_INFINITY
-
-  /** Where the oldest entry at the quietest waiting level is, when `level` outranks it. */
+  /** Where the oldest of the quietest waiting entries is, when `level` outranks it. */
   const findQuieter = (level: LogLevel): number | undefined => {
-    // Without this, a full queue of errors is read whole for each new error.
-    if (levelRank(level) <= quietestBound) {
+    if (levelRank(level) <= quietest) {
       return
     }
-    let quietest = Number.POSITIVE_INFINITY
-    let index: number | undefined
-    for (const [position, waiting] of buffer.entries()) {
-      const rank = levelRank(waiting.level)
-      if (rank < quietest) {
-        quietest = rank
-        index = position
-      }
-      if (rank === quietestBound) {
-        break
-      }
+    const index = buffer.findIndex(
+      waiting => levelRank(waiting.level) === quietest
+    )
+    if (index !== -1) {
+      return index
     }
-    quietestBound = quietest
-    return levelRank(level) > quietest ? index : undefined
+    quietest += 1
+    return findQuieter(level)
   }
-
-  const isFull = (): boolean =>
-    (inFlight.size > 0 || holdsOwnSends()) && buffer.length >= maxWaiting
 
   const countDropped = (): void => {
     dropped += 1
-    notifyDropped(input.onDropped, 1, 'queue-full')
+    notifyDropped(1, 'queue-full')
     // With nothing in flight no send ends to report this, during a
     // `Retry-After` wait or once the exit budget is spent.
-    if (
-      inFlight.size === 0 &&
-      Date.now() - dropsReportedAt >= REPORT_INTERVAL_MS
-    ) {
-      dropsReportedAt = Date.now()
+    if (inFlight.size === 0 && dropReportIsDue()) {
       reportDropped()
     }
   }
@@ -1434,12 +1214,11 @@ export const createBatchQueue = (input: {
   /** Whether an entry gets a place; one that does not is counted here. */
   const admits = (level: LogLevel): boolean => {
     if (closed) {
-      notifyDropped(input.onDropped, 1, 'closed')
+      notifyDropped(1, 'closed')
       return false
     }
     if (processExited) {
-      loggedAfterExit += 1
-      lateQueues.add(held)
+      lateEntries.set(held, (lateEntries.get(held) ?? 0) + 1)
       return false
     }
     if (isFull() && findQuieter(level) === undefined) {
@@ -1453,11 +1232,11 @@ export const createBatchQueue = (input: {
     if (!admits(entry.level)) {
       return
     }
-    // Copied only for an entry that has a place: during an outage most have
-    // none, and the copy is the expensive part of logging. It runs the
-    // caller's getters and `toJSON`, which can throw or log here themselves,
-    // so nothing is evicted before it and the place is checked again after.
-    const copied = { ...entry, meta: snapshot(entry.meta) }
+    // Written only for an entry that has a place: during an outage most have
+    // none, and this is the expensive part of logging. It runs the caller's
+    // getters and `toJSON`, which can throw or log here themselves, so nothing
+    // is evicted before it and the place is checked again after.
+    const text = writeOnce(entry, textOf)
     if (!admits(entry.level)) {
       return
     }
@@ -1465,23 +1244,24 @@ export const createBatchQueue = (input: {
     if (evicted !== undefined) {
       buffer.splice(evicted, 1)
     }
-    quietestBound = Math.min(quietestBound, levelRank(entry.level))
-    buffer.push(copied)
+    quietest = Math.min(quietest, levelRank(entry.level))
+    buffer.push(new HeldEntry(entry, text))
     if (evicted !== undefined) {
       countDropped()
     }
     holdBeforeExit(held)
-    if (!timer) {
-      armTimer()
+    if (buffer.length >= maxBatchSize && sendsOnItsOwn()) {
+      return settleFor(false)
     }
-    if (buffer.length >= input.maxBatchSize) {
-      return inFlight.size < maxConcurrent && !holdsOwnSends()
-        ? drain(false)
-        : undefined
+    if (!timer) {
+      startInterval(flushIntervalMs)
+    }
+    if (buffer.length === maxBatchSize) {
+      pump()
     }
   }
 
-  return { close, flush, push }
+  return { close, flush: options => settleFor(true, options?.signal), push }
 }
 
 export interface HttpTransportInput {
@@ -1519,190 +1299,183 @@ const gzip = async (text: string): Promise<Uint8Array<ArrayBuffer>> =>
     ).arrayBuffer()
   )
 
-const headersFrom = (name: string, value: string): Headers =>
-  new Headers([[name, value]])
+const isSendableHeader = (name: string, value: string): boolean => {
+  try {
+    return Boolean(new Headers([[name, value]]))
+  } catch {
+    return false
+  }
+}
 
-// Headers never change after creation, so a header fetch refuses would fail
-// every batch as `request failed (TypeError)`. The platform's own check is
-// used so the rule is exactly what fetch applies; its message and the caught
-// error are dropped because either may quote the value.
-const assertSendableHeaders = (
-  adapter: string,
+/** A JavaScript caller can give what `fetch` also takes, or nothing. */
+export const headerPairs = (
   headers: Record<string, string>
-): void => {
-  // A JavaScript caller may leave headers out, which sends none.
-  for (const [name, value] of Object.entries(headers ?? {})) {
-    try {
-      headersFrom(name, value)
-    } catch {
-      try {
-        headersFrom(name, '')
-      } catch {
-        throw transportError(
-          adapter,
-          `header name '${name}' is not a valid HTTP header name`
-        )
-      }
-      throw transportError(
-        adapter,
-        `header '${name}' has a value that is not valid in an HTTP header (a line break, a NUL or a character above U+00FF)`
-      )
-    }
+): [string, string][] => {
+  const given = headers ?? {}
+  if (!(Symbol.iterator in given)) {
+    return Object.entries(given)
+  }
+  const pairs = [...(given as unknown as Headers)]
+  try {
+    // Joins the values of a name that comes twice.
+    return [...new Headers(pairs)]
+  } catch {
+    return pairs
   }
 }
 
 /**
- * `createHttpTransport` for a built-in adapter whose backend may answer
- * `failureStatus`, a 2xx status, when it stored none of the batch (that
- * status fails the batch like an HTTP error and is not retried), or a 400
- * that `partial` reads as some entries dropped from a push it otherwise
- * stored.
+ * The headers of every request. Node's `fetch` rejects a URL that carries
+ * credentials, so they travel as Basic auth unless the adapter set its own.
  */
-export const createAdapterTransport = (
-  input: HttpTransportInput,
-  backend: {
-    /** Gzips each request body and sends `Content-Encoding: gzip`. */
-    compression?: 'gzip' | 'none'
-    /** A 2xx status that means the backend stored none of the batch. */
-    failureStatus?: number
-    /** `input.body` is the user's own and may change the entries it gets. */
-    ownsEntries?: boolean
-    partial?: PostWithRetryInput['partial']
-    retryableStatus?: PostWithRetryInput['retryableStatus']
-  } = {}
-): AdapterTransport => {
-  const { authorization, url } = splitCredentials(
-    resolveEndpoint(input.name, input.url)
-  )
-  const gzipped = backend.compression === 'gzip'
-  const withAuthorization =
-    authorization === undefined || hasAuthorizationHeader(input.headers)
-      ? input.headers
-      : { ...input.headers, authorization }
-  const headers = gzipped
-    ? {
-        ...Object.fromEntries(
-          Object.entries(withAuthorization).filter(
-            ([name]) => name.toLowerCase() !== 'content-encoding'
-          )
-        ),
-        'Content-Encoding': 'gzip'
-      }
-    : withAuthorization
-  assertSendableHeaders(input.name, headers)
-
-  const integerFrom = (min: 0 | 1, name: string, value: number): number => {
-    if (!Number.isInteger(value) || value < min) {
-      const range =
-        min === 0 ? 'an integer at or above 0' : 'a positive integer'
-      throw transportError(input.name, `${name} must be ${range}, got ${value}`)
-    }
-    return value
+const requestHeaders = (
+  { headers: given, name: adapter }: Omit<HttpTransportInput, 'body'>,
+  { password, username }: URL,
+  gzipped: boolean
+): Record<string, string> => {
+  const headers = new Map(headerPairs(given))
+  const find = (wanted: string): string | undefined =>
+    [...headers.keys()].find(name => name.toLowerCase() === wanted)
+  if ((username || password) && find('authorization') === undefined) {
+    const credentials = `${decodeOrKeep(username)}:${decodeOrKeep(password)}`
+    const encoded = Buffer.from(credentials).toString('base64')
+    headers.set('authorization', `Basic ${encoded}`)
   }
-
-  const millisecondsInRange = (
-    name: string,
-    value: number,
-    min: number,
-    max: number,
-    { integer }: { integer: boolean }
-  ): number => {
-    const inRange = !Number.isNaN(value) && value >= min && value <= max
-    if (!inRange || (integer && !Number.isInteger(value))) {
+  if (gzipped) {
+    headers.delete(find('content-encoding') ?? '')
+    headers.set('Content-Encoding', 'gzip')
+  }
+  // Headers never change after creation, so a header fetch refuses would fail
+  // every batch as `request failed (TypeError)`. The platform's own check is
+  // used so the rule is exactly what fetch applies; its message is dropped
+  // because it may quote the value.
+  for (const [name, value] of headers) {
+    if (!isSendableHeader(name, value)) {
       throw transportError(
-        input.name,
-        `${name} must be a ${integer ? 'whole number' : 'number'} of milliseconds from ${min} to ${max}, got ${value}`
+        adapter,
+        isSendableHeader(name, '')
+          ? `header '${name}' has a value that is not valid in an HTTP header (a line break, a NUL or a character above U+00FF)`
+          : `header name '${name}' is not a valid HTTP header name`
       )
     }
-    return value
   }
+  return Object.fromEntries(headers)
+}
 
-  const { minLevel } = input.options
+/** Each number an adapter takes: its default, its range and how an error names that. */
+const NUMBER_OPTIONS = {
+  flushIntervalMs: [
+    2000,
+    0,
+    MAX_TIMER_DELAY_MS,
+    `a number of milliseconds from 0 to ${MAX_TIMER_DELAY_MS}`
+  ],
+  maxBatchSize: [DEFAULT_MAX_BATCH_SIZE, 1, Infinity, 'a positive integer'],
+  maxConcurrentRequests: [1, 1, 16, 'an integer from 1 to 16'],
+  maxEntriesPerRequest: [500, 1, Infinity, 'a positive integer'],
+  maxPendingBatches: [
+    DEFAULT_MAX_PENDING_BATCHES,
+    1,
+    Infinity,
+    'a positive integer'
+  ],
+  retries: [2, 0, Infinity, 'an integer at or above 0'],
+  // AbortSignal.timeout rejects fractions, and 0 would abort every request.
+  timeout: [
+    5000,
+    1,
+    MAX_TIMER_DELAY_MS,
+    `a whole number of milliseconds from 1 to ${MAX_TIMER_DELAY_MS}`
+  ]
+} as const
+
+type NumberOption = keyof typeof NUMBER_OPTIONS
+
+const checkOptions = (
+  adapter: string,
+  options: BatchTransportOptions
+): Record<NumberOption, number> => {
+  const { minLevel } = options
   if (minLevel !== undefined && !LOG_LEVELS.includes(minLevel)) {
     throw transportError(
-      input.name,
+      adapter,
       `minLevel must be one of ${LOG_LEVELS.join(', ')}, got ${String(minLevel)}`
     )
   }
+  const names = Object.keys(NUMBER_OPTIONS) as NumberOption[]
+  return Object.fromEntries(
+    names.map(name => {
+      const [fallback, min, max, range] = NUMBER_OPTIONS[name]
+      const value = options[name] ?? fallback
+      const isWhole = name === 'flushIntervalMs' || Number.isInteger(value)
+      if (!(isWhole && value >= min && value <= max)) {
+        throw transportError(adapter, `${name} must be ${range}, got ${value}`)
+      }
+      return [name, Number(value)]
+    })
+  ) as Record<NumberOption, number>
+}
 
-  const maxBatchSize = integerFrom(
-    1,
-    'maxBatchSize',
-    input.options.maxBatchSize ?? DEFAULT_MAX_BATCH_SIZE
-  )
-  const maxEntriesPerRequest = integerFrom(
-    1,
-    'maxEntriesPerRequest',
-    input.options.maxEntriesPerRequest ?? DEFAULT_MAX_ENTRIES_PER_REQUEST
-  )
-
-  const retries = integerFrom(
-    0,
-    'retries',
-    input.options.retries ?? DEFAULT_RETRIES
-  )
-  // AbortSignal.timeout rejects fractions, and 0 would abort every request.
-  const timeout = millisecondsInRange(
-    'timeout',
-    input.options.timeout ?? DEFAULT_TIMEOUT_MS,
-    1,
-    MAX_TIMER_DELAY_MS,
-    { integer: true }
-  )
-  const flushIntervalMs = millisecondsInRange(
-    'flushIntervalMs',
-    input.options.flushIntervalMs ?? DEFAULT_FLUSH_INTERVAL_MS,
-    0,
-    MAX_TIMER_DELAY_MS,
-    { integer: false }
-  )
-  const maxPendingBatches = integerFrom(
-    1,
-    'maxPendingBatches',
-    input.options.maxPendingBatches ?? DEFAULT_MAX_PENDING_BATCHES
-  )
-  const maxConcurrentRequests = input.options.maxConcurrentRequests ?? 1
-  if (
-    !Number.isInteger(maxConcurrentRequests) ||
-    maxConcurrentRequests < 1 ||
-    maxConcurrentRequests > MAX_CONCURRENT_REQUESTS
-  ) {
-    throw transportError(
-      input.name,
-      `maxConcurrentRequests must be an integer from 1 to ${MAX_CONCURRENT_REQUESTS}, got ${maxConcurrentRequests}`
+/** Reads each entry once and empties `entries`, so only what is read stays in memory. */
+const readEntries = <T>(
+  entries: LogEntry[],
+  read: (entry: LogEntry) => T
+): T[] =>
+  entries
+    .splice(0)
+    .map(({ level, message, meta, timestamp }) =>
+      read({ level, message, meta, timestamp })
     )
-  }
+
+interface Backend extends BackendAnswers {
+  /** Gzips each request body and sends `Content-Encoding: gzip`. */
+  compression?: 'gzip' | 'none'
+}
+
+/**
+ * The transport behind every adapter. `read` turns an entry into what the
+ * body needs, once per entry; `write` makes a body of a batch, or of a part
+ * of one after a 413.
+ */
+const createTransport = <T>(
+  input: Backend & Omit<HttpTransportInput, 'body'>,
+  read: (entry: LogEntry) => T,
+  write: (records: T[]) => string
+): AdapterTransport => {
+  const { name, options } = input
+  const url = new URL(resolveEndpoint(name, input.url))
+  const gzipped = input.compression === 'gzip'
+  const headers = requestHeaders(input, url, gzipped)
+  url.username = ''
+  url.password = ''
+  const { retries, timeout, ...batching } = checkOptions(name, options)
 
   const queue = createBatchQueue({
-    flushIntervalMs,
-    maxBatchSize,
-    maxConcurrentRequests,
-    maxEntriesPerRequest,
-    maxPendingBatches,
-    name: input.name,
-    onDropped: input.options.onDropped,
-    onError: input.options.onError,
-    ownsEntries: backend.ownsEntries,
-    send: (entries, { signal, sleep }) =>
-      postSplittingOn413(
-        entries,
-        async part =>
-          postWithRetry({
-            body: gzipped ? await gzip(input.body(part)) : input.body(part),
-            failureStatus: backend.failureStatus,
-            headers,
-            name: input.name,
-            partial: backend.partial,
-            rejected: input.rejected,
-            retries,
-            retryableStatus: backend.retryableStatus,
-            signal,
-            sleep,
-            timeout,
-            url
-          }),
-        false
-      )
+    ...batching,
+    name,
+    onDropped: options.onDropped,
+    onError: options.onError,
+    send: (entries, { signal, sleep, started }) => {
+      const records = readEntries(entries, read)
+      return postSplittingOn413(records, async part => {
+        const body = write(part)
+        started()
+        return postWithRetry({
+          body: gzipped ? await gzip(body) : body,
+          failureStatus: input.failureStatus,
+          headers,
+          name,
+          partial: input.partial,
+          rejected: input.rejected,
+          retries,
+          retryableStatus: input.retryableStatus,
+          signal,
+          sleep,
+          timeout,
+          url: url.toString()
+        })
+      })
+    }
   })
 
   return {
@@ -1716,9 +1489,50 @@ export const createAdapterTransport = (
         timestamp: entryTime(details?.time)
       })
     ),
-    minLevel
+    minLevel: options.minLevel
   }
 }
+
+/** One entry as its backend takes it. */
+export interface EncodedRecord {
+  /** Records of one group stand together in the body; `write` puts them so. */
+  group?: string
+  text: string
+}
+
+/**
+ * Makes each record's text a part of `body`, so that a request holds its
+ * records once and not twice.
+ */
+const shareBody = (records: EncodedRecord[], body: string): void => {
+  const ends = new Map<string | undefined, number>()
+  for (const record of records) {
+    const start = body.indexOf(record.text, ends.get(record.group))
+    const end = start + record.text.length
+    ends.set(record.group, end)
+    record.text = body.slice(start, end)
+  }
+}
+
+/** `createHttpTransport` for a built-in adapter, which encodes entry by entry. */
+export const createAdapterTransport = ({
+  encode,
+  write,
+  ...input
+}: Backend &
+  Omit<HttpTransportInput, 'body'> & {
+    encode: (entry: LogEntry) => EncodedRecord
+    write: (records: EncodedRecord[]) => string
+  }): AdapterTransport =>
+  createTransport(input, encode, records => {
+    const body = write(records)
+    shareBody(records, body)
+    return body
+  })
+
+/** The records' texts as the items of a JSON array. */
+export const jsonItems = (records: EncodedRecord[]): string =>
+  records.map(record => record.text).join(',')
 
 /**
  * Builds a transport that POSTs batches of log entries to `url`, with the same
@@ -1728,74 +1542,55 @@ export const createAdapterTransport = (
  */
 export const createHttpTransport = (
   input: HttpTransportInput
-): AdapterTransport => createAdapterTransport(input, { ownsEntries: true })
+): AdapterTransport => {
+  const { body, ...options } = input
+  // A copy of the list, so that a body which empties it loses nothing.
+  return createTransport(
+    options,
+    entry => entry,
+    entries => body([...entries])
+  )
+}
 
 export type FlatValue = boolean | number | string
 
-export const isPlainObject = (
-  value: unknown
-): value is Record<string, unknown> =>
-  typeof value === 'object' &&
-  value !== null &&
-  !Array.isArray(value) &&
-  !(value instanceof Date)
+const isFlat = (value: unknown): value is FlatValue =>
+  typeof value === 'string' ||
+  typeof value === 'number' ||
+  typeof value === 'boolean'
 
-// A plain assignment to `__proto__` would hit the prototype setter and drop the field.
-const setFlat = (
-  out: Record<string, FlatValue>,
-  key: string,
-  value: FlatValue
-): void => {
-  Object.defineProperty(out, key, {
-    configurable: true,
-    enumerable: true,
-    value,
-    writable: true
-  })
-}
-
+/** `value` as fields named by their dotted path, added to `fields`. */
 const flattenInto = (
-  out: Record<string, FlatValue>,
+  fields: [string, FlatValue][],
   value: unknown,
-  prefix: string,
+  path: string,
   depth: number
 ): void => {
-  if (value === null || value === undefined) {
+  if (value === null) {
     return
   }
-  if (
-    typeof value === 'string' ||
-    typeof value === 'number' ||
-    typeof value === 'boolean'
-  ) {
-    setFlat(out, prefix, value)
-    return
-  }
-  if (isPlainObject(value) && depth < FLATTEN_MAX_DEPTH) {
-    let entries: [string, unknown][]
-    try {
-      entries = Object.entries(value)
-    } catch {
-      setFlat(out, prefix, UNSERIALIZABLE_TEXT)
+  if (isRecord(value) && depth < FLATTEN_MAX_DEPTH) {
+    const children = Object.entries(value)
+    for (const [key, child] of children) {
+      flattenInto(fields, child, path ? `${path}.${key}` : key, depth + 1)
+    }
+    if (children.length > 0 || depth === 0) {
       return
     }
-    for (const [key, child] of entries) {
-      flattenInto(out, child, prefix ? `${prefix}.${key}` : key, depth + 1)
-    }
-    return
   }
-  const json = stringifyForLog(value)
-  if (json !== '') {
-    setFlat(out, prefix, json)
+  const flat = isFlat(value) ? value : stringifyForLog(value)
+  if (flat !== '' || value === '') {
+    fields.push([path, flat])
   }
 }
 
 export const flattenMeta = (
   meta: Record<string, unknown>
 ): Record<string, FlatValue> => {
-  const out: Record<string, FlatValue> = {}
-  flattenInto(out, meta, '', 0)
-  return out
+  const fields: [string, FlatValue][] = []
+  flattenInto(fields, meta, '', 0)
+  // fromEntries defines own properties, so an own `__proto__` key stays a key.
+  return Object.fromEntries(fields)
 }
 
 export const getPath = (
@@ -1804,12 +1599,21 @@ export const getPath = (
 ): unknown => {
   let current: unknown = meta
   for (const segment of path.split('.')) {
-    if (!isPlainObject(current)) {
+    if (!isRecord(current)) {
       return
     }
     current = current[segment]
   }
   return current
+}
+
+/** The text at `path`, when it holds any. */
+export const stringAt = (
+  meta: Record<string, unknown>,
+  path: string
+): string | undefined => {
+  const value = getPath(meta, path)
+  return typeof value === 'string' && value !== '' ? value : undefined
 }
 
 /** Where the docs put the request's user: `log.mergeContext({ userId })`. */
@@ -1824,7 +1628,10 @@ export const idValue = (value: unknown): string | undefined => {
   if (
     typeof value === 'string' &&
     value.length > 0 &&
-    !value.includes(REDACTED_TEXT)
+    // In a URL object the mask is percent-encoded.
+    ![REDACTED_TEXT, encodeURIComponent(REDACTED_TEXT)].some(mask =>
+      value.includes(mask)
+    )
   ) {
     return value
   }
@@ -1834,16 +1641,12 @@ export const idValue = (value: unknown): string | undefined => {
 }
 
 /** The status an error record is judged by: the response's, else the error's own. */
-export const errorStatus = (
-  meta: Record<string, unknown>
-): number | undefined => {
-  if (typeof meta.status === 'number') {
-    return meta.status
-  }
-  const { error } = meta
-  if (isPlainObject(error) && typeof error.status === 'number') {
-    return error.status
-  }
+export const errorStatus = ({
+  error,
+  status
+}: Record<string, unknown>): number | undefined => {
+  const own = typeof status === 'number' ? status : asRecord(error).status
+  return typeof own === 'number' ? own : undefined
 }
 
 /**
@@ -1851,19 +1654,12 @@ export const errorStatus = (
  * line, which has no message. Falls back to the level when neither exists.
  */
 export const defaultBody = (entry: LogEntry): string => {
-  if (entry.message) {
-    return entry.message
+  const { level, message, meta } = entry
+  if (message) {
+    return message
   }
-  const { request } = entry.meta
-  if (isPlainObject(request)) {
-    const method = typeof request.method === 'string' ? request.method : ''
-    const url = typeof request.url === 'string' ? request.url : ''
-    const path =
-      jobPathOfRecord(request.method, url) ?? tryParseUrl(url)?.pathname ?? url
-    const body = `${method} ${path}`.trim()
-    if (body) {
-      return body
-    }
-  }
-  return entry.level
+  const method = stringAt(meta, 'request.method') ?? ''
+  const url = stringAt(meta, 'request.url') ?? ''
+  const path = jobPathOfRecord(method, url) ?? tryParseUrl(url)?.pathname ?? url
+  return `${method} ${path}`.trim() || level
 }

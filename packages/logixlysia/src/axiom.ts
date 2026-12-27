@@ -1,7 +1,7 @@
 import {
   createAdapterTransport,
   envString,
-  isPlainObject,
+  jsonItems,
   stripTrailingSlashes,
   transportError,
   tryParseUrl
@@ -11,72 +11,59 @@ import type {
   BatchTransportOptions,
   RejectedEntries
 } from './adapters/shared'
-import { stringifyForLog } from './utils/json'
 
 const DEFAULT_BASE_URL = 'https://api.axiom.co'
-const EDGE_INGEST_PATH = '/v1/ingest'
-
 const EDGE_DOMAIN = /^[a-z0-9][a-z0-9.-]*(?::\d+)?$/iu
 
 const isPassed = <T>(value: T | null | undefined): value is T =>
   value !== undefined && value !== null
 
-const edgeIngestUrl = (edgeUrl: string, dataset: string): string => {
-  const parsed = tryParseUrl(edgeUrl)
-  if (!parsed || parsed.username || parsed.password) {
-    throw transportError(
-      'Axiom',
-      "edgeUrl (AXIOM_EDGE_URL) must be a full URL without credentials, such as 'https://eu-central-1.aws.edge.axiom.co'"
-    )
-  }
-  const path = stripTrailingSlashes(parsed.pathname)
-  parsed.pathname = path || `${EDGE_INGEST_PATH}/${encodeURIComponent(dataset)}`
-  return parsed.toString()
-}
-
-const edgeDomainUrl = (edge: string, dataset: string): string => {
-  const url = `https://${edge}${EDGE_INGEST_PATH}/${encodeURIComponent(dataset)}`
-  if (!(EDGE_DOMAIN.test(edge) && tryParseUrl(url))) {
-    throw transportError(
-      'Axiom',
-      "edge (AXIOM_EDGE) must be a domain without a scheme or a path, such as 'eu-central-1.aws.edge.axiom.co'. Pass a full URL as edgeUrl"
-    )
-  }
-  return url
-}
-
 const ingestUrl = (options: AxiomTransportOptions, dataset: string): string => {
-  const useEnv =
-    !isPassed(options.edgeUrl) &&
-    !isPassed(options.edge) &&
-    !isPassed(options.baseUrl)
-  const edgeUrl = useEnv ? envString('AXIOM_EDGE_URL') : options.edgeUrl
+  const passed = options.edgeUrl ?? options.edge ?? options.baseUrl
+  const { baseUrl, edge, edgeUrl } = isPassed(passed)
+    ? options
+    : {
+        baseUrl: envString('AXIOM_URL'),
+        edge: envString('AXIOM_EDGE'),
+        edgeUrl: envString('AXIOM_EDGE_URL')
+      }
   if (isPassed(edgeUrl)) {
-    return edgeIngestUrl(edgeUrl, dataset)
+    const url = tryParseUrl(edgeUrl)
+    if (!url || url.username || url.password) {
+      throw transportError(
+        'Axiom',
+        "edgeUrl (AXIOM_EDGE_URL) must be a full URL without credentials, such as 'https://eu-central-1.aws.edge.axiom.co'"
+      )
+    }
+    url.pathname =
+      stripTrailingSlashes(url.pathname) ||
+      `/v1/ingest/${encodeURIComponent(dataset)}`
+    return url.toString()
   }
-  const edge = useEnv ? envString('AXIOM_EDGE') : options.edge
   if (isPassed(edge)) {
-    return edgeDomainUrl(edge, dataset)
+    const url = `https://${edge}/v1/ingest/${encodeURIComponent(dataset)}`
+    if (!(EDGE_DOMAIN.test(edge) && tryParseUrl(url))) {
+      throw transportError(
+        'Axiom',
+        "edge (AXIOM_EDGE) must be a domain without a scheme or a path, such as 'eu-central-1.aws.edge.axiom.co'. Pass a full URL as edgeUrl"
+      )
+    }
+    return url
   }
-  const baseUrl = stripTrailingSlashes(
-    (useEnv ? envString('AXIOM_URL') : options.baseUrl) ?? DEFAULT_BASE_URL
-  )
-  return `${baseUrl}/v1/datasets/${encodeURIComponent(dataset)}/ingest`
+  return `${stripTrailingSlashes(baseUrl ?? DEFAULT_BASE_URL)}/v1/datasets/${encodeURIComponent(dataset)}/ingest`
 }
 
-const failedEvents = (response: unknown): RejectedEntries | undefined => {
-  if (!isPlainObject(response)) {
-    return
-  }
-  const { failed, failures } = response
-  if (typeof failed !== 'number') {
-    return
-  }
-  const [first] = Array.isArray(failures) ? failures : []
-  const error = isPlainObject(first) ? first.error : undefined
+/** `createAdapterTransport` checks the values, so any other reply counts as nothing rejected. */
+interface IngestReply {
+  failed: number
+  failures?: { error?: string }[]
+}
+
+const failedEvents = (response: unknown): RejectedEntries => {
+  const { failed, failures } = response as IngestReply
   return {
     count: failed,
-    detail: typeof error === 'string' ? error : undefined
+    detail: Array.isArray(failures) ? failures[0]?.error : undefined
   }
 }
 
@@ -146,29 +133,25 @@ export const createAxiomTransport = (
   }
   const orgId = options.orgId ?? envString('AXIOM_ORG_ID')
 
-  const headers: Record<string, string> = {
-    Authorization: `Bearer ${apiKey}`,
-    'Content-Type': 'application/json'
-  }
-  if (orgId) {
-    headers['X-Axiom-Org-Id'] = orgId
-  }
-
   return createAdapterTransport({
-    body: entries =>
-      stringifyForLog(
-        entries.map(entry => ({
-          ...entry.meta,
-          _time: entry.timestamp.toISOString(),
-          level: entry.level,
-          message: entry.message
-        }))
-      ),
-    headers,
+    encode: entry => ({
+      text: JSON.stringify({
+        ...entry.meta,
+        _time: entry.timestamp.toISOString(),
+        level: entry.level,
+        message: entry.message
+      })
+    }),
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      'Content-Type': 'application/json',
+      ...(orgId && { 'X-Axiom-Org-Id': orgId })
+    },
     name: 'Axiom',
     options,
     rejected: failedEvents,
-    url: ingestUrl(options, dataset)
+    url: ingestUrl(options, dataset),
+    write: records => `[${jsonItems(records)}]`
   })
 }
 

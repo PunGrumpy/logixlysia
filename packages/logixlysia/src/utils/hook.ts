@@ -1,18 +1,8 @@
-export const isThenable = (value: unknown): value is PromiseLike<unknown> =>
-  typeof value === 'object' &&
-  value !== null &&
-  typeof (value as { then?: unknown }).then === 'function'
+import { isObject } from './is-record'
+import { settle } from './settle'
 
-const watch = async (
-  thenable: PromiseLike<unknown>,
-  report?: (error: unknown) => void
-): Promise<void> => {
-  try {
-    await thenable
-  } catch (error) {
-    report?.(error)
-  }
-}
+export const isThenable = (value: unknown): value is PromiseLike<unknown> =>
+  isObject(value) && typeof value.then === 'function'
 
 /**
  * Handles the rejection of what a user's hook returned. The types ask for a
@@ -24,7 +14,7 @@ export const catchRejection = (
   report?: (error: unknown) => void
 ): void => {
   if (isThenable(result)) {
-    watch(result, report)
+    settle(result, report)
   }
 }
 

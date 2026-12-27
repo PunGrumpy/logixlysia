@@ -1,4 +1,5 @@
 import {
+  checkBooleans,
   createAdapterTransport,
   defaultBody,
   envString,
@@ -6,15 +7,9 @@ import {
   stripTrailingSlashes,
   transportError
 } from './adapters/shared'
-import type {
-  AdapterTransport,
-  BatchTransportOptions,
-  LogEntry
-} from './adapters/shared'
+import type { AdapterTransport, BatchTransportOptions } from './adapters/shared'
 
 const DEFAULT_URL = 'http://localhost:8123'
-const DEFAULT_DATABASE = 'default'
-const DEFAULT_TABLE = 'logs'
 const IDENTIFIER = /^[A-Za-z0-9_]+$/u
 
 export interface ClickHouseTransportOptions extends BatchTransportOptions {
@@ -77,32 +72,6 @@ const validIdentifier = (value: string, kind: string): string => {
   return value
 }
 
-const booleanOption = (name: string, value: unknown): boolean | undefined => {
-  if (value === undefined || typeof value === 'boolean') {
-    return value
-  }
-  throw transportError(
-    'ClickHouse',
-    `${name} must be true or false, got ${value === null ? 'null' : typeof value}`
-  )
-}
-
-const toRow = (entry: LogEntry): string => {
-  // `Object.fromEntries` defines own properties, so a `__proto__` key is kept.
-  const attributes = Object.fromEntries(
-    Object.entries(flattenMeta(entry.meta)).map(([key, value]) => [
-      key,
-      String(value)
-    ])
-  )
-  return JSON.stringify({
-    attributes,
-    level: entry.level,
-    message: defaultBody(entry),
-    timestamp: entry.timestamp.toISOString()
-  })
-}
-
 /**
  * Creates a transport that inserts logs into a ClickHouse table over the HTTP
  * interface using `JSONEachRow`. Rows carry `timestamp`, `level`, `message`,
@@ -119,20 +88,17 @@ export const createClickHouseTransport = (
     options.url ?? envString('CLICKHOUSE_URL') ?? DEFAULT_URL
   )
   const database = validIdentifier(
-    options.database ?? envString('CLICKHOUSE_DATABASE') ?? DEFAULT_DATABASE,
+    options.database ?? envString('CLICKHOUSE_DATABASE') ?? 'default',
     'database'
   )
   const table = validIdentifier(
-    options.table ?? envString('CLICKHOUSE_TABLE') ?? DEFAULT_TABLE,
+    options.table ?? envString('CLICKHOUSE_TABLE') ?? 'logs',
     'table'
   )
   const username = options.username ?? envString('CLICKHOUSE_USERNAME')
   const password = options.password ?? envString('CLICKHOUSE_PASSWORD')
-  const asyncInsert = booleanOption('asyncInsert', options.asyncInsert)
-  const waitForAsyncInsert = booleanOption(
-    'waitForAsyncInsert',
-    options.waitForAsyncInsert
-  )
+  const { asyncInsert, waitForAsyncInsert } = options
+  checkBooleans('ClickHouse', { asyncInsert, waitForAsyncInsert })
 
   const query = new URLSearchParams({
     date_time_input_format: 'best_effort',
@@ -145,22 +111,31 @@ export const createClickHouseTransport = (
     query.set('wait_for_async_insert', waitForAsyncInsert === false ? '0' : '1')
   }
 
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json'
-  }
-  if (username) {
-    headers['X-ClickHouse-User'] = username
-  }
-  if (password) {
-    headers['X-ClickHouse-Key'] = password
-  }
-
   return createAdapterTransport({
-    body: entries => entries.map(toRow).join('\n'),
-    headers,
+    encode: entry => ({
+      text: JSON.stringify({
+        // `Object.fromEntries` defines own properties, so a `__proto__` key is
+        // kept.
+        attributes: Object.fromEntries(
+          Object.entries(flattenMeta(entry.meta)).map(([key, value]) => [
+            key,
+            String(value)
+          ])
+        ),
+        level: entry.level,
+        message: defaultBody(entry),
+        timestamp: entry.timestamp.toISOString()
+      })
+    }),
+    headers: {
+      'Content-Type': 'application/json',
+      ...(username && { 'X-ClickHouse-User': username }),
+      ...(password && { 'X-ClickHouse-Key': password })
+    },
     name: 'ClickHouse',
     options,
-    url: `${baseUrl}/?${query.toString()}`
+    url: `${baseUrl}/?${query.toString()}`,
+    write: records => records.map(record => record.text).join('\n')
   })
 }
 

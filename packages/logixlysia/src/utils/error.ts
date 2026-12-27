@@ -1,14 +1,27 @@
 import { asStatusResponse } from '../helpers/status'
-import { aggregatedErrors, errorBudget, firstErrors } from './json'
+import { isObject, isRecord } from './is-record'
+import {
+  aggregatedErrors,
+  errorBudget,
+  firstItems,
+  unboxPrimitive
+} from './json'
+import type { ItemBudget } from './json'
 import { REDACTED_TEXT } from './redact'
 import { toText } from './sanitize'
+import { readStack } from './stack'
 import { STATUS_TEXT } from './status-text'
-import { readOrUnserializable, UNSERIALIZABLE_TEXT } from './unserializable'
+import {
+  readFields,
+  readKey,
+  readOrUnserializable,
+  UNSERIALIZABLE_TEXT
+} from './unserializable'
 
-const NON_ERROR_OBJECT_MESSAGE = 'Non-Error object'
+type Fields = Record<string, unknown>
 
-const isPlainObject = (value: unknown): value is Record<string, unknown> => {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+const isPlainObject = (value: unknown): value is Fields => {
+  if (!isRecord(value)) {
     return false
   }
   const proto = Object.getPrototypeOf(value)
@@ -19,82 +32,56 @@ const isPlainObject = (value: unknown): value is Record<string, unknown> => {
 // is not always a string.
 export const parseError = (error: unknown): string => {
   if (error instanceof Error) {
-    return toText(readOrUnserializable(() => error.message))
+    return toText(readKey(error, 'message'))
   }
-  if (typeof error === 'object' && error !== null && !Array.isArray(error)) {
+  if (isRecord(error) && unboxPrimitive(error) === undefined) {
     return 'message' in error && typeof error.message === 'string'
       ? toText(error.message)
-      : NON_ERROR_OBJECT_MESSAGE
+      : 'Non-Error object'
   }
   return String(readOrUnserializable(() => String(error)))
 }
 
-export interface StructuredError {
-  code?: string
-  fix?: string
-  internal?: unknown
-  link?: string
-  why?: string
-}
-
-export const isStructuredError = (
-  value: unknown
-): value is StructuredError & Record<string, unknown> =>
-  typeof value === 'object' &&
-  value !== null &&
+export const isStructuredError = (value: unknown): value is Fields =>
+  isObject(value) &&
   ('why' in value ||
     'fix' in value ||
     'link' in value ||
     'code' in value ||
-    'internal' in value)
+    'internal' in value) &&
+  // Every boxed string has a `link` method.
+  unboxPrimitive(value) === undefined
 
-export interface NormalizedLoggedError {
-  error: Record<string, unknown>
+interface NormalizedLoggedError {
+  error: Fields
   message: string
 }
 
 // `type` is the part of the request that failed; Elysia 2's exported
 // `Validator` leaves it out when the app calls it directly.
-const isElysia2ValidationShape = (value: Error): boolean => {
-  const { code } = value as { code?: unknown }
-  if (code !== 'validation') {
+const hasElysia2Fields = ({ errors, type }: Fields): boolean =>
+  (type === undefined || typeof type === 'string') && Array.isArray(errors)
+
+// Told apart by `code`, not by name: a minifier renames Elysia's class, and
+// Mongoose, Sequelize and apps name their own errors `ValidationError`.
+// Elysia 1.x spells it `VALIDATION`, 2.x `validation`; an app's own error
+// may use the lowercase one too, so 2.x's also needs Elysia's own fields.
+const isValidationError = (error: unknown): error is Error & Fields => {
+  if (!(error instanceof Error)) {
     return false
   }
-  const { errors, type } = value as { errors?: unknown; type?: unknown }
+  const fields = error as Error & Fields
   return (
-    (type === undefined || typeof type === 'string') && Array.isArray(errors)
+    fields.code === 'VALIDATION' ||
+    (fields.code === 'validation' && hasElysia2Fields(fields))
   )
 }
 
-const isValidationErrorLike = (
-  value: unknown
-): value is Error & {
-  all?: unknown[]
-  errors?: unknown
-  status?: number
-  type?: string
-  value?: unknown
-} =>
-  value instanceof Error &&
-  // Told apart by `code`, not by name: a minifier renames Elysia's class, and
-  // Mongoose, Sequelize and apps name their own errors `ValidationError`.
-  // Elysia 1.x spells it `VALIDATION`, 2.x `validation`; an app's own error
-  // may use the lowercase one too, so 2.x's also needs Elysia's own fields.
-  ((value as { code?: unknown }).code === 'VALIDATION' ||
-    isElysia2ValidationShape(value))
-
-const textOf = (failure: unknown, key: string): string => {
-  if (typeof failure !== 'object' || failure === null || !(key in failure)) {
-    return ''
-  }
-  return String((failure as Record<string, unknown>)[key])
-}
+const textOf = (failure: unknown, key: string): string =>
+  isObject(failure) && key in failure ? String(failure[key]) : ''
 
 const pointerSegment = (segment: unknown): string => {
-  const key =
-    typeof segment === 'object' && segment !== null && 'key' in segment
-      ? (segment as { key: unknown }).key
-      : segment
+  const key = isObject(segment) && 'key' in segment ? segment.key : segment
   return String(key).replaceAll('~', '~0').replaceAll('/', '~1')
 }
 
@@ -105,10 +92,10 @@ const pointerSegment = (segment: unknown): string => {
  */
 const pointerOf = (failure: unknown): string => {
   const pointer = textOf(failure, 'instancePath')
-  if (pointer || typeof failure !== 'object' || failure === null) {
+  if (pointer || !isObject(failure)) {
     return pointer
   }
-  const { path } = failure as { path?: unknown }
+  const { path } = failure
   return Array.isArray(path) && path.length > 0
     ? `/${path.map(pointerSegment).join('/')}`
     : ''
@@ -131,99 +118,87 @@ interface ValidationFailure {
  * `all` is read once: on 1.x it runs the validator again.
  */
 const validationFailures = (
-  error: { all?: unknown[]; errors?: unknown },
-  withMessages: boolean,
-  maskMessages: boolean
-): ValidationFailure[] => {
-  const { errors } = error
-  const fromErrors = Array.isArray(errors)
-  const list = fromErrors ? errors : error.all
-  return (Array.isArray(list) ? list : []).map(failure => {
-    const path = fromErrors ? pointerOf(failure) : textOf(failure, 'path')
-    if (!withMessages) {
-      return { path }
-    }
-    return {
-      message: maskMessages ? REDACTED_TEXT : textOf(failure, 'message'),
-      path
-    }
-  })
-}
-
-// Reading the failures can run the validator again, and a failure's fields
-// can throw; neither may cost the log line.
-const readValidationFailures = (
-  error: { all?: unknown[]; errors?: unknown },
+  error: Fields,
   withMessages: boolean,
   maskMessages: boolean
 ): ValidationFailure[] => {
   try {
-    return validationFailures(error, withMessages, maskMessages)
+    const { errors } = error
+    const fromErrors = Array.isArray(errors)
+    const list = fromErrors ? errors : error.all
+    return (Array.isArray(list) ? list : []).map(failure => {
+      const path = fromErrors ? pointerOf(failure) : textOf(failure, 'path')
+      if (!withMessages) {
+        return { path }
+      }
+      return {
+        message: maskMessages ? REDACTED_TEXT : textOf(failure, 'message'),
+        path
+      }
+    })
   } catch {
     return []
   }
 }
 
-const readSubmittedValue = (error: { value?: unknown }): unknown => {
+const readField = (error: unknown, field: string): unknown => {
   try {
-    return error.value
+    return (error as Fields)[field]
   } catch {
     return undefined
   }
 }
 
-const readValidationScope = (error: unknown): string => {
-  try {
-    const { type } = error as { type?: unknown }
-    return typeof type === 'string' ? type : 'request'
-  } catch {
-    return 'request'
-  }
-}
-
-// An error is only given the payload fields when it carries validation data;
-// an application error that merely has `code: 'VALIDATION'` keeps its own
-// message. `in` does not run Elysia 1.x's `all` getter.
-const carriesValidationData = (error: {
-  all?: unknown[]
-  errors?: unknown
-}): boolean => 'all' in error || Array.isArray(error.errors)
-
-interface ValidationRecord {
-  failures: ValidationFailure[]
-  found: unknown
-  scope: string
-}
-
 /**
- * Everything the summary needs from a validation error, or `undefined` when
- * the error takes the generic path. Whatever throws while deciding or reading
- * leaves the summary with no failures and no value.
+ * What is logged for a validation error, or `undefined` when the error takes
+ * the generic path. Elysia 1.x writes the submitted value into the message,
+ * so that message is never logged. The value goes in `found` instead, where
+ * `autoRedact` masks its sensitive keys.
+ *
+ * Reading the failures can run the validator again, and any field can throw;
+ * neither may cost the log line.
  */
-const readValidationRecord = (
+const normalizeValidationError = (
   error: unknown,
   logErrorPayload: boolean,
   maskMessages: boolean
-): ValidationRecord | undefined => {
+): NormalizedLoggedError | undefined => {
+  let isReadable = true
   try {
-    if (!isValidationErrorLike(error)) {
+    if (!isValidationError(error)) {
       return undefined
     }
-    if (logErrorPayload && !carriesValidationData(error)) {
+    // An application error that merely has `code: 'VALIDATION'` keeps its own
+    // message. `in` does not run Elysia 1.x's `all` getter.
+    if (logErrorPayload && !('all' in error || Array.isArray(error.errors))) {
       return undefined
-    }
-    return {
-      failures: readValidationFailures(error, logErrorPayload, maskMessages),
-      found: logErrorPayload ? readSubmittedValue(error) : undefined,
-      scope: readValidationScope(error)
     }
   } catch {
-    return {
-      failures: [],
-      found: undefined,
-      scope: readValidationScope(error)
-    }
+    // An error that cannot be told apart is summed up without its data.
+    isReadable = false
   }
+
+  const failures = isReadable
+    ? validationFailures(error as Fields, logErrorPayload, maskMessages)
+    : []
+  const found =
+    isReadable && logErrorPayload ? readField(error, 'value') : undefined
+  const type = readField(error, 'type')
+  const scope = typeof type === 'string' ? type : 'request'
+  const paths = failures.map(failure => failure.path).filter(Boolean)
+  const summary = `Validation failed (${scope})`
+  const message = paths.length > 0 ? `${summary}: ${paths.join(', ')}` : summary
+  const record: Fields = {
+    failedPaths: paths,
+    message,
+    name: 'ValidationError',
+    type: scope
+  }
+  if (logErrorPayload) {
+    record.found = found
+    record.errors = failures
+  }
+  return { error: record, message }
 }
 
 const STRUCTURED_ERROR_KEYS = [
@@ -237,12 +212,10 @@ const STRUCTURED_ERROR_KEYS = [
   'why'
 ] as const
 
-const copyStructuredErrorFields = (
-  record: Record<string, unknown>
-): Record<string, unknown> => {
-  const safe: Record<string, unknown> = {}
+const copyStructuredErrorFields = (record: Fields): Fields => {
+  const safe: Fields = {}
   for (const key of STRUCTURED_ERROR_KEYS) {
-    const value = readOrUnserializable(() => record[key])
+    const value = readKey(record, key)
     if (value !== undefined) {
       safe[key] = value
     }
@@ -266,80 +239,94 @@ const summarizeErrors = (count: number, listed: unknown[]): string => {
 const MAX_CAUSE_DEPTH = 3
 const FIRST_SERVER_ERROR_STATUS = 500
 
-const normalizeReadable = (
-  error: unknown,
-  logErrorPayload: boolean,
-  maskFailureMessages = false,
-  depth = 0,
-  budget = errorBudget()
-): NormalizedLoggedError => {
-  const normalizeNested = (value: unknown): unknown =>
-    value instanceof Error || isStructuredError(value) || isPlainObject(value)
-      ? normalizeReadable(
-          value,
-          logErrorPayload,
-          maskFailureMessages,
-          depth + 1,
-          budget
-        ).error
-      : value
+/** What the errors of one line share. */
+interface ErrorLine {
+  budget: ItemBudget
+  logErrorPayload: boolean
+  maskFailureMessages: boolean
+}
 
-  const attachCause = (
-    safe: Record<string, unknown>,
-    record: Record<string, unknown>,
-    isParseError = false
-  ): Record<string, unknown> => {
-    const { cause } = record
+const normalizeNested = (
+  value: unknown,
+  line: ErrorLine,
+  depth: number
+): unknown =>
+  value instanceof Error || isStructuredError(value) || isPlainObject(value)
+    ? normalizeReadable(value, line, depth + 1).error
+    : value
+
+const attachCause = (
+  safe: Fields,
+  source: Fields,
+  line: ErrorLine,
+  depth: number,
+  isParseError = false
+): void => {
+  try {
+    const { cause } = source
     if (cause === undefined || depth >= MAX_CAUSE_DEPTH) {
-      return safe
+      return
     }
     // Elysia's ParseError carries the runtime's SyntaxError as its cause, and
     // that message quotes the request body it failed to parse. Elysia 1.x
     // sets its code to `PARSE`, 2.x to `parse`.
-    if (isParseError && !logErrorPayload) {
-      if (cause instanceof Error) {
-        safe.cause = { name: cause.name }
-      }
-      return safe
+    if (line.logErrorPayload || !isParseError) {
+      safe.cause = normalizeNested(cause, line, depth)
+    } else if (cause instanceof Error) {
+      safe.cause = { name: cause.name }
     }
-    safe.cause = normalizeNested(cause)
-    return safe
+  } catch {
+    safe.cause = UNSERIALIZABLE_TEXT
   }
+}
 
-  const withCause: typeof attachCause = (safe, record, isParseError) => {
-    try {
-      return attachCause(safe, record, isParseError)
-    } catch {
-      return { ...safe, cause: UNSERIALIZABLE_TEXT }
-    }
+/** Adds what an AggregateError holds, and a message when it has none. */
+const attachErrors = (
+  safe: Fields,
+  held: unknown,
+  line: ErrorLine,
+  depth: number
+): void => {
+  // An entry past `left` is not an error but how many were left out.
+  const { left } = line.budget
+  if (depth < MAX_CAUSE_DEPTH) {
+    safe.errors = readOrUnserializable(() => {
+      const listed = firstItems(held, line.budget)
+      return Array.isArray(listed)
+        ? listed.map(entry =>
+            readOrUnserializable(() => normalizeNested(entry, line, depth))
+          )
+        : listed
+    })
   }
-
-  /** Adds what an AggregateError holds, and a message when it has none. */
-  const attachErrors = (safe: Record<string, unknown>, source: Error): void => {
-    const held = aggregatedErrors(source)
-    if (held === undefined) {
-      return
-    }
-    // An entry past `left` is not an error but how many were left out.
-    const { left } = budget
-    if (depth < MAX_CAUSE_DEPTH) {
-      safe.errors = readOrUnserializable(() => {
-        const listed = firstErrors(held, budget)
-        return Array.isArray(listed)
-          ? listed.map(entry =>
-              readOrUnserializable(() => normalizeNested(entry))
-            )
-          : listed
-      })
-    }
-    if (Array.isArray(held) && toText(safe.message) === '') {
-      safe.message = summarizeErrors(
-        held.length,
-        Array.isArray(safe.errors) ? safe.errors.slice(0, left) : []
-      )
-    }
+  if (Array.isArray(held) && toText(safe.message) === '') {
+    safe.message = summarizeErrors(
+      held.length,
+      Array.isArray(safe.errors) ? safe.errors.slice(0, left) : []
+    )
   }
+}
 
+/**
+ * Native subclasses (e.g. `class HttpError extends Error`) don't set `.name`
+ * unless the author overrides it, so it reads back as the generic "Error".
+ * Prefer the constructor name in that case.
+ */
+const readErrorName = (error: Error): unknown => {
+  try {
+    return error.name === 'Error'
+      ? (error.constructor?.name ?? error.name)
+      : error.name
+  } catch {
+    return UNSERIALIZABLE_TEXT
+  }
+}
+
+const normalizeReadable = (
+  error: unknown,
+  line: ErrorLine,
+  depth: number
+): NormalizedLoggedError => {
   const statusResponse = asStatusResponse(error)
   if (statusResponse) {
     const { code, response } = statusResponse
@@ -353,95 +340,49 @@ const normalizeReadable = (
     }
   }
 
-  // Elysia 1.x writes the submitted value into a validation error's message,
-  // so that message is never logged. The value goes in `found` instead, where
-  // `autoRedact` masks its sensitive keys.
-  const validation = readValidationRecord(
+  const validation = normalizeValidationError(
     error,
-    logErrorPayload,
-    maskFailureMessages
+    line.logErrorPayload,
+    line.maskFailureMessages
   )
   if (validation) {
-    const { failures, found, scope } = validation
-    const paths = failures.map(failure => failure.path).filter(Boolean)
-    const message =
-      paths.length > 0
-        ? `Validation failed (${scope}): ${paths.join(', ')}`
-        : `Validation failed (${scope})`
-    const logged: Record<string, unknown> = {
-      failedPaths: paths,
-      message,
-      name: 'ValidationError',
-      type: scope
-    }
-    if (logErrorPayload) {
-      logged.found = found
-      logged.errors = failures
-    }
-    return { error: logged, message }
+    return validation
   }
 
   if (error instanceof Error) {
-    const safe = copyStructuredErrorFields(
-      error as unknown as Record<string, unknown>
-    )
-    safe.message = readOrUnserializable(() => error.message)
-    // Native subclasses (e.g. `class HttpError extends Error`) don't set
-    // `.name` unless the author overrides it, so it reads back as the
-    // generic "Error". Prefer the constructor name in that case.
-    safe.name = readOrUnserializable(() =>
-      error.name === 'Error'
-        ? (error.constructor?.name ?? error.name)
-        : error.name
-    )
+    const source = error as Error & Fields
+    const safe = copyStructuredErrorFields(source)
+    safe.message = readKey(error, 'message')
+    safe.name = readErrorName(error)
     const { code, status } = safe
     const isClientError =
       typeof status === 'number' && status < FIRST_SERVER_ERROR_STATUS
-    const stack = isClientError
-      ? undefined
-      : readOrUnserializable(() => error.stack)
+    const stack = isClientError ? undefined : readStack(error)
     if (stack !== undefined) {
       safe.stack = stack
     }
-    attachErrors(safe, error)
-    return {
-      error: withCause(
-        safe,
-        error as unknown as Record<string, unknown>,
-        typeof code === 'string' && code.toUpperCase() === 'PARSE'
-      ),
-      message: toText(safe.message)
+    const held = aggregatedErrors(error)
+    if (held !== undefined) {
+      attachErrors(safe, held, line, depth)
     }
+    const isParseError =
+      typeof code === 'string' && code.toUpperCase() === 'PARSE'
+    attachCause(safe, source, line, depth, isParseError)
+    return { error: safe, message: toText(safe.message) }
   }
 
-  if (isPlainObject(error)) {
-    const message = parseError(error)
-    const record: Record<string, unknown> = {
-      ...Object.fromEntries(
-        Object.keys(error).map(key => [
-          key,
-          readOrUnserializable(() => error[key])
-        ])
-      ),
-      message
-    }
-    // `withCause` re-adds a normalized cause; the raw one would defeat its
-    // depth cap and any cycle in the chain.
-    delete record.cause
-    return { error: withCause(record, error), message }
-  }
-
+  const isPlain = isPlainObject(error)
   const message = parseError(error)
-
-  if (isStructuredError(error)) {
-    const safe = copyStructuredErrorFields(error as Record<string, unknown>)
-    safe.message = message
-    return {
-      error: withCause(safe, error as Record<string, unknown>),
-      message
-    }
+  if (isPlain || isStructuredError(error)) {
+    const record = isPlain
+      ? readFields(error)
+      : copyStructuredErrorFields(error)
+    record.message = message
+    // A raw cause would defeat the depth cap and any cycle in the chain.
+    delete record.cause
+    attachCause(record, error, line, depth)
+    return { error: record, message }
   }
-
   return {
     error: { message, value: readOrUnserializable(() => String(error)) },
     message
@@ -449,9 +390,18 @@ const normalizeReadable = (
 }
 
 /** The error as a record. It never throws, whatever `error` is. */
-export const normalizeLoggedError: typeof normalizeReadable = (...input) => {
+export const normalizeLoggedError = (
+  error: unknown,
+  logErrorPayload: boolean,
+  maskFailureMessages = false
+): NormalizedLoggedError => {
   try {
-    return normalizeReadable(...input)
+    const budget = errorBudget()
+    return normalizeReadable(
+      error,
+      { budget, logErrorPayload, maskFailureMessages },
+      0
+    )
   } catch {
     return {
       error: { message: UNSERIALIZABLE_TEXT },

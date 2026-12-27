@@ -22,6 +22,17 @@ test('a stray quote on one line does not expose a value on the next', () => {
   expect(error.message).toBe(`5" pipe\npassword="[REDACTED]"`)
 })
 
+test.each([
+  ['$secret=@{password="fake-hunter2"}', '$secret=[REDACTED]"[REDACTED]"}'],
+  ["secret={password='fake-hunter2'}", "secret=[REDACTED]'[REDACTED]'}"],
+  ['$token = f(secret="fake-hunter2")', '$token = [REDACTED]"[REDACTED]")']
+])(
+  'a value that is cut at a quote does not hide the name before it: %s',
+  (text, masked) => {
+    expect(redact({ error: new Error(text) }).error.message).toBe(masked)
+  }
+)
+
 test('a Date stays a Date', () => {
   const at = new Date(0)
   expect(redact({ at }).at).toBe(at)

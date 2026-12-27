@@ -154,3 +154,40 @@ describe('data keys named like the record', () => {
     expect(meta?.request).toEqual(OWN_REQUEST)
   })
 })
+
+test('a transport receives only the fields a line has', async () => {
+  const fields: Record<string, string> = {}
+  const app = new Elysia()
+    .use(
+      logixlysia({
+        config: {
+          disableInternalLogger: true,
+          service: 'orders',
+          transports: [
+            {
+              log: (level, message, meta) => {
+                fields[message || level] = Object.keys(meta ?? {}).join(' ')
+              }
+            }
+          ]
+        }
+      })
+    )
+    .get('/orders', ({ log }) => {
+      log.info('text')
+      log.error(new Error('error'), { orderId: 1 })
+      return 'ok'
+    })
+    .get('/broken', () => {
+      throw new Error('broken')
+    })
+  await app.handle(new Request('http://localhost/orders'))
+  await app.handle(new Request('http://localhost/broken'))
+
+  expect(fields).toEqual({
+    INFO: 'request service status durationMs',
+    broken: 'request service error message status durationMs',
+    error: 'request service context error message durationMs',
+    text: 'request service context message durationMs'
+  })
+})

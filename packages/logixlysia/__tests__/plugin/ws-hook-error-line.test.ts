@@ -2,7 +2,10 @@ import { expect, test } from 'bun:test'
 import { Elysia } from 'elysia'
 import { logixlysia } from '../../src'
 import { createMemoryTransport } from '../../src/testing'
+import { awaitOpen } from '../_helpers/await-open'
 import { isElysia2, websocketCapability } from '../_helpers/elysia'
+import { layouts } from '../_helpers/layouts'
+import { sleep } from '../_helpers/sleep'
 
 test.each([true, false])(
   'a throwing message hook writes one error line (aot: %p)',
@@ -196,3 +199,73 @@ test('an error a hook threw is still logged when a request fails with it', async
     await Promise.race([app.stop(true), Bun.sleep(50)])
   }
 })
+
+const fail = (): never => {
+  throw new Error('boom')
+}
+const failingOpens = {
+  '/async-generator': async function* open() {
+    await sleep(1)
+    yield fail()
+  },
+  '/generator': function* open() {
+    yield fail()
+  },
+  '/rejects': async () => {
+    await Promise.reject(new Error('boom'))
+  },
+  '/rejects-late': async () => {
+    await sleep(10)
+    fail()
+  },
+  '/throws': fail,
+  '/throws-text': failWithText
+}
+
+test.each(layouts)(
+  'an open hook that fails writes one error line, and none for its upgrade (%s)',
+  async (_layout, build) => {
+    const memory = createMemoryTransport()
+    const plugins: ReturnType<typeof logixlysia>[] = []
+    const app = build({
+      before: root => root.use(websocketCapability()),
+      plugin: () => {
+        const plugin = logixlysia({
+          config: { transports: [memory], useTransportsOnly: true }
+        })
+        plugins.push(plugin)
+        return plugin
+      },
+      routes: module => {
+        module.use(websocketCapability())
+        const plugin = plugins.at(-1) ?? logixlysia()
+        for (const [path, open] of Object.entries(failingOpens)) {
+          module.ws(path, plugin.wrapWs(path, { open }))
+        }
+        return module
+      }
+    }).listen(0)
+    const paths = Object.keys(failingOpens)
+    const sockets = paths.map(
+      path => new WebSocket(`ws://localhost:${app.server?.port}${path}`)
+    )
+    try {
+      await Promise.all(sockets.map(awaitOpen))
+      await memory.waitFor(() => memory.records.length >= paths.length * 2)
+      await sleep(30)
+
+      const lines = memory.records.map(
+        ({ level, method, path }) => `${path} ${method} ${level}`
+      )
+      expect(lines.toSorted()).toEqual(
+        paths.flatMap(path => [`${path} GET INFO`, `${path} WS ERROR`])
+      )
+    } finally {
+      for (const socket of sockets) {
+        socket.close()
+      }
+      // Bun 1.3 never settles this stop when a socket has just closed.
+      await Promise.race([app.stop(true), Bun.sleep(50)])
+    }
+  }
+)

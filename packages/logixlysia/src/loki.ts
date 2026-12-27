@@ -2,7 +2,8 @@ import {
   createAdapterTransport,
   defaultBody,
   envString,
-  recordService,
+  jsonItems,
+  stringAt,
   stripTrailingSlashes,
   toUnixNanos,
   transportError
@@ -10,11 +11,9 @@ import {
 import type {
   AdapterTransport,
   BatchTransportOptions,
-  LogEntry,
+  EncodedRecord,
   RejectedEntries
 } from './adapters/shared'
-import type { LogLevel } from './interfaces'
-import { stringifyForLog } from './utils/json'
 
 /** Loki's default answer when an operator has blocked ingestion: nothing in the push was stored. */
 const HTTP_INGESTION_BLOCKED = 260
@@ -40,20 +39,19 @@ const droppedEntries = (body: string): RejectedEntries | undefined => {
     if (!match) {
       return
     }
-    count += match.groups?.count === undefined ? 1 : Number(match.groups.count)
+    count += Number(match.groups?.count ?? 1)
   }
   return { count, detail: body }
 }
 
 const PUSH_PATH = '/loki/api/v1/push'
-const DEFAULT_SERVICE_NAME = 'logixlysia'
-const LABEL_NAME = /^[a-zA-Z_][a-zA-Z0-9_]*$/u
+const LABEL_NAME = /^(?!__)[a-zA-Z_][a-zA-Z0-9_]*$/u
 
 // Loki answers a bad label name with a 400 it marks as not retryable,
 // and the labels never change, so every push would fail.
 const assertSendableLabels = (labels: Record<string, string>): void => {
   for (const [name, value] of Object.entries(labels)) {
-    if (!LABEL_NAME.test(name) || name.startsWith('__')) {
+    if (!LABEL_NAME.test(name)) {
       throw transportError(
         'Loki',
         `invalid label name '${name}': Loki accepts names that match [a-zA-Z_][a-zA-Z0-9_]* and do not start with __`
@@ -65,10 +63,13 @@ const assertSendableLabels = (labels: Record<string, string>): void => {
   }
 }
 
-interface StreamBucket {
-  entries: LogEntry[]
-  level: LogLevel
-  serviceName: string
+/** Lines with the same labels go into one stream. */
+const write = (records: EncodedRecord[]): string => {
+  const streams = Array.from(
+    Map.groupBy(records, record => record.group),
+    ([labels, lines]) => `{"stream":${labels},"values":[${jsonItems(lines)}]}`
+  )
+  return `{"streams":[${streams.join(',')}]}`
 }
 
 export interface LokiTransportOptions extends BatchTransportOptions {
@@ -138,61 +139,40 @@ export const createLokiTransport = (
   const password = options.password ?? envString('LOKI_PASSWORD')
   const tenantId = options.tenantId ?? envString('LOKI_TENANT_ID')
 
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json'
-  }
-  if (username && password) {
-    headers.Authorization = `Basic ${Buffer.from(
-      `${username}:${password}`
-    ).toString('base64')}`
-  } else if (password) {
-    headers.Authorization = `Bearer ${password}`
-  }
-  if (tenantId) {
-    headers['X-Scope-OrgID'] = tenantId
-  }
-
-  const body = (entries: LogEntry[]): string => {
-    const buckets = new Map<string, StreamBucket>()
-    for (const entry of entries) {
-      const serviceName =
-        configuredServiceName ?? recordService(entry) ?? DEFAULT_SERVICE_NAME
-      const key = `${entry.level}:${serviceName}`
-      const bucket = buckets.get(key)
-      if (bucket) {
-        bucket.entries.push(entry)
-      } else {
-        buckets.set(key, { entries: [entry], level: entry.level, serviceName })
-      }
-    }
-    const streams = [...buckets.values()].map(bucket => ({
-      stream: {
-        ...options.labels,
-        level: bucket.level,
-        service_name: bucket.serviceName
-      },
-      values: bucket.entries.map(entry => [
-        toUnixNanos(entry.timestamp),
-        stringifyForLog({ ...entry.meta, message: defaultBody(entry) })
-      ])
-    }))
-
-    return stringifyForLog({ streams })
-  }
-
   const baseUrl = stripTrailingSlashes(rawUrl)
   const url = baseUrl.endsWith(PUSH_PATH) ? baseUrl : `${baseUrl}${PUSH_PATH}`
 
-  return createAdapterTransport(
-    {
-      body,
-      headers,
-      name: 'Loki',
-      options,
-      url
+  return createAdapterTransport({
+    encode: entry => ({
+      group: JSON.stringify({
+        ...options.labels,
+        level: entry.level,
+        service_name:
+          configuredServiceName ??
+          stringAt(entry.meta, 'service') ??
+          'logixlysia'
+      }),
+      text: JSON.stringify([
+        toUnixNanos(entry.timestamp),
+        JSON.stringify({ ...entry.meta, message: defaultBody(entry) })
+      ])
+    }),
+    failureStatus: HTTP_INGESTION_BLOCKED,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(password && {
+        Authorization: username
+          ? `Basic ${Buffer.from(`${username}:${password}`).toString('base64')}`
+          : `Bearer ${password}`
+      }),
+      ...(tenantId && { 'X-Scope-OrgID': tenantId })
     },
-    { failureStatus: HTTP_INGESTION_BLOCKED, partial: droppedEntries }
-  )
+    name: 'Loki',
+    options,
+    partial: droppedEntries,
+    url,
+    write
+  })
 }
 
 export type { AdapterTransport } from './adapters/shared'

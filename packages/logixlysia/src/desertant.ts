@@ -1,14 +1,19 @@
-import type { AdapterTransport } from './adapters/shared'
-import type { LogDetails, LogLevel, Transport } from './interfaces'
+import type { LogLevel, Transport } from './interfaces'
 import { entryTime } from './utils/entry-time'
-import { runHook } from './utils/hook'
+import { catchRejection, runHook } from './utils/hook'
+import { unboxPrimitive } from './utils/json'
+import { createThrottle, printFailure } from './utils/report'
 import { settlesBefore } from './utils/settles-before'
-import { CIRCULAR_TEXT, UNSERIALIZABLE_TEXT } from './utils/unserializable'
+import { canReadStack } from './utils/stack'
+import {
+  CIRCULAR_TEXT,
+  readKey,
+  UNSERIALIZABLE_TEXT
+} from './utils/unserializable'
 
 const DEFAULT_MAX_DEPTH = 8
 const DEFAULT_MAX_QUEUE = 1000
 const MAX_CONCURRENT_CALLS = 8
-const STDERR_REPORT_INTERVAL_MS = 5000
 
 /** Detection options passed through to the model, mirroring Redact's `Options`. */
 export interface NeuralCallOptions {
@@ -120,8 +125,6 @@ export interface RedactingTransport extends Transport {
     ((options?: { signal?: AbortSignal }) => Promise<void>)
 }
 
-type Limiter = <T>(task: () => Promise<T>) => Promise<T>
-
 interface QueuedRecord {
   level: LogLevel
   message: string
@@ -130,149 +133,129 @@ interface QueuedRecord {
   time: Date
 }
 
-interface WalkContext {
-  callOptions: NeuralCallOptions
-  limit: Limiter
-  maxDepth: number
-  redactor: NeuralRedactor
-  seen: ReadonlySet<object>
-}
+type Redact = (text: string) => Promise<string>
 
-const resolveRedactor = (
-  source: NeuralRedactorSource
-): Promise<NeuralRedactor> => {
-  try {
-    return Promise.resolve(typeof source === 'function' ? source() : source)
-  } catch (error) {
-    return Promise.reject(error)
-  }
-}
-
-const loadRedactorOnce = (
-  source: NeuralRedactorSource
-): (() => Promise<NeuralRedactor>) => {
-  let cached: Promise<NeuralRedactor> | undefined
-  return () => {
-    cached ??= resolveRedactor(source)
-    return cached
-  }
-}
-
-const createLimiter = (max: number): Limiter => {
+/** Sends the texts of one record to the model, a few at a time. */
+const createRedact = (
+  redactor: NeuralRedactor,
+  options: NeuralCallOptions
+): Redact => {
   const waiting: (() => void)[] = []
-  let running = 0
-
-  return async task => {
-    if (running >= max) {
+  let calls = 0
+  return async text => {
+    if (text.length === 0) {
+      return text
+    }
+    calls += 1
+    if (calls > MAX_CONCURRENT_CALLS) {
       const { promise, resolve }: PromiseWithResolvers<void> =
         Promise.withResolvers()
       waiting.push(resolve)
       await promise
-    } else {
-      running += 1
     }
     try {
-      return await task()
+      const { redactedText } = await redactor.redaction(text, options)
+      return redactedText
     } finally {
-      const wake = waiting.shift()
-      if (wake === undefined) {
-        running -= 1
-      } else {
-        wake()
-      }
+      calls -= 1
+      waiting.shift()?.()
     }
   }
 }
 
-const withCallGroup = <T>(
-  redactor: NeuralRedactor,
-  body: (group?: string) => Promise<T>
-): Promise<T> => {
-  if (redactor.withCallGroup === undefined) {
-    return body()
+/**
+ * What the walk made of a value. In a box, because a promise that resolves with
+ * an object calls its `then`: a query that nobody awaited would run, and its
+ * rows would take the place of the redacted copy.
+ */
+interface Walked<T = unknown> {
+  value: T
+}
+
+/** Redacts one value of an object. `jsonOf` is the object whose `toJSON` returned it. */
+type Walk = (value: unknown, key: string, jsonOf?: object) => Promise<Walked>
+
+/** Makes the redacted copy of an object that has been read. */
+type MakeCopy = (walk: Walk) => Promise<Walked> | Walked
+
+const copyError = (original: Error): MakeCopy => {
+  const code = original instanceof DOMException ? original.code : undefined
+  const own = canReadStack(original)
+    ? Object.getOwnPropertyNames(original)
+    : [...new Set(['cause', 'errors', ...Object.keys(original)])]
+  const fields = own.map(key => ({
+    enumerable: Object.prototype.propertyIsEnumerable.call(original, key),
+    key,
+    value: Reflect.get(original, key) as unknown
+  }))
+  const { message, name } = original
+  const copy = Object.create(
+    Object.getPrototypeOf(original) as object | null
+  ) as object
+  // Defined, not assigned: DOMException's name and message are getter-only
+  // accessors on the prototype, and assigning through them throws.
+  const define = (key: string, value: unknown, enumerable = false): void => {
+    Object.defineProperty(copy, key, {
+      configurable: true,
+      enumerable,
+      value,
+      writable: true
+    })
   }
-  return redactor.withCallGroup(group => body(group))
-}
-
-const redactText = async (
-  text: string,
-  { callOptions, limit, redactor }: WalkContext
-): Promise<string> => {
-  if (text.length === 0) {
-    return text
+  return async walk => {
+    const walked = await Promise.all(
+      fields.map(({ key, value }) =>
+        key === 'name' ? { value } : walk(value, key)
+      )
+    )
+    // Same keys, order and enumerability as the original, so a transport
+    // serializes the copy exactly as it would the original.
+    for (const [index, { enumerable, key }] of fields.entries()) {
+      define(key, walked[index]?.value, enumerable)
+    }
+    if (!own.includes('name')) {
+      define('name', name)
+    }
+    if (!own.includes('message')) {
+      const { value } = await walk(message, 'message')
+      define('message', value)
+    }
+    if (code !== undefined) {
+      // The copy has no DOMException internal slot for the `code` getter.
+      define('code', code)
+    }
+    return { value: copy }
   }
-  const { redactedText } = await limit(() =>
-    redactor.redaction(text, callOptions)
-  )
-  return redactedText
 }
 
-interface ErrorField {
-  enumerable: boolean
-  key: string
-  value: unknown
-}
+const copyRecord =
+  (fields: [string, unknown][]) =>
+  async (walk: Walk): Promise<Walked<Record<string, unknown>>> => {
+    const walked = await Promise.all(
+      fields.map(async ([key, given]) => {
+        const { value } = await walk(given, key)
+        return [key, value] as const
+      })
+    )
+    // JSON.stringify does not call a toJSON found on what toJSON returned or
+    // among a Map's entries. Left on the copy, the transport would call it.
+    const kept = walked.filter(
+      ([key, value]) => !(key === 'toJSON' && typeof value === 'function')
+    )
+    return { value: Object.fromEntries(kept) }
+  }
 
-interface ErrorSnapshot {
-  code?: number
-  fields: ErrorField[]
-  message: unknown
-  name: unknown
-  prototype: object | null
-}
-
-/** Where a value sits: the key `toJSON` is called with, and whether to call it. */
-interface Slot {
+/**
+ * Reads `value` as JSON.stringify does, in one synchronous step, so a getter,
+ * a Proxy trap or a Map key that throws is caught before any model call.
+ */
+const readObject = (
+  value: object,
+  key: string,
   callToJson: boolean
-  key: string
-}
-
-/**
- * An object as JSON.stringify reads it. `as-is` is delivered by reference,
- * and `serialized` is what `toJSON` returned or the primitive inside a
- * wrapper object.
- */
-type Shape =
-  | { error: ErrorSnapshot; kind: 'error' }
-  | { fields: [string, unknown][]; kind: 'fields' }
-  | { items: unknown[]; kind: 'items' }
-  | { kind: 'as-is' }
-  | { kind: 'serialized'; value: unknown }
-
-type ToJson = (this: object, key: string) => unknown
-
-// The tag names the wrapper and the prototype's valueOf checks it is one, as
-// JSON.stringify unboxes by internal slot rather than by `instanceof`.
-const BOXED_VALUE_OF = new Map<string, (this: object) => unknown>([
-  ['[object BigInt]', BigInt.prototype.valueOf],
-  ['[object Boolean]', Boolean.prototype.valueOf],
-  ['[object Number]', Number.prototype.valueOf],
-  ['[object String]', String.prototype.valueOf]
-])
-
-const readError = (error: Error): ErrorSnapshot => {
-  const record = error as unknown as Record<string, unknown>
-  return {
-    code: error instanceof DOMException ? error.code : undefined,
-    fields: Object.getOwnPropertyNames(error).map(key => ({
-      enumerable: Object.prototype.propertyIsEnumerable.call(error, key),
-      key,
-      value: record[key]
-    })),
-    message: error.message,
-    name: error.name,
-    prototype: Object.getPrototypeOf(error) as object | null
-  }
-}
-
-/**
- * Reads `value` in one synchronous step, so a getter, a Proxy trap or a Map
- * key that throws is caught before any model call. JSON.stringify would
- * throw on the same read.
- */
-const readShape = (value: object, { callToJson, key }: Slot): Shape => {
+): MakeCopy => {
   if (value instanceof Error) {
-    return { error: readError(value), kind: 'error' }
+    return copyError(value)
   }
   if (callToJson) {
     // Before toJSON, since a Buffer has one. The model reads only strings,
@@ -282,276 +265,101 @@ const readShape = (value: object, { callToJson, key }: Slot): Shape => {
       value instanceof ArrayBuffer ||
       ArrayBuffer.isView(value)
     ) {
-      return { kind: 'as-is' }
+      return () => ({ value })
     }
     const { toJSON } = value as { toJSON?: unknown }
     if (typeof toJSON === 'function') {
-      return { kind: 'serialized', value: (toJSON as ToJson).call(value, key) }
+      const json: unknown = toJSON.call(value, key)
+      return walk => walk(json, key, value)
     }
   }
-  const unbox = BOXED_VALUE_OF.get(Object.prototype.toString.call(value))
-  if (unbox !== undefined) {
-    return { kind: 'serialized', value: unbox.call(value) }
+  if (typeof value === 'function') {
+    // JSON leaves out one that `toJSON` returned, without a look at its own.
+    return () => ({ value: callToJson ? value : undefined })
+  }
+  const primitive = unboxPrimitive(value)
+  if (primitive !== undefined) {
+    return walk => walk(primitive, key)
   }
   if (value instanceof Map) {
-    return {
-      fields: Array.from(value, ([entryKey, entry]: [unknown, unknown]) => [
+    return copyRecord(
+      Array.from(value, ([entryKey, entry]: [unknown, unknown]) => [
         String(entryKey),
         entry
-      ]),
-      kind: 'fields'
-    }
+      ])
+    )
   }
   if (value instanceof Set || Array.isArray(value)) {
-    return { items: [...(value as Iterable<unknown>)], kind: 'items' }
-  }
-  return { fields: Object.entries(value), kind: 'fields' }
-}
-
-const walker = {
-  error: async (
-    snapshot: ErrorSnapshot,
-    context: WalkContext,
-    depth: number
-  ): Promise<Error> => {
-    const clone = Object.create(snapshot.prototype) as Error &
-      Record<string, unknown>
-    // Defined, not assigned: DOMException's name and message are getter-only
-    // accessors on the prototype, and assigning through them throws.
-    const define = (key: string, value: unknown, enumerable: boolean): void => {
-      Object.defineProperty(clone, key, {
-        configurable: true,
-        enumerable,
-        value,
-        writable: true
-      })
-    }
-    const values = await Promise.all(
-      snapshot.fields.map(({ key, value }) =>
-        key === 'name'
-          ? value
-          : walker.value(value, context, depth + 1, {
-              callToJson: true,
-              key
-            })
+    const items = [...(value as Iterable<unknown>)]
+    return async walk => {
+      const walked = await Promise.all(
+        items.map((item, index) => walk(item, String(index)))
       )
-    )
-    // Same keys, order and enumerability as the original, so a transport
-    // serializes the copy exactly as it would the original.
-    for (const [index, { enumerable, key }] of snapshot.fields.entries()) {
-      define(key, values[index], enumerable)
-    }
-    if (!Object.hasOwn(clone, 'name')) {
-      define('name', snapshot.name, false)
-    }
-    if (!Object.hasOwn(clone, 'message')) {
-      define(
-        'message',
-        await walker.value(snapshot.message, context, depth + 1, {
-          callToJson: true,
-          key: 'message'
-        }),
-        false
-      )
-    }
-    if (snapshot.code !== undefined) {
-      // The clone has no DOMException internal slot for the `code` getter.
-      define('code', snapshot.code, false)
-    }
-    return clone
-  },
-
-  fields: async (
-    fields: [string, unknown][],
-    context: WalkContext,
-    depth: number
-  ): Promise<Record<string, unknown>> => {
-    const entries = await Promise.all(
-      fields.map(
-        async ([key, value]) =>
-          [
-            key,
-            await walker.value(value, context, depth + 1, {
-              callToJson: true,
-              key
-            })
-          ] as const
-      )
-    )
-    // JSON.stringify does not call a toJSON found on what toJSON returned or
-    // among a Map's entries. Left on the copy, the transport would call it.
-    return Object.fromEntries(
-      entries.filter(
-        ([key, value]) => !(key === 'toJSON' && typeof value === 'function')
-      )
-    )
-  },
-
-  object: async (
-    value: object,
-    context: WalkContext,
-    depth: number,
-    slot: Slot
-  ): Promise<unknown> => {
-    if (context.seen.has(value)) {
-      return CIRCULAR_TEXT
-    }
-    let shape: Shape
-    try {
-      shape = readShape(value, slot)
-    } catch {
-      return UNSERIALIZABLE_TEXT
-    }
-    if (shape.kind === 'as-is') {
-      return value
-    }
-
-    const childContext: WalkContext = {
-      ...context,
-      seen: new Set(context.seen).add(value)
-    }
-    if (shape.kind === 'serialized') {
-      // A toJSON that returns its own object is walked as that object.
-      return await walker.value(
-        shape.value,
-        shape.value === value ? context : childContext,
-        depth + 1,
-        { callToJson: false, key: slot.key }
-      )
-    }
-    if (shape.kind === 'error') {
-      return await walker.error(shape.error, childContext, depth)
-    }
-    if (shape.kind === 'items') {
-      return await Promise.all(
-        shape.items.map((item, index) =>
-          walker.value(item, childContext, depth + 1, {
-            callToJson: true,
-            key: String(index)
-          })
-        )
-      )
-    }
-    return await walker.fields(shape.fields, childContext, depth)
-  },
-
-  value: (
-    value: unknown,
-    context: WalkContext,
-    depth: number,
-    slot: Slot
-  ): Promise<unknown> => {
-    if (typeof value === 'string') {
-      return redactText(value, context)
-    }
-    if (value === null || typeof value !== 'object') {
-      return Promise.resolve(value)
-    }
-    if (depth >= context.maxDepth) {
-      return Promise.resolve(value)
-    }
-    return walker.object(value, context, depth, slot)
-  }
-}
-
-interface Queue {
-  drain: () => Promise<void>
-  push: (task: () => Promise<void>) => boolean
-  /** Records accepted and not yet delivered or dropped. */
-  size: () => number
-}
-
-const createQueue = (maxQueue: number): Queue => {
-  let tail: Promise<void> = Promise.resolve()
-  let pending = 0
-
-  const runAfter = async (
-    prior: Promise<void>,
-    task: () => Promise<void>
-  ): Promise<void> => {
-    try {
-      await prior
-      await task()
-    } finally {
-      pending -= 1
+      return { value: walked.map(item => item.value) }
     }
   }
+  return copyRecord(Object.entries(value))
+}
 
-  return {
-    drain: () => tail,
-    push: (task: () => Promise<void>): boolean => {
-      if (pending >= maxQueue) {
-        return false
+/** A copy of `meta` with the strings in it redacted, down to `maxDepth` levels. */
+const redactMeta = (
+  meta: Record<string, unknown>,
+  redact: Redact,
+  maxDepth: number
+): Promise<Walked<Record<string, unknown>>> => {
+  const walkInside =
+    (parents: ReadonlySet<object>, depth: number): Walk =>
+    async (value, key, jsonOf) => {
+      if (typeof value === 'string') {
+        return { value: await redact(value) }
       }
-      pending += 1
-      tail = runAfter(tail, task)
-      return true
-    },
-    size: () => pending
-  }
+      // JSON calls the `toJSON` of a function too.
+      const isObject = typeof value === 'object' || typeof value === 'function'
+      if (value === null || !isObject || depth >= maxDepth) {
+        return { value }
+      }
+      // A toJSON that returns its own object is walked as that object.
+      if (parents.has(value) && value !== jsonOf) {
+        return { value: CIRCULAR_TEXT }
+      }
+      let makeCopy: MakeCopy
+      try {
+        makeCopy = readObject(value, key, jsonOf === undefined)
+      } catch {
+        return { value: UNSERIALIZABLE_TEXT }
+      }
+      return await makeCopy(walkInside(new Set(parents).add(value), depth + 1))
+    }
+  return copyRecord(Object.entries(meta))(walkInside(new Set([meta]), 1))
 }
-
-const queueFullMessage = (maxQueue: number): string =>
-  `[logixlysia] desertant: ${maxQueue} records already awaiting redaction; record dropped`
-
-type FailureKind = 'delivery' | 'load' | 'queue-full' | 'redaction'
-
-// loadRedactorOnce keeps a rejected load, so a model that failed to load stays
-// failed for the life of the transport.
-const FAILURE_DESCRIPTIONS = {
-  delivery: 'the wrapped transport failed to deliver a record',
-  load: {
-    drop: 'the model failed to load and is not retried, so every record is dropped for the life of this transport',
-    forward:
-      'the model failed to load and is not retried, so every record is forwarded unredacted for the life of this transport'
-  },
-  redaction: 'the model failed to redact a record'
-} as const
 
 const IDENTIFIER_PATTERN = /^[A-Za-z_$][\w$]{0,63}$/u
 
 /**
  * Reads `error[key]` only when it is a short identifier such as `TypeError` or
- * `ENOENT`. Anything else, including a getter that throws, gives `undefined`:
- * a reassigned name or code can hold the record's text.
+ * `ENOENT`: a reassigned name or code can hold the record's text.
  */
 const readIdentifier = (
   error: unknown,
   key: 'code' | 'name'
 ): string | undefined => {
-  if (
-    error === null ||
-    (typeof error !== 'object' && typeof error !== 'function')
-  ) {
-    return undefined
-  }
-  try {
-    const value: unknown = Reflect.get(error, key)
-    return typeof value === 'string' && IDENTIFIER_PATTERN.test(value)
-      ? value
-      : undefined
-  } catch {
-    return undefined
-  }
+  const value = readKey(error as object, key)
+  return typeof value === 'string' && IDENTIFIER_PATTERN.test(value)
+    ? value
+    : undefined
 }
 
 // An error from the model or the wrapped transport can carry the record it
 // failed on, so only its name and code are printed: its message, cause and
 // other fields could put the unredacted record on stderr.
-const describeFailure = (
-  kind: Exclude<FailureKind, 'queue-full'>,
-  error: unknown,
-  onFailure: 'drop' | 'forward'
-): string => {
-  const description =
-    kind === 'load'
-      ? FAILURE_DESCRIPTIONS.load[onFailure]
-      : FAILURE_DESCRIPTIONS[kind]
-  const name = readIdentifier(error, 'name') ?? 'Error'
-  const code = readIdentifier(error, 'code')
-  const detail = code === undefined ? name : `${name}, code ${code}`
-  return `[logixlysia] redaction transport: ${description} (${detail}); pass onError to receive the full error`
-}
+const describeFailure =
+  (what: string) =>
+  (error: unknown): string => {
+    const name = readIdentifier(error, 'name') ?? 'Error'
+    const code = readIdentifier(error, 'code')
+    const detail = code === undefined ? name : `${name}, code ${code}`
+    return `[logixlysia] redaction transport: ${what} (${detail}); pass onError to receive the full error`
+  }
 
 /**
  * Wraps a transport so every record is passed through a PII model before it is
@@ -589,228 +397,169 @@ export const withRedaction = (
     onError,
     onFailure = 'drop'
   } = options
-
-  const getRedactor = loadRedactorOnce(source)
-  const queue = createQueue(maxQueue)
   let closed = false
   /** Set when a close gave up on the records still waiting for the model. */
   let abandoned = false
-  const lastReportedAt = new Map<FailureKind, number>()
+  /** Kept when it rejects too: a load that fails is not retried. */
+  let loading: Promise<NeuralRedactor> | undefined
+  /** Records accepted and not yet delivered or dropped. */
+  let pending = 0
+  /** Settles when the last of them is. */
+  let tail: Promise<void> = Promise.resolve()
+  const deliveries = new Set<Promise<void>>()
 
-  const writeToStderr = (kind: FailureKind, error: unknown): void => {
-    try {
-      const now = Date.now()
-      const last = lastReportedAt.get(kind) ?? Number.NEGATIVE_INFINITY
-      if (now - last < STDERR_REPORT_INTERVAL_MS) {
-        return
+  /** Each kind of failure is printed at most once every five seconds. */
+  const createReport = (
+    describe: (error: unknown) => string
+  ): ((error: unknown) => void) => {
+    const isDue = createThrottle()
+    return error => {
+      if (onError) {
+        runHook(() => onError(error))
+      } else if (isDue()) {
+        printFailure(describe(error))
       }
-      lastReportedAt.set(kind, now)
-      console.error(
-        kind === 'queue-full'
-          ? queueFullMessage(maxQueue)
-          : describeFailure(kind, error, onFailure)
-      )
-    } catch {
-      // Reporting a failure must not take the log pipeline with it.
     }
   }
-
-  const report = (kind: FailureKind, error: unknown): void => {
-    if (onError === undefined) {
-      writeToStderr(kind, error)
-      return
-    }
-    runHook(() => onError(error))
-  }
+  const outcome = onFailure === 'forward' ? 'forwarded unredacted' : 'dropped'
+  const reportLoad = createReport(
+    describeFailure(
+      `the model failed to load and is not retried, so every record is ${outcome} for the life of this transport`
+    )
+  )
+  const reportRedaction = createReport(
+    describeFailure('the model failed to redact a record')
+  )
+  const reportDelivery = createReport(
+    describeFailure('the wrapped transport failed to deliver a record')
+  )
+  const queueFull = `[logixlysia] desertant: ${maxQueue} records already awaiting redaction; record dropped`
+  const reportQueueFull = createReport(() => queueFull)
 
   const notifyDropped = (
     reason: 'closed' | 'queue-full' | 'redaction-failed',
     count = 1
-  ): void => {
-    runHook(() => onDropped?.({ count, reason }))
-  }
+  ): void => runHook(() => onDropped?.({ count, reason }))
 
-  const pendingDeliveries = new Set<Promise<void>>()
-
-  const track = async (
-    delivery: Promise<void>,
-    release: () => void
-  ): Promise<void> => {
+  // Its callers do not await it: a batching transport returns its whole send
+  // from log(), and every later record would wait for that network round trip.
+  const deliver = async (record: QueuedRecord): Promise<void> => {
+    const { level, message, meta, time } = record
+    const { promise: delivery, resolve }: PromiseWithResolvers<void> =
+      Promise.withResolvers()
     try {
-      await delivery
+      const sent = transport.log(level, message, meta, { time })
+      if (sent) {
+        // Not `sent`: a lazy thenable sends again when it is awaited again.
+        deliveries.add(delivery)
+        await sent
+      }
     } catch (error) {
-      report('delivery', error)
-    } finally {
-      release()
+      reportDelivery(error)
     }
-  }
-
-  // A batching transport returns its whole send from log(); awaiting it here
-  // would stall redaction of every later record behind one network round trip.
-  const deliver = (
-    level: LogLevel,
-    message: string,
-    meta: Record<string, unknown> | undefined,
-    time: Date
-  ): void => {
-    const result = transport.log(level, message, meta, { time })
-    if (result === undefined || result === null) {
-      return
-    }
-    const tracked: Promise<void> = track(Promise.resolve(result), () => {
-      pendingDeliveries.delete(tracked)
-    })
-    pendingDeliveries.add(tracked)
+    deliveries.delete(delivery)
+    resolve()
   }
 
   const waitForDeliveries = async (): Promise<void> => {
-    await Promise.allSettled(pendingDeliveries)
-  }
-
-  const settleDeliveries = async (): Promise<void> => {
-    await queue.drain()
-    await waitForDeliveries()
+    await Promise.all(deliveries)
   }
 
   const redactRecord = async (
     redactor: NeuralRedactor,
-    message: string,
-    meta: Record<string, unknown> | undefined,
+    { message, meta }: QueuedRecord,
     group?: string
-  ): Promise<{ message: string; meta?: Record<string, unknown> }> => {
-    const context: WalkContext = {
-      callOptions: { group, labels, minimumConfidence },
-      limit: createLimiter(MAX_CONCURRENT_CALLS),
-      maxDepth,
-      redactor,
-      seen: new Set(meta === undefined ? [] : [meta])
-    }
-    return {
-      message: await redactText(message, context),
-      meta:
-        includeMeta && meta !== undefined
-          ? await walker.fields(Object.entries(meta), context, 0)
-          : meta
-    }
+  ): Promise<Pick<QueuedRecord, 'message' | 'meta'>> => {
+    const redact = createRedact(redactor, { group, labels, minimumConfidence })
+    const redacted = await redact(message)
+    const walked =
+      includeMeta && meta !== undefined
+        ? await redactMeta(meta, redact, maxDepth)
+        : { value: meta }
+    return { message: redacted, meta: walked.value }
   }
 
-  const deliverRecord = (record: QueuedRecord): void => {
-    try {
-      deliver(record.level, record.message, record.meta, record.time)
-    } catch (error) {
-      report('delivery', error)
-    }
-  }
-
-  const failRecord = (
-    kind: 'load' | 'redaction',
-    error: unknown,
-    record: QueuedRecord
-  ): void => {
-    if (abandoned) {
-      return
-    }
-    report(kind, error)
-    if (onFailure === 'forward') {
-      deliverRecord(record)
-      return
-    }
-    notifyDropped('redaction-failed')
+  const load = async (): Promise<NeuralRedactor> =>
+    await (typeof source === 'function' ? source() : source)
+  // The first record reports a promise that rejects. Until then nobody waits
+  // for it, and Node would end the process. One of its own class is left alone:
+  // a lazy promise starts to load when something waits for it.
+  if (source?.constructor === Promise) {
+    catchRejection(source)
   }
 
   const redactAndDeliver = async (record: QueuedRecord): Promise<void> => {
-    if (abandoned) {
-      return
-    }
-
-    let redactor: NeuralRedactor
+    let report = reportLoad
     try {
-      redactor = await getRedactor()
-    } catch (error) {
-      failRecord('load', error, record)
-      return
-    }
-    if (abandoned) {
-      return
-    }
-
-    let redacted: QueuedRecord
-    try {
-      // Read in here: a model whose call group returns nothing fails its own
-      // record, not every record queued behind it.
-      const { message, meta } = await withCallGroup(redactor, group =>
-        redactRecord(redactor, record.message, record.meta, group)
-      )
-      redacted = { level: record.level, message, meta, time: record.time }
-    } catch (error) {
-      failRecord('redaction', error, record)
-      return
-    }
-    if (abandoned) {
-      return
-    }
-
-    deliverRecord(redacted)
-  }
-
-  const log = (
-    level: LogLevel,
-    message: string,
-    meta?: Record<string, unknown>,
-    details?: LogDetails
-  ): void => {
-    if (closed) {
-      notifyDropped('closed')
-      return
-    }
-    const time = entryTime(details?.time)
-    const accepted = queue.push(() =>
-      redactAndDeliver({ level, message, meta, time })
-    )
-
-    if (!accepted) {
-      report('queue-full', new Error(queueFullMessage(maxQueue)))
-      notifyDropped('queue-full')
-    }
-  }
-
-  const wrapped = transport as Partial<AdapterTransport>
-
-  return {
-    close: async (closeOptions?: { signal?: AbortSignal }) => {
-      closed = true
-      if (
-        !(await settlesBefore(settleDeliveries(), closeOptions?.signal)) &&
-        !abandoned
-      ) {
-        abandoned = true
-        if (queue.size() > 0) {
-          notifyDropped('closed', queue.size())
-        }
-      }
-      await (closeOptions === undefined
-        ? wrapped.close?.()
-        : wrapped.close?.(closeOptions))
-    },
-    flush: async (flushOptions?: { signal?: AbortSignal }) => {
-      await settlesBefore(queue.drain(), flushOptions?.signal)
-      const flushWrapped = () =>
-        flushOptions === undefined
-          ? wrapped.flush?.()
-          : wrapped.flush?.(flushOptions)
-      if (pendingDeliveries.size === 0) {
-        await flushWrapped()
+      loading ??= load()
+      const redactor = await loading
+      if (abandoned) {
         return
       }
-      const [delivered] = await Promise.all([
-        settlesBefore(waitForDeliveries(), flushOptions?.signal),
-        flushWrapped()
+      report = reportRedaction
+      // Read in here: a model whose call group returns nothing fails its own
+      // record, not every record queued behind it.
+      const { message, meta } = await (redactor.withCallGroup === undefined
+        ? redactRecord(redactor, record)
+        : redactor.withCallGroup(group =>
+            redactRecord(redactor, record, group)
+          ))
+      if (!abandoned) {
+        deliver({ ...record, message, meta })
+      }
+    } catch (error) {
+      if (abandoned) {
+        return
+      }
+      report(error)
+      if (onFailure === 'forward') {
+        deliver(record)
+      } else {
+        notifyDropped('redaction-failed')
+      }
+    } finally {
+      pending -= 1
+    }
+  }
+
+  return {
+    close: async (...args: [options?: { signal?: AbortSignal }]) => {
+      closed = true
+      const signal = args[0]?.signal
+      if (await settlesBefore(tail, signal)) {
+        await settlesBefore(waitForDeliveries(), signal)
+      } else if (pending > 0 && !abandoned) {
+        abandoned = true
+        notifyDropped('closed', pending)
+      }
+      await transport.close?.(...args)
+    },
+    flush: async (...args: [options?: { signal?: AbortSignal }]) => {
+      const signal = args[0]?.signal
+      await settlesBefore(tail, signal)
+      const wasDelivering = deliveries.size > 0
+      const [isDelivered] = await Promise.all([
+        settlesBefore(waitForDeliveries(), signal),
+        transport.flush?.(...args)
       ])
-      if (delivered) {
-        await flushWrapped()
+      if (wasDelivering && isDelivered) {
+        await transport.flush?.(...args)
       }
     },
-    log,
+    log: (level, message, meta, details) => {
+      if (closed) {
+        notifyDropped('closed')
+        return
+      }
+      const time = entryTime(details?.time)
+      if (pending >= maxQueue) {
+        reportQueueFull(new Error(queueFull))
+        notifyDropped('queue-full')
+        return
+      }
+      pending += 1
+      tail = tail.then(() => redactAndDeliver({ level, message, meta, time }))
+    },
     minLevel: transport.minLevel
   }
 }

@@ -49,7 +49,7 @@ BROKEN in one place: when a batch is split on a 413 and one half then fails, `se
 ### Deadline
 
 1. `flushAll` first waits for `dueLines`, and stops at the signal. Only `src/index.ts:1183` and `src/index.ts:1222` add to it, and what they add ends after two turns of the event loop. It never waits for a handler.
-2. Each transport call races the signal in `untilSettledOrAborted` (`src/output/index.ts:187`), and so do the file flush and close.
+2. Each transport call races the signal in `settlesBefore` (`src/utils/settles-before.ts`), and so do the file flush and close.
 3. After the abort, `close` is started and not waited for.
 4. The timer holds the process open, so the abort always comes.
 

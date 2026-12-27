@@ -9,13 +9,8 @@ export const resolveAccessLineFilter = (
   if (exclude.length === 0 && include.length === 0) {
     return
   }
-  return pathname => {
-    if (!isMatchablePath(pathname)) {
-      return false
-    }
-    if (matchesAnyGlob(exclude, pathname)) {
-      return true
-    }
-    return include.length > 0 && !matchesAnyGlob(include, pathname)
-  }
+  return pathname =>
+    isMatchablePath(pathname) &&
+    (matchesAnyGlob(exclude, pathname) ||
+      (include.length > 0 && !matchesAnyGlob(include, pathname)))
 }

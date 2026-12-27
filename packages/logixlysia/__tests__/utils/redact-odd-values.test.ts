@@ -244,7 +244,7 @@ const domExceptionWithThrowingCode = (): DOMException => {
 }
 
 const errorProxy = (trap: 'getOwnPropertyDescriptor' | 'ownKeys'): Error =>
-  new Proxy(new Error('boom'), {
+  new Proxy(Object.assign(new Error('boom'), { code: 'EPIPE' }), {
     [trap]() {
       throw new Error(`no ${trap}`)
     }
@@ -283,6 +283,22 @@ describe('redact with an error whose own fields cannot be read', () => {
 
   test('keeps the message of an error whose ownKeys trap throws', () => {
     expect(redact(errorProxy('ownKeys')).message).toBe('boom')
+  })
+
+  test('keeps an error whose getOwnPropertyDescriptor trap throws', () => {
+    expect(redact(errorProxy('getOwnPropertyDescriptor'))).toMatchObject({
+      code: 'EPIPE',
+      message: 'boom'
+    })
+  })
+})
+
+describe('redact with an object made from an error', () => {
+  test('shows no stack when its own was removed', () => {
+    const made = Object.create(new Error(`password=${SECRET}`)) as Error
+    made.stack = undefined
+
+    expect(redact(made).stack).toBeUndefined()
   })
 })
 
@@ -396,6 +412,17 @@ describe('redact with a record shaped like a string box', () => {
 
     expect(stringifyForLog(redact(record))).toBe('{"0":"a","1":"b","ok":true}')
   })
+
+  test.each([Infinity, 2n ** 80n, Symbol('length'), 1.5])(
+    'walks one whose hidden length is %p as a record',
+    length => {
+      const page = Object.defineProperty({ rows: 2 }, 'length', {
+        value: length
+      })
+
+      expect(redact({ page })).toEqual({ page })
+    }
+  )
 })
 
 describe('redact with a Proxy whose hidden length is huge', () => {

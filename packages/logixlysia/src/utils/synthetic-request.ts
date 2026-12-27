@@ -16,12 +16,17 @@ const jobPaths = new WeakMap<object, string>()
 /** True only for a request `runJob` made; a client can send any method, `JOB` included. */
 export const isJobRequest = (request: Request): boolean => jobPaths.has(request)
 
-/** The path of a job request as it was named, or `undefined` for any other request. */
+/** The path of a job request as it was named, not cleaned for a sink, or `undefined` for any other request. */
 export const jobPath = (request: object): string | undefined =>
   jobPaths.get(request)
 
+/** A job's path as a log line shows it. Masking comes first: an escaped line break ends in a letter, and a cut can take the end off a secret. */
+export const printJobPath = (path: string): string =>
+  sanitizeLogText(path, MAX_JOB_PATH_LENGTH)
+
 /** The `request.url` a job's records carry: its path as given, not as a URL parser writes it. */
-export const jobUrl = (path: string): string => `${SYNTHETIC_ORIGIN}${path}`
+export const jobUrl = (path: string): string =>
+  `${SYNTHETIC_ORIGIN}${printJobPath(path)}`
 
 /** Marks `copy`, a stand-in for a job request, as that job with `path`. */
 export const markJobCopy = <T extends object>(copy: T, path: string): T => {
@@ -43,13 +48,7 @@ export const syntheticRequest = (method: string, path: string): Request => {
   url.pathname = path
   const request = labelRequest(new Request(url), method)
   if (method === 'JOB') {
-    jobPaths.set(
-      request,
-      sanitizeLogText(
-        path.startsWith('/') ? path : `/${path}`,
-        MAX_JOB_PATH_LENGTH
-      )
-    )
+    jobPaths.set(request, path.startsWith('/') ? path : `/${path}`)
   }
   return request
 }

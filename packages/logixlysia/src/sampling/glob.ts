@@ -1,45 +1,9 @@
 const REPEATED_RECURSIVE_PATTERN = /\*\*.*\*\*/u
-const RECURSIVE_WILDCARD_SPLIT = /\*\*/u
 const ALPHANUMERIC_PATTERN = /[a-zA-Z0-9]/u
-const RECURSIVE_WILDCARD = /\*\*/gu
-const SINGLE_WILDCARD = /\*/gu
-const WILDCARD = /[*?]/u
+const FIRST_WILDCARD = /\/\*\*$|[*?]/u
 const GLOB_TOKEN = /\*\*|[^]/gu
-const TRAILING_RECURSIVE_WILDCARD = '/**'
 const MAX_SINGLE_WILDCARDS_PER_SEGMENT = 2
 const MAX_MATCHED_PATHNAME_LENGTH = 2048
-
-const hasRepeatedRecursiveWildcards = (pattern: string): boolean => {
-  if (!REPEATED_RECURSIVE_PATTERN.test(pattern)) {
-    return false
-  }
-
-  const segments = pattern.split(RECURSIVE_WILDCARD_SPLIT)
-  for (let i = 1; i < segments.length; i += 1) {
-    const separator = segments[i]
-    if (
-      separator === '' ||
-      (separator.length < 2 && !ALPHANUMERIC_PATTERN.test(separator))
-    ) {
-      return true
-    }
-  }
-
-  return false
-}
-
-const hasTooManySingleWildcards = (pattern: string): boolean => {
-  for (const segment of pattern.split('/')) {
-    const stars = segment
-      .replaceAll(RECURSIVE_WILDCARD, '')
-      .match(SINGLE_WILDCARD)
-    if (stars && stars.length > MAX_SINGLE_WILDCARDS_PER_SEGMENT) {
-      return true
-    }
-  }
-
-  return false
-}
 
 /** A compiled path glob; `test` has the shape of `RegExp.test`. */
 export interface PathGlob {
@@ -49,13 +13,29 @@ export interface PathGlob {
 // A symbol, so that a literal character can never be read as the wildcard.
 const ANY_CHAR = Symbol('?')
 
-type GlobToken = string | typeof ANY_CHAR
-
 /** One entry per character, with `*` and `**` as entries of their own. */
-const tokenize = (pattern: string): GlobToken[] =>
+const tokenize = (pattern: string): (string | typeof ANY_CHAR)[] =>
   Array.from(pattern.matchAll(GLOB_TOKEN), ([token]) =>
     token === '?' ? ANY_CHAR : token
   )
+
+const hasRepeatedRecursiveWildcards = (pattern: string): boolean =>
+  REPEATED_RECURSIVE_PATTERN.test(pattern) &&
+  pattern
+    .split('**')
+    .slice(1)
+    .some(
+      separator => separator.length < 2 && !ALPHANUMERIC_PATTERN.test(separator)
+    )
+
+const hasTooManySingleWildcards = (pattern: string): boolean =>
+  pattern
+    .split('/')
+    .some(
+      segment =>
+        tokenize(segment).filter(token => token === '*').length >
+        MAX_SINGLE_WILDCARDS_PER_SEGMENT
+    )
 
 /**
  * Compiles a glob to a matcher that walks every position the pattern can be at
@@ -76,17 +56,12 @@ export const compileGlob = (pattern: string): PathGlob => {
     )
   }
 
-  // `/api/**` reads as "/api and everything under it", so the base path matches too.
-  const coversBasePath = pattern.endsWith(TRAILING_RECURSIVE_WILDCARD)
-  const body = coversBasePath
-    ? pattern.slice(0, -TRAILING_RECURSIVE_WILDCARD.length)
-    : pattern
   // Most paths differ from most globs before the first wildcard.
-  const firstWildcard = body.search(WILDCARD)
-  const prefix = firstWildcard === -1 ? body : body.slice(0, firstWildcard)
+  const [prefix] = pattern.split(FIRST_WILDCARD, 1)
   const tokens = tokenize(pattern.slice(prefix.length))
   const end = tokens.length
-  const baseEnd = coversBasePath ? end - 2 : end
+  // `/api/**` reads as "/api and everything under it", so the base path matches too.
+  const baseEnd = pattern.endsWith('/**') ? end - 2 : end
   // The step a position was last entered in, so none is walked twice.
   const enteredAt = new Int32Array(end + 1)
 

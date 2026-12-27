@@ -1,221 +1,39 @@
+import { Buffer } from 'node:buffer'
+import { defineField } from './define-field'
 import { stringifyForLog } from './json'
+import { canReadStack } from './stack'
 import { jobPath, jobUrl, markJobCopy } from './synthetic-request'
 import {
   CIRCULAR_TEXT,
   DEPTH_TEXT,
+  readKey,
   readOrUnserializable,
   UNSERIALIZABLE_TEXT
 } from './unserializable'
 
+export interface RedactRules {
+  keys?: readonly string[]
+  patterns?: readonly RegExp[]
+}
+
 export const REDACTED_TEXT = '[REDACTED]'
-const REGEX_SYNTAX_REGEX = /[\\^$.*+?()[\]{}|]/gu
-/**
- * `REDACTED_TEXT` as a pattern. Its `[` is outside every token alphabet below,
- * so where a pattern takes either the marker or a token character, only one
- * of the two can match at each position.
- */
-const REDACTED_SOURCE = REDACTED_TEXT.replaceAll(
-  REGEX_SYNTAX_REGEX,
-  String.raw`\$&`
-)
 
-// Local part ≤64, domain ≤253, TLD 2–63 (RFC 5321 / 1035-ish limits; bounded to avoid ReDoS)
-const EMAIL_DOMAIN_REGEX = /@[a-zA-Z0-9.-]{1,253}\.[a-zA-Z]{2,63}/uy
-const EMAIL_LOCAL_CHAR_REGEX = /[a-zA-Z0-9._%+-]/u
-const EMAIL_LOCAL_MAX = 64
-const IPV4_SOURCE = String.raw`(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?![\w.])`
-/** After a `/` it is a version, as in `Chrome/120.0.0.0`. */
-const IPV4_REGEX = new RegExp(String.raw`(?<![\w/.])${IPV4_SOURCE}`, 'gu')
-/**
- * The host of a URL, which does follow a `/`. A pattern of its own, because
- * telling the two apart in the lookbehind above slows every stack trace.
- */
-const URL_IPV4_REGEX = new RegExp(`://${IPV4_SOURCE}`, 'gu')
-const IPV6_REGEX =
-  /(?<![\w:])(?:(?:[0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}|(?:[0-9a-fA-F]{1,4}:){1,7}:(?:[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4}){0,6})?|::(?:[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4}){0,6}))(?![\w:])/gu
-/**
- * A whole run of digit groups, however long, with any separators after it. A
- * pattern that stops at the first 13 digits it can take cuts a card written
- * one digit at a time short, and starts in the number written before a card
- * instead of at the card. One character class, because a repeated group keeps
- * a backtrack entry per digit and gives up on a very long run.
- */
-const DIGIT_RUN_REGEX = /\b\d[\d -]{12,}/gu
-/**
- * Word boundaries on both ends, so the text on each side of a UUID starts and
- * ends outside a word and a digit run cut there is cut where it would end.
- */
-const UUID_REGEX =
-  /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/giu
-const DIGIT_DOT_DIGIT_REGEX = /\d\.\d/u
-const WORD_CHAR_REGEX = /\w/u
-const DIGIT_GROUP_REGEX = /\d+/gu
-/**
- * Starts only where a token can start: after a character outside the token
- * alphabet. Otherwise every `eyJ` inside a long run is a start position whose
- * scan runs to the end of the run, which is quadratic in the run's length.
- * The signature may start with a marker: a provider key there is masked
- * before this runs, and the rest is still a secret. A marker further in is
- * another value that ran into the token, and the token ends before it.
- */
-const JWT_REGEX = new RegExp(
-  String.raw`(?<![\w-])eyJ[\w-]+\.eyJ[\w-]+\.(?:${REDACTED_SOURCE}[\w-]*|[\w-]+)`,
-  'gu'
-)
-/**
- * `name=` after `?`, `&`, `;` or `#`, so a path parameter
- * (`/page;jsessionid=…`) and a fragment (`#access_token=…`) are read like a
- * query. A query name may hold `/` (`?config/db.password=…`), but a name after
- * `#` or `;` may not, so a hash route or a URL after a `;` is not read as one.
- * The name is read in a lookahead and matched again by reference, so the
- * pattern never gives characters back. JavaScriptCore takes quadratic time to
- * do that in text outside Latin-1, such as a long Thai word.
- * The value is left out of the match: a harmless value can hold a whole URL
- * with its own query (`?next=/cb?token=…`), so the scan goes on right after
- * `=`.
- */
-const QUERY_NAME_REGEX =
-  /(?:[?&](?=(?<name>[^\s=&;#?"'<>]+))\k<name>|[;#](?=(?<pathName>[^\s=&;#?"'<>/]+))\k<pathName>)=/gu
-/**
- * The first name of form pairs (`grant_type=…&client_secret=…`), which has
- * no separator before it. Only checked in text that holds a `&`. A field
- * name holds no `/` or `:`, so a URL that starts the text is not read as one.
- */
-const FORM_FIRST_NAME_REGEX = /^(?=(?<name>[^\s=&;#?"'<>/:]+))\k<name>=/u
-const PAIR_SEPARATOR_REGEX = /[?&;#]/u
-/**
- * A sensitive value, read from right after its `=` up to the next separator.
- * It keeps `?`, so `?token=abc?def` is masked whole, and `'`, which a URL may
- * hold unescaped. It leaves out `"` and angle brackets, which a URL never
- * holds unescaped, so a URL quoted in JSON or HTML keeps its closing quote.
- */
-const QUERY_VALUE_REGEX = /[^\s&;#"<>]*/uy
-/**
- * The value of a `;name=` path parameter, one that sits before any `?` or `#`
- * of its token. A path parameter's value can hold `&`, so it ends at the next
- * `;`, `/` or `#` instead. Like a query value it keeps `?`.
- */
-const PATH_PARAMETER_VALUE_REGEX = /[^\s;/#"<>]*/uy
-/** Whitespace starts a new token, and a `?` or `#` ends a token's path. */
-const TOKEN_MARK_REGEX = /[\s?#]/gu
-const URL_AUTHORITY_MARK = '://'
-/** What ends the authority of a URL in free text, its `user:password@host:port`. */
-const URL_AUTHORITY_END_REGEX = /[\s/?#]/gu
-/**
- * What ends the host of a URL in JSON, in HTML or before a pair, whose value
- * may hold an `@`: `amqp://u:p@h;password=a@b`. The name is read as in
- * `QUERY_NAME_REGEX`.
- */
-const URL_HOST_END_REGEX = /["<>]|[;&](?=(?<name>[^\s=&;"<>@]*))\k<name>=/gu
-/**
- * A port that ends a JSON string, when another string starts before any `@`.
- * The text between is read as a name is in `QUERY_NAME_REGEX`.
- */
-const URL_JSON_PORT_REGEX =
-  /^\d{1,5}\\*"[,:}\]](?=(?<between>[^"@]*))\k<between>"/u
-const URL_SCHEME_LETTER_REGEX = /[a-z]/iu
-const URL_SCHEME_MARK_REGEX = /[\d+.-]/u
-const HTTP_TOKEN_CHAR_SOURCE = String.raw`[\w\-.~+/]`
-const HTTP_TOKEN_MIN_LENGTH = 8
-/**
- * A token of at least 8 characters, or one that holds a marker: the rules
- * before this one mask a key, an email, an address or a card inside a token
- * and leave the rest of it.
- */
-const HTTP_CREDENTIAL_REGEX = new RegExp(
-  String.raw`\b(?<scheme>[Bb]earer|[Bb]asic)\s+(?<token>(?:${HTTP_TOKEN_CHAR_SOURCE}*(?:${REDACTED_SOURCE}${HTTP_TOKEN_CHAR_SOURCE}*)+|${HTTP_TOKEN_CHAR_SOURCE}{${HTTP_TOKEN_MIN_LENGTH},})=*)`,
-  'gu'
-)
-const HTTP_SCHEMES = ['Bearer', 'bearer', 'Basic', 'basic'] as const
-const WHITESPACE_REGEX = /\s/u
-const CREDENTIAL_MARK_REGEX = /[\d\-.~+/]/u
-/**
- * Provider keys with a documented prefix, each with what every match contains.
- * A key starts only after a character outside the key alphabet, for the
- * reason given on `JWT_REGEX`.
- */
-const PROVIDER_KEY_RULES: readonly (readonly [readonly string[], RegExp])[] = [
-  [
-    ['gh', 'github_pat_'],
-    /(?<![\w-])(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_\w{22,})/gu
-  ],
-  [['npm_'], /(?<![\w-])npm_[A-Za-z0-9]{36,}/gu],
-  [['sk-'], /(?<![\w-])sk-(?:ant|proj)-[\w-]{20,}/gu],
-  [['k_live_'], /(?<![\w-])[rs]k_live_[A-Za-z0-9]{16,}/gu],
-  [['xox', 'xapp-'], /(?<![\w-])(?:xox[abp]-|xapp-\d-)[A-Za-z0-9-]{10,}/gu],
-  [['IA'], /(?<![\w-])A[KS]IA[A-Z0-9]{16}\b/gu]
-]
-const PEM_BEGIN = '-----BEGIN '
-const PEM_END = '-----END '
-const PEM_DASHES = '-----'
-const PEM_PRIVATE_KEY_LINE_END = 'PRIVATE KEY-----'
-/** No `i` flag, under which `[A-Z]` would match every lowercase letter too. */
-const INNER_CAPITAL_REGEX = /\w[A-Z]/u
-const looksLikeCredential = (token: string): boolean =>
-  token.includes(REDACTED_TEXT) ||
-  CREDENTIAL_MARK_REGEX.test(token) ||
-  INNER_CAPITAL_REGEX.test(token)
-
-/**
- * The scheme a token ends with when whitespace follows it, as in
- * `Bearer [REDACTED]/Basic dXNlcjpwYXNz`, or ''.
- */
-const trailingScheme = (token: string, next: string): string => {
-  if (!WHITESPACE_REGEX.test(next)) {
-    return ''
-  }
-  for (const scheme of HTTP_SCHEMES) {
-    const before = token.charAt(token.length - scheme.length - 1)
-    if (token.endsWith(scheme) && !WORD_CHAR_REGEX.test(before)) {
-      return scheme
-    }
-  }
-  return ''
-}
-
-/**
- * An `exec` loop, not `replaceAll`: a token that ends with a scheme followed
- * by whitespace stops before that scheme, and the search resumes there, so a
- * second credential is masked too.
- */
-const redactHttpCredentials = (text: string): string => {
-  let result = ''
-  let copiedTo = 0
-  HTTP_CREDENTIAL_REGEX.lastIndex = 0
-  let match = HTTP_CREDENTIAL_REGEX.exec(text)
-  while (match !== null) {
-    const [whole, scheme = '', matchedToken = ''] = match
-    const inner = trailingScheme(
-      matchedToken,
-      text.charAt(match.index + whole.length)
-    )
-    const token = matchedToken.slice(0, matchedToken.length - inner.length)
-    const end = match.index + whole.length - inner.length
-    HTTP_CREDENTIAL_REGEX.lastIndex = end
-    // The length is the matched token's: one that is short only because a
-    // scheme was cut off its end is still a credential.
-    if (
-      matchedToken.length >= HTTP_TOKEN_MIN_LENGTH &&
-      looksLikeCredential(token)
-    ) {
-      result += `${text.slice(copiedTo, match.index)}${scheme} ${REDACTED_TEXT}`
-      copiedTo = end
-    }
-    match = HTTP_CREDENTIAL_REGEX.exec(text)
-  }
-  return copiedTo === 0 ? text : `${result}${text.slice(copiedTo)}`
-}
-
-/** Where a key starts and where it ends, past its last character. */
+/** Where a secret starts and where it ends, past its last character. */
 type Span = readonly [start: number, end: number]
 
+/** What a rule finds in most texts: a new array for each would be most of what a line allocates. */
+const NOTHING: readonly never[] = []
+
 /**
- * The runs of overlapping spans, which are sorted by start. Spans that only
- * touch stay apart, as two keys masked one after the other do.
+ * `spans` by start, each run of overlapping ones as one. Spans that only touch
+ * stay apart, as two keys masked one after the other do.
  */
-const mergeSpans = (spans: readonly Span[]): Span[] => {
+const mergeSpans = (spans: readonly Span[]): readonly Span[] => {
+  if (spans.length < 2) {
+    return spans
+  }
   const runs: Span[] = []
-  for (const span of spans) {
+  for (const span of spans.toSorted((x, y) => x[0] - y[0])) {
     const last = runs.at(-1)
     if (last === undefined || span[0] >= last[1]) {
       runs.push(span)
@@ -226,32 +44,35 @@ const mergeSpans = (spans: readonly Span[]): Span[] => {
   return runs
 }
 
-/**
- * Writes one `[REDACTED]` for each of `runs`, which are sorted by start and do
- * not overlap.
- */
-const maskSpans = (text: string, runs: readonly Span[]): string => {
-  if (runs.length === 0) {
+/** Writes one `[REDACTED]` for each run of overlapping `spans`. */
+const maskSpans = (text: string, spans: readonly Span[]): string => {
+  if (spans.length === 0) {
     return text
   }
   let result = ''
   let copiedTo = 0
-  for (const [start, end] of runs) {
+  for (const [start, end] of mergeSpans(spans)) {
     result += `${text.slice(copiedTo, start)}${REDACTED_TEXT}`
     copiedTo = end
   }
   return `${result}${text.slice(copiedTo)}`
 }
 
-const PAN_MIN_LEN = 13
-const PAN_MAX_LEN = 19
-
-export interface RedactRules {
-  keys?: readonly string[]
-  patterns?: readonly RegExp[]
+/** Finds which of `spans`, sorted, holds a position. Asked with rising ones only. */
+const spanFinder = (
+  spans: readonly Span[]
+): ((position: number) => Span | undefined) => {
+  let index = 0
+  return position => {
+    while ((spans[index]?.[1] ?? Infinity) < position) {
+      index += 1
+    }
+    const span = spans[index]
+    return span !== undefined && span[0] <= position ? span : undefined
+  }
 }
 
-export const DEFAULT_REDACT_KEYS: readonly string[] = [
+const DEFAULT_REDACT_KEYS = [
   'authorization',
   'proxy-authorization',
   'cookie',
@@ -288,244 +109,172 @@ export const DEFAULT_REDACT_KEYS: readonly string[] = [
 ]
 
 const CAMEL_CASE_BOUNDARY_REGEX = /(?<before>[a-z0-9])(?<after>[A-Z])/gu
-// The last capital of a run starts the next word: `DBPassword` is `db-password`.
 const ACRONYM_BOUNDARY_REGEX = /(?<before>[A-Z])(?<after>[A-Z][a-z])/gu
 
-const normalizeKeyName = (key: string): string =>
-  key
-    .replaceAll(CAMEL_CASE_BOUNDARY_REGEX, '$<before>-$<after>')
-    .replaceAll(ACRONYM_BOUNDARY_REGEX, '$<before>-$<after>')
-    .replaceAll('_', '-')
-    .toLowerCase()
-
 /**
- * A capital run inside a word, as in `PASSWord`, reads as one word only
- * without the acronym split, so a name is also checked this way and no name
- * matched before the split is let through.
+ * `key` in lower case with `-` between its words, in two forms. The last
+ * capital of a run starts the next word in the first (`DBPassword` is
+ * `db-password`), but not in the second, where `PASSWord` is one word.
  */
-const normalizeKeyNameWithoutAcronyms = (key: string): string =>
-  key
-    .replaceAll(CAMEL_CASE_BOUNDARY_REGEX, '$<before>-$<after>')
-    .replaceAll('_', '-')
-    .toLowerCase()
+const normalizeKeyName = (key: string): readonly [string, string] => {
+  const words = key.replaceAll(CAMEL_CASE_BOUNDARY_REGEX, '$<before>-$<after>')
+  const split = words.replaceAll(ACRONYM_BOUNDARY_REGEX, '$<before>-$<after>')
+  return [
+    split.replaceAll('_', '-').toLowerCase(),
+    words.replaceAll('_', '-').toLowerCase()
+  ]
+}
 
-const SENSITIVE_KEY_PARTS: ReadonlySet<string> = new Set([
-  'authorization',
-  'jwt',
-  'passphrase',
-  'passwd',
-  'password',
-  'secret'
-])
-const SENSITIVE_LAST_KEY_PARTS: ReadonlySet<string> = new Set([
-  'signature',
-  'token'
-])
-const KEY_PART = 'key'
-const SENSITIVE_KEY_QUALIFIERS: ReadonlySet<string> = new Set([
-  'access',
-  'api',
-  'auth',
-  'encryption',
-  'functions',
-  'master',
-  'private',
-  'signing'
-])
-
-const SENSITIVE_TOKEN_QUALIFIERS: readonly string[] = [
-  'access',
-  'api',
-  'auth',
-  'bearer',
-  'csrf',
-  'id',
-  'refresh',
-  'session',
-  'xsrf'
-]
+const KEY_QUALIFIERS =
+  'access|api|auth|encryption|functions|master|private|signing'
 /**
- * A name's last word when it is two words written as one, such as
- * `pgpassword`, `accesstoken` or `privatekey`. `invalidtoken` and
- * `showpassword` match too, as `invalid-token` and `show-password` do. A bare
- * `key` ends `monkey` and `idempotencykey`, so each qualifier is listed. A
- * phrase with a space in it is not a word.
+ * A listed name, or one with a word that names a secret anywhere, as its last
+ * word, or in its last word when that is two written as one, such as
+ * `pgpassword`, `accesstoken` or `privatekey`. A bare `key` ends `monkey` and
+ * `idempotencykey`, so what qualifies it is listed. A phrase with a space in
+ * it is not a word.
  */
-const JOINED_SENSITIVE_WORD_REGEX = new RegExp(
-  String.raw`^[a-z\d]*(?:password|passwd|secret|(?:${SENSITIVE_TOKEN_QUALIFIERS.join('|')})token|(?:secret|${[...SENSITIVE_KEY_QUALIFIERS].join('|')})key)$`,
+const SENSITIVE_NAME_REGEX = new RegExp(
+  [
+    `^(?:${DEFAULT_REDACT_KEYS.join('|')})$`,
+    '(?:^|-)(?:authorization|jwt|passphrase|passwd|password|secret)(?:-|$)',
+    `(?:^|-)(?:signature|token|(?:${KEY_QUALIFIERS})-key)$`,
+    String.raw`(?:^|-)[a-z\d]*(?:password|passwd|secret|(?:access|api|auth|bearer|csrf|id|refresh|session|xsrf)token|(?:secret|${KEY_QUALIFIERS})key)$`
+  ].join('|'),
   'u'
 )
 /** Starts only at the first digit, or a long number would be read again from each. */
-const TRAILING_DIGITS_REGEX = /(?<!\d)\d+$/u
+const TRAILING_DIGITS_REGEX = /(?<before>^|\D)\d+$/u
 
-const isSensitiveName = (key: string): boolean => {
-  // `password2` and `API_KEY_2` name the same kind of value as without a number.
-  const parts = normalizeKeyName(key)
+/** `password2` and `API_KEY_2` name the same kind of value as without a number. */
+const withoutNumbers = (name: string): string =>
+  name
     .split('-')
-    .map(part => part.replace(TRAILING_DIGITS_REGEX, ''))
+    .map(part => part.replace(TRAILING_DIGITS_REGEX, '$<before>'))
     .filter(part => part !== '')
-  const lastPart = parts.at(-1) ?? ''
-  const endsInQualifiedKey =
-    lastPart === KEY_PART && SENSITIVE_KEY_QUALIFIERS.has(parts.at(-2) ?? '')
-  return (
-    DEFAULT_REDACT_KEYS.includes(parts.join('-')) ||
-    parts.some(part => SENSITIVE_KEY_PARTS.has(part)) ||
-    SENSITIVE_LAST_KEY_PARTS.has(lastPart) ||
-    endsInQualifiedKey ||
-    JOINED_SENSITIVE_WORD_REGEX.test(lastPart)
-  )
-}
+    .join('-')
 
-const KEY_SEGMENT_SEPARATOR_REGEX = /[.:[\]]/u
-const INDEX_SEGMENT_REGEX = /^\d+$/u
+const KEY_SEGMENT_SEPARATOR_REGEX = /[.:[\]]+[$@]?|^[$@]/u
+const INDEX_SEGMENT_REGEX = /^\d*$/u
 
 /**
  * Flattened attributes join with `.` and form or query names with `[ ]`, so
  * only the last segment names the value: `k8s.secret.name` is a name, while
- * `user.password` and `token[0]` hold a secret.
+ * `user.password` and `token[0]` hold a secret. An SQL parameter starts with
+ * `$`, `@` or `:`; a `@` further in is part of a name, as in `cookie@1.0.2`.
  */
-const leafOfKey = (key: string): string => {
-  const leaf = key
+const leafOfKey = (key: string): string =>
+  key
     .split(KEY_SEGMENT_SEPARATOR_REGEX)
-    .findLast(segment => segment !== '' && !INDEX_SEGMENT_REGEX.test(segment))
-  return leaf ?? key
-}
+    .findLast(segment => !INDEX_SEGMENT_REGEX.test(segment)) ?? key
 
-// The whole name is still checked, so no key masked before is let through.
-const isSensitiveByDefault = (key: string): boolean => {
-  const leaf = leafOfKey(key)
-  return isSensitiveName(key) || (leaf !== key && isSensitiveName(leaf))
-}
-
-const ID_KEYS: ReadonlySet<string> = new Set([
-  'parent-span-id',
-  'span-id',
-  'trace-id',
-  // Each B3 header twice: `x-b3-traceid`, and `X-B3-TraceId` split into words.
-  'x-b3-parent-span-id',
-  'x-b3-parentspanid',
-  'x-b3-span-id',
-  'x-b3-spanid',
-  'x-b3-trace-id',
-  'x-b3-traceid',
-  'x-datadog-parent-id',
-  'x-datadog-trace-id'
-])
 /**
- * Dotted attributes, behind any prefix: `id` alone does not name a trace, and
- * `parent.id` is also the parent of a comment or an order.
+ * A trace or span id. Each B3 header is here twice: `x-b3-traceid`, and
+ * `X-B3-TraceId` split into words. A dotted attribute can stand behind any
+ * prefix: `id` alone does not name a trace, and `parent.id` is also the parent
+ * of a comment or an order.
  */
-const DOTTED_ID_KEY_REGEX =
-  /(?:^|[.:[\]])(?:span|trace|(?:span|trace|transaction)\.parent)\.id$/u
+const TRACE_ID_NAME_REGEX =
+  /^(?:(?:parent-)?span-id|trace-id|x-b3-(?:trace-?id|(?:parent-)?span-id|(?:parent)?spanid)|x-datadog-(?:parent|trace)-id)$|(?:^|[.:[\]])(?:span|trace|(?:span|trace|transaction)\.parent)\.id$/u
 
-/** Whether `key` names a trace or span id, alone or as the last part of a joined key. */
-const isTraceIdName = (key: string, normalized: string): boolean =>
-  ID_KEYS.has(normalized) ||
-  (KEY_SEGMENT_SEPARATOR_REGEX.test(key) &&
-    (ID_KEYS.has(normalizeKeyName(leafOfKey(key))) ||
-      DOTTED_ID_KEY_REGEX.test(normalized)))
+const TRACEPARENT_NAME_REGEX = /^trace-?parent$/u
+
+interface KeyName {
+  forms: readonly [string, string]
+  isSensitive: boolean
+  isTraceId: boolean
+  isTraceparent: boolean
+}
 
 /**
  * A program logs the same few field names on every record, so the answer for
  * a name is kept. Query and header names come from the client, so a long name
  * is not kept and the map is emptied when it fills.
  */
-const SENSITIVE_BY_DEFAULT_MAX = 1024
-const SENSITIVE_BY_DEFAULT_KEY_LENGTH = 64
+const keyNames = new Map<string, KeyName>()
+const MAX_KEY_NAMES = 1024
+const MAX_KEPT_NAME_LENGTH = 64
 
-interface KeyName {
-  namesTraceId: boolean
-  normalized: string
-  normalizedWithoutAcronyms: string
-  sensitiveByDefault: boolean
-}
+/** A string cut from a text keeps the whole text in memory, so what is kept for later is copied. */
+const copyText = (text: string): string => Buffer.from(text).toString()
 
-const keyNameCache = new Map<string, KeyName>()
-
-const readKeyName = (key: string): KeyName => {
-  let name = keyNameCache.get(key)
+const readKeyName = (source: string): KeyName => {
+  let name = keyNames.get(source)
   if (name === undefined) {
-    const normalized = normalizeKeyName(key)
-    const normalizedWithoutAcronyms = normalizeKeyNameWithoutAcronyms(key)
+    const isKept = source.length <= MAX_KEPT_NAME_LENGTH
+    const key = isKept ? copyText(source) : source
+    const forms = normalizeKeyName(key)
+    const leaf = leafOfKey(key)
+    const all = [
+      ...new Set(leaf === key ? forms : [...forms, ...normalizeKeyName(leaf)])
+    ]
     name = {
-      namesTraceId:
-        isTraceIdName(key, normalized) ||
-        isTraceIdName(normalizedWithoutAcronyms, normalizedWithoutAcronyms),
-      normalized,
-      normalizedWithoutAcronyms,
-      // A normalized name normalizes to itself, so this checks the old form.
-      sensitiveByDefault:
-        isSensitiveByDefault(key) ||
-        isSensitiveByDefault(normalizedWithoutAcronyms)
+      forms,
+      isSensitive: all.some(form =>
+        SENSITIVE_NAME_REGEX.test(withoutNumbers(form))
+      ),
+      isTraceId: all.some(form => TRACE_ID_NAME_REGEX.test(form)),
+      isTraceparent: forms.some(form => TRACEPARENT_NAME_REGEX.test(form))
     }
-    if (key.length <= SENSITIVE_BY_DEFAULT_KEY_LENGTH) {
-      if (keyNameCache.size >= SENSITIVE_BY_DEFAULT_MAX) {
-        keyNameCache.clear()
+    if (isKept) {
+      if (keyNames.size >= MAX_KEY_NAMES) {
+        keyNames.clear()
       }
-      keyNameCache.set(key, name)
+      keyNames.set(key, name)
     }
   }
   return name
 }
 
-interface NormalizedExtraKeys {
-  names: Set<string>
-  namesWithoutAcronyms: Set<string>
+/** The caller's `redactKeys` in both forms, and as written. */
+interface ListedKeys {
+  forms: readonly [Set<string>, Set<string>]
   source: readonly string[]
 }
 
+const listedKeys = new WeakMap<readonly string[], ListedKeys>()
+
 /**
  * `redactKeys` is checked against every record key, query name and header, so
- * each array is normalised once. The caller owns the array and may edit it, so
- * a cached entry is reused only while the array still holds the same names.
+ * each array is normalized once. The caller owns the array and may edit it, so
+ * what was kept is used only while the array still holds the same names.
  */
-const normalizedExtraKeys = new WeakMap<
-  readonly string[],
-  NormalizedExtraKeys
->()
-
-const sameNames = (
-  current: readonly string[],
-  cached: readonly string[]
-): boolean =>
-  current.length === cached.length &&
-  current.every((name, index) => name === cached[index])
-
-const normalizeExtraKeys = (
-  extraKeys: readonly string[]
-): NormalizedExtraKeys => {
-  const cached = normalizedExtraKeys.get(extraKeys)
-  if (cached !== undefined && sameNames(extraKeys, cached.source)) {
-    return cached
+const readListedKeys = (keys: readonly string[]): ListedKeys => {
+  const kept = listedKeys.get(keys)
+  if (
+    kept?.source.length === keys.length &&
+    keys.every((key, index) => key === kept.source[index])
+  ) {
+    return kept
   }
-  const normalized = {
-    names: new Set(extraKeys.map(normalizeKeyName)),
-    namesWithoutAcronyms: new Set(
-      extraKeys.map(normalizeKeyNameWithoutAcronyms)
-    ),
-    source: [...extraKeys]
+  const names = keys.map(normalizeKeyName)
+  const listed: ListedKeys = {
+    forms: [
+      new Set(names.map(([split]) => split)),
+      new Set(names.map(([, joined]) => joined))
+    ],
+    source: [...keys]
   }
-  normalizedExtraKeys.set(extraKeys, normalized)
-  return normalized
+  listedKeys.set(keys, listed)
+  return listed
 }
 
-/** True when `key` is one of the caller's `redactKeys`, built in or not. */
-const isListedKey = (key: string, extraKeys?: readonly string[]): boolean => {
+/** Whether the caller's `redactKeys` hold a name, built in or not. */
+const isListed = (name: KeyName, extraKeys?: readonly string[]): boolean => {
   if (extraKeys === undefined || extraKeys.length === 0) {
     return false
   }
-  const listed = normalizeExtraKeys(extraKeys)
-  const name = readKeyName(key)
-  return (
-    listed.names.has(name.normalized) ||
-    listed.namesWithoutAcronyms.has(name.normalizedWithoutAcronyms)
-  )
+  const { forms } = readListedKeys(extraKeys)
+  return forms[0].has(name.forms[0]) || forms[1].has(name.forms[1])
 }
 
 export const isSensitiveKey = (
   key: string,
   extraKeys?: readonly string[]
-): boolean => readKeyName(key).sensitiveByDefault || isListedKey(key, extraKeys)
+): boolean => {
+  const name = readKeyName(key)
+  return name.isSensitive || isListed(name, extraKeys)
+}
 
 const PINO_PLAIN_PATH_REGEX = /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$/u
 // pino's path parser has no escapes: a bracket ends at the first `]` whatever
@@ -551,632 +300,628 @@ const pinoPathsForKey = (key: string): string[] => {
 export const buildPinoRedactPaths = (extraKeys?: readonly string[]): string[] =>
   [...DEFAULT_REDACT_KEYS, ...(extraKeys ?? [])].flatMap(pinoPathsForKey)
 
-const ZERO_CODE_POINT = 48
-
-/** Luhn check over `digits[from, to)`, which holds decimal digits only. */
-const passesLuhn = (digits: string, from: number, to: number): boolean => {
-  let sum = 0
-  let alternate = false
-
-  for (let i = to - 1; i >= from; i -= 1) {
-    let n = (digits.codePointAt(i) ?? ZERO_CODE_POINT) - ZERO_CODE_POINT
-    if (alternate) {
-      n *= 2
-      if (n > 9) {
-        n -= 9
-      }
-    }
-    sum += n
-    alternate = !alternate
-  }
-
-  return sum % 10 === 0
-}
-
-interface CardNetwork {
-  lengths: readonly number[]
-  name: string
-  /** `[first, last]`, both with the same number of digits. */
-  prefixes: readonly (readonly [string, string])[]
-}
-
 /**
- * About one digit string in ten passes the Luhn check, so a number counts as a
- * card only with a network's prefix and length. Snowflake ids and millisecond
- * timestamps start with `1`, which no network here uses.
+ * Every match of a global `pattern`. `matchAll` copies the pattern on each
+ * call, which costs ten times a search that finds nothing.
  */
-const CARD_NETWORKS: readonly CardNetwork[] = [
-  {
-    name: 'Visa',
-    lengths: [13, 16, 19],
-    prefixes: [['4', '4']]
-  },
-  {
-    name: 'Mastercard',
-    lengths: [16],
-    prefixes: [
-      ['51', '55'],
-      ['2221', '2720']
-    ]
-  },
-  {
-    name: 'American Express',
-    lengths: [15],
-    prefixes: [
-      ['34', '34'],
-      ['37', '37']
-    ]
-  },
-  {
-    name: 'Discover',
-    lengths: [16, 17, 18, 19],
-    prefixes: [
-      ['6011', '6011'],
-      ['644', '649'],
-      ['65', '65']
-    ]
-  },
-  {
-    name: 'UnionPay',
-    lengths: [16, 17, 18, 19],
-    prefixes: [['62', '62']]
-  },
-  {
-    name: 'JCB',
-    lengths: [16, 17, 18, 19],
-    prefixes: [['3528', '3589']]
-  },
-  {
-    name: 'Diners Club',
-    lengths: [14, 15, 16, 17, 18, 19],
-    prefixes: [
-      ['300', '305'],
-      ['36', '36'],
-      ['38', '39']
-    ]
-  },
-  {
-    // Verve, and Elo outside Visa's and Discover's ranges, fall under these.
-    name: 'Maestro',
-    lengths: [13, 14, 15, 16, 17, 18, 19],
-    prefixes: [
-      ['50', '50'],
-      ['56', '59'],
-      ['63', '63'],
-      ['67', '67']
-    ]
-  },
-  {
-    name: 'Mir',
-    lengths: [16, 17, 18, 19],
-    prefixes: [['2200', '2204']]
-  },
-  {
-    name: 'RuPay',
-    lengths: [16],
-    prefixes: [
-      ['60', '60'],
-      ['81', '82']
-    ]
-  },
-  {
-    name: 'Troy',
-    lengths: [16],
-    prefixes: [['9792', '9792']]
-  }
-]
-
-/** Both ends of every prefix range start with the same digit. */
-const CARD_FIRST_DIGITS: ReadonlySet<string> = new Set(
-  CARD_NETWORKS.flatMap(network =>
-    network.prefixes.map(([first]) => first.charAt(0))
-  )
-)
-
-/** The networks whose cards can start with the digits at `from`. */
-const cardNetworksAt = (digits: string, from: number): CardNetwork[] =>
-  CARD_FIRST_DIGITS.has(digits.charAt(from))
-    ? CARD_NETWORKS.filter(network =>
-        network.prefixes.some(([first, last]) => {
-          const prefix = digits.slice(from, from + first.length)
-          return prefix >= first && prefix <= last
-        })
-      )
-    : []
-
-interface DigitRun {
-  /** Every digit of the run, separators dropped. */
-  digits: string
-  /** Per group: how many digits the run holds up to the end of that group. */
-  digitsThrough: number[]
-  groups: RegExpExecArray[]
-}
-
-/**
- * Index of the group that ends the longest card starting at group `first`, or
- * -1. Longest first, so a shorter prefix that happens to pass the check does
- * not leave the card's last digits in the log.
- */
-const lastGroupOfCard = (run: DigitRun, first: number): number => {
-  const from = first === 0 ? 0 : (run.digitsThrough[first - 1] ?? 0)
-  let last = first
-  while ((run.digitsThrough[last + 1] ?? Infinity) - from <= PAN_MAX_LEN) {
-    last += 1
-  }
-  if ((run.digitsThrough[last] ?? 0) - from < PAN_MIN_LEN) {
-    return -1
-  }
-  const networks = cardNetworksAt(run.digits, from)
-  for (; last >= first; last -= 1) {
-    const to = run.digitsThrough[last] ?? 0
-    const length = to - from
-    if (length < PAN_MIN_LEN) {
-      return -1
-    }
-    if (
-      networks.some(network => network.lengths.includes(length)) &&
-      passesLuhn(run.digits, from, to)
-    ) {
-      return last
-    }
-  }
-  return -1
-}
-
-/**
- * A card is a window of whole digit groups inside the run, so `id 12` in front
- * of a card or a CVV after it does not hide the card. Every group is tried as
- * a start and overlapping windows are redacted as one, so a window that passes
- * the check by chance and ends inside a card does not leave the card's tail.
- */
-const redactCardsInRun = (
+const matchesOf = (
   text: string,
-  offset: number,
-  whole: string
-): string => {
-  const run: DigitRun = { digits: '', digitsThrough: [], groups: [] }
-  for (const group of text.matchAll(DIGIT_GROUP_REGEX)) {
-    run.digits += group[0]
-    run.digitsThrough.push(run.digits.length)
-    run.groups.push(group)
+  pattern: RegExp
+): readonly RegExpExecArray[] => {
+  let matches: RegExpExecArray[] | undefined
+  pattern.lastIndex = 0
+  for (
+    let match = pattern.exec(text);
+    match !== null;
+    match = pattern.exec(text)
+  ) {
+    matches ??= []
+    matches.push(match)
+    // A pattern that is only a lookahead stays where it matched.
+    pattern.lastIndex = Math.max(pattern.lastIndex, match.index + 1)
   }
-  // A group that runs into a word, as in `12ab`, is not a number of its own.
-  const endsInDigit = !text.endsWith(' ') && !text.endsWith('-')
-  if (endsInDigit && WORD_CHAR_REGEX.test(whole.charAt(offset + text.length))) {
-    run.groups.pop()
-    run.digitsThrough.pop()
-  }
-
-  const cards: Span[] = []
-  for (const [first, start] of run.groups.entries()) {
-    const end = run.groups[lastGroupOfCard(run, first)]
-    if (end !== undefined) {
-      cards.push([start.index, end.index + end[0].length])
-    }
-  }
-  return maskSpans(text, mergeSpans(cards))
+  return matches ?? NOTHING
 }
 
-const redactCardsIn = (text: string): string =>
-  text.replaceAll(DIGIT_RUN_REGEX, redactCardsInRun)
-
-/**
- * A UUID's digit groups, joined across its hyphens, can have a card's prefix,
- * length and check digit, so the card scan skips every UUID.
- */
-const redactCreditCardCandidates = (text: string): string => {
-  if (!text.includes('-')) {
-    return redactCardsIn(text)
-  }
-  let result = ''
-  let copiedTo = 0
-  for (const uuid of text.matchAll(UUID_REGEX)) {
-    result += `${redactCardsIn(text.slice(copiedTo, uuid.index))}${uuid[0]}`
-    copiedTo = uuid.index + uuid[0].length
-  }
-  return `${result}${redactCardsIn(text.slice(copiedTo))}`
-}
-
-/**
- * Each country's IBAN length, from the SWIFT IBAN Registry (release 101). A
- * country left out of the registry has no IBAN.
- */
-const IBAN_LENGTHS: Readonly<Record<string, number>> = {
-  AD: 24,
-  AE: 23,
-  AL: 28,
-  AT: 20,
-  AZ: 28,
-  BA: 20,
-  BE: 16,
-  BG: 22,
-  BH: 22,
-  BI: 27,
-  BR: 29,
-  BY: 28,
-  CH: 21,
-  CR: 22,
-  CY: 28,
-  CZ: 24,
-  DE: 22,
-  DJ: 27,
-  DK: 18,
-  DO: 28,
-  EE: 20,
-  EG: 29,
-  ES: 24,
-  FI: 18,
-  FK: 18,
-  FO: 18,
-  FR: 27,
-  GB: 22,
-  GE: 22,
-  GI: 23,
-  GL: 18,
-  GR: 27,
-  GT: 28,
-  HN: 28,
-  HR: 21,
-  HU: 28,
-  IE: 22,
-  IL: 23,
-  IQ: 23,
-  IS: 26,
-  IT: 27,
-  JO: 30,
-  KW: 30,
-  KZ: 20,
-  LB: 28,
-  LC: 32,
-  LI: 21,
-  LT: 20,
-  LU: 20,
-  LV: 21,
-  LY: 25,
-  MC: 27,
-  MD: 24,
-  ME: 22,
-  MK: 19,
-  MN: 20,
-  MR: 27,
-  MT: 31,
-  MU: 30,
-  NI: 28,
-  NL: 18,
-  NO: 15,
-  OM: 23,
-  PK: 24,
-  PL: 28,
-  PS: 29,
-  PT: 25,
-  QA: 29,
-  RO: 24,
-  RS: 22,
-  RU: 33,
-  SA: 24,
-  SC: 31,
-  SD: 18,
-  SE: 24,
-  SI: 19,
-  SK: 24,
-  SM: 27,
-  SO: 23,
-  ST: 25,
-  SV: 28,
-  TL: 23,
-  TN: 24,
-  TR: 26,
-  UA: 29,
-  VA: 22,
-  VG: 24,
-  XK: 20,
-  YE: 30
-}
-
-/**
- * Two capitals and two check digits at a word start, then capitals and
- * digits, compact or in groups of four split by single spaces, as an IBAN is
- * printed. The country's length ends the IBAN, not the end of this match,
- * which may take in a word written after it (`DE89 … 00 EUR`).
- */
-const IBAN_CANDIDATE_REGEX =
-  /\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,3})?/gu
-const IBAN_CHECK_MIN = 2
-const IBAN_CHECK_MAX = 98
-
-/**
- * ISO 7064 MOD 97-10 over `iban` with its first four characters moved to the
- * end, a letter read as 10 to 35. A valid IBAN leaves 1.
- */
-const ibanRemainder = (iban: string): number => {
-  let remainder = 0
-  for (const char of `${iban.slice(4)}${iban.slice(0, 4)}`) {
-    const value = Number.parseInt(char, 36)
-    remainder = (remainder * (value < 10 ? 10 : 100) + value) % 97
-  }
-  return remainder
-}
-
-/** Where the IBAN that starts `candidate`, found at `start`, ends, or -1. */
-const ibanEnd = (text: string, start: number, candidate: string): number => {
-  const length = IBAN_LENGTHS[candidate.slice(0, 2)]
-  if (length === undefined) {
-    return -1
-  }
-  let iban = ''
-  let end = 0
-  while (iban.length < length && end < candidate.length) {
-    const char = candidate.charAt(end)
-    if (char !== ' ') {
-      iban += char
-    }
-    end += 1
-  }
-  const check = Number(iban.slice(2, 4))
-  return iban.length === length &&
-    !WORD_CHAR_REGEX.test(text.charAt(start + end)) &&
-    check >= IBAN_CHECK_MIN &&
-    check <= IBAN_CHECK_MAX &&
-    ibanRemainder(iban) === 1
-    ? start + end
-    : -1
-}
-
-const redactIbans = (text: string): string => {
-  const ibans: Span[] = []
-  IBAN_CANDIDATE_REGEX.lastIndex = 0
-  let match = IBAN_CANDIDATE_REGEX.exec(text)
-  while (match !== null) {
-    const end = ibanEnd(text, match.index, match[0])
-    if (end !== -1) {
-      ibans.push([match.index, end])
-    }
-    // An IBAN can start at a later group of a candidate that is not one.
-    IBAN_CANDIDATE_REGEX.lastIndex = end === -1 ? match.index + 1 : end
-    match = IBAN_CANDIDATE_REGEX.exec(text)
-  }
-  return maskSpans(text, ibans)
-}
-
-const endsWithUrlScheme = (text: string, end: number): boolean => {
-  for (let i = end - 1; i >= 0; i -= 1) {
-    const char = text.charAt(i)
-    if (URL_SCHEME_LETTER_REGEX.test(char)) {
-      return true
-    }
-    if (!URL_SCHEME_MARK_REGEX.test(char)) {
-      return false
+/** What `read` finds in the matches of a global `pattern`. */
+const spansOf = (
+  text: string,
+  pattern: RegExp,
+  read: (match: RegExpExecArray) => Span | undefined
+): readonly Span[] => {
+  let spans: Span[] | undefined
+  for (const match of matchesOf(text, pattern)) {
+    const span = read(match)
+    if (span !== undefined) {
+      spans ??= []
+      spans.push(span)
     }
   }
-  return false
+  return spans ?? NOTHING
 }
 
-/**
- * Text with none of these cannot hold what a rule below matches: each needs a
- * `:`, `@`, `.` or whitespace (a private key header has a space), or, for a
- * card, a digit run (see `DIGIT_RUN_REGEX`) with 13 digits, or, for an IBAN,
- * two capitals and two digits at a word start. Request ids, methods and path
- * segments rarely have any.
- */
-const MAY_HOLD_SECRET_REGEX = /[:@.\s]|\b(?:\d[ -]*){13}|\b[A-Z]{2}\d\d/u
-/** The test is linear but not free, so only short text takes it. */
-const MAY_HOLD_SECRET_MAX_LENGTH = 256
-
-const mayHoldSecret = (text: string): boolean =>
-  text.length > MAY_HOLD_SECRET_MAX_LENGTH || MAY_HOLD_SECRET_REGEX.test(text)
-
-/**
- * A provider key needs none of the above, only its prefix at a word start, so
- * text with none of them is tested for one. Every key has at least 15
- * characters (`xoxb-` and 10) and holds a `_`, `I`, `k` or `x`; the test for
- * those costs about half as much as the prefix test on a typical id.
- */
-const KEY_MIN_LENGTH = 15
-const KEY_MARK_REGEX = /[_Ikx]/u
-const KEY_PREFIX_REGEX =
-  /\b(?:g(?:h[pousr]|ithub_pat)_|npm_|[rs]k_live_|sk-(?:ant|proj)-|x(?:ox[abp]|app-\d)-|A[KS]IA)/u
-
-const mayHoldKey = (text: string): boolean =>
-  text.length >= KEY_MIN_LENGTH &&
-  KEY_MARK_REGEX.test(text) &&
-  KEY_PREFIX_REGEX.test(text)
-
-const holdsLineBreak = (text: string): boolean =>
-  text.includes('\n') || text.includes('\r')
-
-/**
- * Where a private key block whose header ends at `headerEnd` ends: after the
- * first end line that closes on its line and ends in `PRIVATE KEY-----`. An
- * end line that closes with another label, such as `-----` inside a key, is
- * passed over. An end line that does not close on its line, or none at all,
- * runs the block to the end of the text. Each end marker is looked at once.
- */
-const privateKeyBlockEnd = (text: string, headerEnd: number): number => {
-  let end = text.indexOf(PEM_END, headerEnd)
-  while (end !== -1) {
-    const endClose = text.indexOf(PEM_DASHES, end + PEM_END.length)
-    if (endClose === -1) {
-      break
-    }
-    const lineEnd = endClose + PEM_DASHES.length
-    const line = text.slice(end, lineEnd)
-    if (holdsLineBreak(line)) {
-      break
-    }
-    if (line.endsWith(PEM_PRIVATE_KEY_LINE_END)) {
-      return lineEnd
-    }
-    end = text.indexOf(PEM_END, endClose)
+/** Where the run of characters that match `pattern` and ends at `end` starts. */
+const runStart = (text: string, end: number, pattern: RegExp): number => {
+  let start = end
+  while (start > 0 && pattern.test(text.charAt(start - 1))) {
+    start -= 1
   }
-  return text.length
+  return start
 }
 
+const PEM_BEGIN = '-----BEGIN '
+const PEM_DASHES = '-----'
+/** An encapsulation line without the dashes that close it, if any do on its line. */
+const PEM_LINE_REGEX =
+  /-----(?<kind>BEGIN|END) (?<label>[^\r\n]*?)(?=-----|[\r\n]|$)/gu
+
 /**
- * A loop over `indexOf`, not a lazy pattern between the two markers: such a
- * pattern rescans to the end of the text from every begin line that has no
- * end line, which is quadratic. A header is one line, so `-----` on a later
- * line does not close it, and a header that does not close is not one.
+ * Each private key, from its header to the first end line with such a label.
+ * The end line of another label is passed over. One that does not close on its
+ * line, or none at all, runs the key to the end of the text.
  */
-const privateKeyBlockSpans = (text: string): Span[] => {
+const privateKeySpans = (text: string): readonly Span[] => {
   const spans: Span[] = []
-  let begin = text.indexOf(PEM_BEGIN)
-  while (begin !== -1) {
-    const headerClose = text.indexOf(PEM_DASHES, begin + PEM_BEGIN.length)
-    if (headerClose === -1) {
-      break
-    }
-    const headerEnd = headerClose + PEM_DASHES.length
-    const header = text.slice(begin, headerEnd)
-    if (!header.endsWith(PEM_PRIVATE_KEY_LINE_END) || holdsLineBreak(header)) {
-      begin = text.indexOf(PEM_BEGIN, headerClose)
+  let start = -1
+  let readTo = 0
+  for (const { 0: line, groups, index } of matchesOf(text, PEM_LINE_REGEX)) {
+    const end = index + line.length + PEM_DASHES.length
+    const isClosed = text.startsWith(PEM_DASHES, index + line.length)
+    const isPrivate = isClosed && line.endsWith('PRIVATE KEY')
+    const isBegin = groups?.kind === 'BEGIN'
+    if (index < readTo || isBegin !== (start === -1)) {
       continue
     }
-    const blockEnd = privateKeyBlockEnd(text, headerEnd)
-    spans.push([begin, blockEnd])
-    begin = text.indexOf(PEM_BEGIN, blockEnd)
+    if (!(isBegin || isClosed)) {
+      break
+    }
+    if (isPrivate) {
+      if (isBegin) {
+        start = index
+      } else {
+        spans.push([start, end])
+        start = -1
+      }
+      readTo = end
+    }
+  }
+  return start === -1 ? spans : [...spans, [start, text.length]]
+}
+
+/**
+ * Keys with a documented prefix, after a character outside the key alphabet or
+ * the dashes that end a private key. Otherwise every prefix inside a long run
+ * is a start whose scan runs to the end of the run, which is quadratic. What
+ * stands before is matched and written back, here and below: JavaScriptCore
+ * does not compile a pattern with a lookbehind, and one is forty times slower.
+ */
+const PROVIDER_KEY_REGEX =
+  /(?<before>^|[^\w-]|-----)(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_\w{22,}|npm_[A-Za-z0-9]{36,}|sk-(?:ant|proj)-[\w-]{20,}|[rs]k_live_[A-Za-z0-9]{16,}|(?:xox[abp]-|xapp-\d-)[A-Za-z0-9-]{10,}|A[KS]IA[A-Z0-9]{16}\b)/gu
+
+/** A match without what its `before` group matched. */
+const spanAfterMark = ({ 0: match, groups, index }: RegExpExecArray): Span => [
+  index + (groups?.before?.length ?? 0),
+  index + match.length
+]
+
+const keySpans = (text: string): readonly Span[] => {
+  const keys = spansOf(text, PROVIDER_KEY_REGEX, spanAfterMark)
+  return text.includes(PEM_BEGIN) ? [...privateKeySpans(text), ...keys] : keys
+}
+
+/**
+ * `spans` of a text in which each of `runs` is written as one marker, as spans
+ * of the text without markers. A span that takes in part of a marker takes in
+ * the whole run.
+ */
+const spansUnder = (
+  spans: readonly Span[],
+  runs: readonly Span[]
+): readonly Span[] => {
+  let next = 0
+  // How far the text without markers is ahead after the runs before `next`.
+  let ahead = 0
+  const textSpan = (at: number): Span => {
+    for (; next < runs.length; next += 1) {
+      const run = runs[next] as Span
+      const markerEnd = run[0] - ahead + REDACTED_TEXT.length
+      if (at < markerEnd) {
+        return at < run[0] - ahead ? [at + ahead, at + ahead + 1] : run
+      }
+      ahead = run[1] - markerEnd
+    }
+    return [at + ahead, at + ahead + 1]
+  }
+  return mergeSpans(spans).map(([start, end]): Span => {
+    const [from] = textSpan(start)
+    return [from, textSpan(end - 1)[1]]
+  })
+}
+
+const patternSpans = (text: string, pattern: RegExp): readonly Span[] =>
+  text.search(pattern) === -1
+    ? NOTHING
+    : Array.from(text.matchAll(pattern), ({ 0: match, index }): Span => [
+        index,
+        index + match.length
+      ]).filter(([start, end]) => end > start)
+
+/**
+ * `text` with its `keys` and every match of `patterns` masked. Each pattern is
+ * matched on the text where what is masked so far is a marker, so a match can
+ * start beside one. In a text with a key it is also matched on the text as
+ * logged, where a match can take in the key and the text beside it (an access
+ * key id and its secret). No pattern is matched on its own markers, which would
+ * write a marker inside a marker.
+ */
+const maskPatterns = (
+  text: string,
+  keys: readonly Span[],
+  patterns: readonly RegExp[] = NOTHING
+): string => {
+  let runs = mergeSpans(keys)
+  let masked = maskSpans(text, runs)
+  for (const pattern of patterns) {
+    const found = spansUnder(patternSpans(masked, pattern), runs)
+    const beside = keys.length > 0 ? patternSpans(text, pattern) : NOTHING
+    if (found.length + beside.length > 0) {
+      runs = mergeSpans([...runs, ...found, ...beside])
+      masked = maskSpans(text, runs)
+    }
+  }
+  return masked
+}
+
+/** What ends the host of a URL in JSON, in HTML or before a pair, whose value may hold an `@`: `amqp://u:p@h;password=a@b`. */
+const URL_HOST_END_REGEX = /["<>]|[;&](?=(?<name>[^\s=&;"<>@]*))\k<name>=/gu
+/** A port that ends a JSON string, when another string starts before any `@`. */
+const URL_JSON_PORT_REGEX =
+  /^\d{1,5}\\*"[,:}\]](?=(?<between>[^"@]*))\k<between>"/u
+/**
+ * The authority of a URL, its `user:password@host:port`, read ahead: the `:`
+ * that ends one can start the next URL's `://`. A key that runs into a scheme
+ * is masked with it, so the `]` of a marker counts as one.
+ */
+const URL_AUTHORITY_REGEX =
+  /(?:[a-z][\d+.-]*|\]):\/\/(?=(?<authority>[^\s/?#]*))/giu
+
+/** Where the first host end at or after `from` is, or the length. */
+const nextHostEnd = (authority: string, from: number): number => {
+  URL_HOST_END_REGEX.lastIndex = from
+  return URL_HOST_END_REGEX.exec(authority)?.index ?? authority.length
+}
+
+/**
+ * The password of each URL (the user part may be empty, as in a Redis URL); a
+ * password is a secret whatever it looks like. It is read as `new URL()` reads
+ * it, from the first `:` to the last `@`, so a raw `@` in it does not leave its
+ * end in the log. A `"`, `<` or `>` can stand in a password too, so it ends the
+ * authority only after an `@` or a port. Without that, compact JSON would lose
+ * the fields between a URL and a later email. A pair such as `;token=` ends it
+ * only after an `@`.
+ */
+const urlPasswordSpan = (match: RegExpExecArray): Span | undefined => {
+  const { authority = '' } = match.groups ?? {}
+  const colon = authority.indexOf(':')
+  const start = colon + 1
+  if (
+    colon === -1 ||
+    nextHostEnd(authority, authority.indexOf('@')) < colon ||
+    URL_JSON_PORT_REGEX.test(authority.slice(start))
+  ) {
+    return
+  }
+  const hostEnd = nextHostEnd(authority, authority.indexOf('@', start))
+  const at = authority.lastIndexOf('@', hostEnd)
+  const offset = match.index + match[0].length
+  return at > start ? [offset + start, offset + at] : undefined
+}
+
+/**
+ * Letters by their ranges, all below U+10000: JavaScriptCore takes quadratic
+ * time to give back the characters of a class such as `\p{L}`, which holds
+ * some above it.
+ */
+const LATIN_LETTERS = String.raw`a-zA-Z\u00C0-\u024F\u1E00-\u1EFF`
+const OTHER_LETTERS = String.raw`\u0370-\u1DFF\u1F00-\u1FFF\u3040-\uD7FF`
+const ACCENTS = String.raw`\u0300-\u036F`
+// Local part ≤64, domain ≤253, TLD 2–63 (RFC 5321 / 1035-ish limits; bounded to avoid ReDoS)
+const EMAIL_LOCAL_MAX = 64
+/** Latin letters first, here and in the domain: Thai or Chinese prose can touch an address with no space between. */
+const EMAIL_LATIN_REGEX = new RegExp(
+  String.raw`[${LATIN_LETTERS}${ACCENTS}\d._%+-]`,
+  'u'
+)
+const EMAIL_LOCAL_REGEX = new RegExp(
+  String.raw`[${LATIN_LETTERS}${OTHER_LETTERS}${ACCENTS}\d._%+-]`,
+  'u'
+)
+const EMAIL_DOMAIN_REGEX = new RegExp(
+  `@(?:${[
+    String.raw`[${LATIN_LETTERS}${ACCENTS}\d.-]{1,253}\.[${LATIN_LETTERS}]{2,63}`,
+    String.raw`[${LATIN_LETTERS}${OTHER_LETTERS}${ACCENTS}\d.-]{1,253}\.(?:[${LATIN_LETTERS}]{2,63}|[${OTHER_LETTERS}]{2,63})`
+  ].join('|')})`,
+  'gu'
+)
+
+/**
+ * Each email, read outwards from its `@`. A pattern for the whole address
+ * tries a match from every word of a stack trace, which made it the slowest
+ * rule there.
+ */
+const emailSpans = (text: string): readonly Span[] => {
+  const spans: Span[] = []
+  let readTo = 0
+  for (const { 0: domain, index } of matchesOf(text, EMAIL_DOMAIN_REGEX)) {
+    const latin = runStart(text, index, EMAIL_LATIN_REGEX)
+    const local =
+      latin < index ? latin : runStart(text, index, EMAIL_LOCAL_REGEX)
+    const start = Math.max(local, readTo, index - EMAIL_LOCAL_MAX)
+    if (start < index) {
+      readTo = index + domain.length
+      spans.push([start, readTo])
+    }
   }
   return spans
 }
 
-const holdsAny = (text: string, marks: readonly string[]): boolean =>
-  marks.some(mark => text.includes(mark))
+const DIGIT_DOT_DIGIT_REGEX = /\d\.\d/u
+const IPV4 = String.raw`(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)`
+/** After a `/` it is a version, as in `Chrome/120.0.0.0`, unless that `/` starts the host of a URL. */
+const IPV4_REGEX = new RegExp(
+  String.raw`(?<before>^|:\/\/|[^\w/.])${IPV4}(?![\w.])`,
+  'gu'
+)
+const ipv4Spans = (text: string): readonly Span[] =>
+  DIGIT_DOT_DIGIT_REGEX.test(text)
+    ? spansOf(text, IPV4_REGEX, spanAfterMark)
+    : NOTHING
 
-/** Adds a span for each non-empty match of a global `pattern` in `text`. */
-const addMatchSpans = (text: string, pattern: RegExp, spans: Span[]): void => {
-  for (const match of text.matchAll(pattern)) {
-    if (match[0].length > 0) {
-      spans.push([match.index, match.index + match[0].length])
+/**
+ * Every IPv6 address holds one of these. The address pattern tries every hex
+ * letter in the text, which made it the slowest rule on a stack trace.
+ */
+const IPV6_COLONS_REGEX = /:(?::|(?:[0-9a-fA-F]{1,4}:){6})/u
+const IPV6_REGEX =
+  /(?<before>^|[^\w:])(?:(?:[0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}|(?:[0-9a-fA-F]{1,4}:){1,7}:(?:[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4}){0,6})?|::(?:[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4}){0,6}))(?![\w:])/gu
+const ipv6Spans = (text: string): readonly Span[] =>
+  IPV6_COLONS_REGEX.test(text)
+    ? spansOf(text, IPV6_REGEX, spanAfterMark)
+    : NOTHING
+
+/** Country codes by IBAN length, from the SWIFT IBAN Registry (release 101). */
+const IBAN_COUNTRIES: Readonly<Record<number, string>> = {
+  15: 'NO',
+  16: 'BE',
+  18: 'DK|FI|FK|FO|GL|NL|SD',
+  19: 'MK|SI',
+  20: 'AT|BA|EE|KZ|LT|LU|MN|XK',
+  21: 'CH|HR|LI|LV',
+  22: 'BG|BH|CR|DE|GB|GE|IE|ME|RS|VA',
+  23: 'AE|GI|IL|IQ|OM|SO|TL',
+  24: 'AD|CZ|ES|MD|PK|RO|SA|SE|SK|TN|VG',
+  25: 'LY|PT|ST',
+  26: 'IS|TR',
+  27: 'BI|DJ|FR|GR|IT|MC|MR|SM',
+  28: 'AL|AZ|BY|CY|DO|GT|HN|HU|LB|NI|PL|SV',
+  29: 'BR|EG|PS|QA|UA',
+  30: 'JO|KW|MU|YE',
+  31: 'MT|SC',
+  32: 'LC',
+  33: 'RU'
+}
+/**
+ * An IBAN of its country's length, compact or in groups of four split by
+ * single spaces, as it is printed. Read ahead, because an IBAN can start at a
+ * later group of a candidate whose check digits are wrong.
+ */
+const IBAN_REGEX = new RegExp(
+  String.raw`\b(?=[A-Z]{2}(?!0[01]|99)\d\d)(?=(?<iban>(?:${Object.entries(
+    IBAN_COUNTRIES
+  )
+    .map(([length, countries]) => {
+      const rest = Number(length) % 4
+      const groups = String.raw`(?:${countries})\d\d(?: ?[A-Z0-9]{4}){${Math.floor(Number(length) / 4) - 1}}`
+      return rest === 0 ? groups : `${groups} ?[A-Z0-9]{${rest}}`
+    })
+    .join('|')})(?!\w)))`,
+  'gu'
+)
+
+/**
+ * ISO 7064 MOD 97-10: the first four characters move to the end, a letter
+ * reads as 10 to 35, and the number leaves 1.
+ */
+const passesMod97 = (iban: string): boolean => {
+  const compact = iban.replaceAll(' ', '')
+  const digits = Array.from(`${compact.slice(4)}${compact.slice(0, 4)}`, char =>
+    Number.parseInt(char, 36)
+  )
+  return BigInt(digits.join('')) % 97n === 1n
+}
+
+const ibanSpans = (text: string): readonly Span[] =>
+  spansOf(text, IBAN_REGEX, ({ groups, index }) => {
+    const { iban = '' } = groups ?? {}
+    return passesMod97(iban) ? [index, index + iban.length] : undefined
+  })
+
+/**
+ * About one digit string in ten passes the Luhn check, so a number counts as a
+ * card only with a network's prefix and length. Snowflake ids and millisecond
+ * timestamps start with `1`, which no network uses. In order: Visa;
+ * Mastercard; American Express; Discover, UnionPay, JCB and Mir; Diners Club;
+ * Maestro, which takes in Verve and Elo; RuPay and Troy.
+ */
+const CARD_REGEX = new RegExp(
+  `^(?:${[
+    String.raw`4\d{12}(?:\d{3}){0,2}`,
+    String.raw`(?:5[1-5]\d\d|222[1-9]|22[3-9]\d|2[3-6]\d\d|27[01]\d|2720)\d{12}`,
+    String.raw`3[47]\d{13}`,
+    String.raw`(?:6011|64[4-9]\d|6[25]\d\d|35(?:2[89]|[3-8]\d)|220[0-4])\d{12,15}`,
+    String.raw`3(?:0[0-5]|[689]\d)\d{11,16}`,
+    String.raw`(?:5[06-9]|6[37])\d{11,17}`,
+    String.raw`(?:60|8[12])\d{14}|9792\d{12}`
+  ].join('|')})$`,
+  'u'
+)
+const CARD_MIN_DIGITS = 13
+const CARD_MAX_DIGITS = 19
+
+/**
+ * Where the longest card that starts with the group at `first` ends, or 0. The
+ * Luhn check doubles every second digit from the right, so there are two sums:
+ * of the digits so far, and of the same digits when another one follows.
+ */
+const cardEnd = (groups: readonly RegExpExecArray[], first: number): number => {
+  let digits = ''
+  let end = 0
+  let sum = 0
+  let sumBeforeNext = 0
+  for (const { 0: group, index } of groups.slice(
+    first,
+    first + CARD_MAX_DIGITS
+  )) {
+    digits += group
+    if (digits.length > CARD_MAX_DIGITS) {
+      break
+    }
+    for (const char of group) {
+      const digit = Number(char)
+      const doubled = digit > 4 ? digit * 2 - 9 : digit * 2
+      ;[sum, sumBeforeNext] = [sumBeforeNext + digit, sum + doubled]
+    }
+    if (
+      digits.length >= CARD_MIN_DIGITS &&
+      sum % 10 === 0 &&
+      CARD_REGEX.test(digits)
+    ) {
+      end = index + group.length
     }
   }
+  return end
 }
 
 /**
- * Adds a span of `text` for each non-empty match of a global `pattern` in
- * `masked`, which is `text` with each of `runs` (sorted, none overlapping)
- * written as one marker. A match that takes in part of a marker takes in the
- * whole run.
+ * A whole run of digit groups, however long, with any separators after it. A
+ * pattern that stops at the first 13 digits it can take cuts a card written
+ * one digit at a time short, and starts in the number written before a card
+ * instead of at the card. One character class, because a repeated group keeps
+ * a backtrack entry per digit and gives up on a very long run.
  */
-const addMaskedMatchSpans = (
-  masked: string,
-  runs: readonly Span[],
-  pattern: RegExp,
-  spans: Span[]
-): void => {
-  const markers: number[] = []
-  let shift = 0
-  for (const [start, end] of runs) {
-    markers.push(start - shift)
-    shift += end - start - REDACTED_TEXT.length
+const DIGIT_RUN_REGEX = /\b\d[\d -]{12,}/gu
+const DIGIT_GROUP_REGEX = /\d+/gu
+const DIGIT_IN_WORD_REGEX = /\d\w/u
+const UUID_REGEX =
+  /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/giu
+const UUID_LENGTH = 36
+/** Stands for a UUID, whose digit groups, joined across its hyphens, can make a card number. */
+const UUID_BLANK = '_'.repeat(UUID_LENGTH)
+
+/**
+ * A card is a window of whole digit groups inside a run, so `id 12` in front
+ * of a card or a CVV after it does not hide the card. Every group is tried as
+ * a start and the longest card from it is taken, so a shorter prefix, or a
+ * window that passes the check by chance and ends inside a card, does not
+ * leave the card's last digits in the log.
+ */
+const cardSpans = (source: string): readonly Span[] => {
+  if (source.search(DIGIT_RUN_REGEX) === -1) {
+    return NOTHING
   }
-  // The span of `text` that `masked[at]` stands for.
-  const textSpan = (at: number): Span => {
-    let low = 0
-    let high = markers.length
-    while (low < high) {
-      const middle = Math.floor((low + high) / 2)
-      if ((markers[middle] as number) <= at) {
-        low = middle + 1
-      } else {
-        high = middle
+  const text = source.replaceAll(UUID_REGEX, UUID_BLANK)
+  const spans: Span[] = []
+  for (const { 0: run, index: offset } of matchesOf(text, DIGIT_RUN_REGEX)) {
+    const groups = [...matchesOf(run, DIGIT_GROUP_REGEX)]
+    const runEnd = offset + run.length
+    // A group that runs into a word, as in `12ab`, is not a number of its own.
+    if (DIGIT_IN_WORD_REGEX.test(text.slice(runEnd - 1, runEnd + 1))) {
+      groups.pop()
+    }
+    for (const [first, { 0: group, index: start }] of groups.entries()) {
+      // No network has a number that starts with 0 or 1.
+      const end = group < '2' ? 0 : cardEnd(groups, first)
+      if (end > 0) {
+        spans.push([offset + start, offset + end])
       }
     }
-    if (low === 0) {
-      return [at, at + 1]
-    }
-    const run = runs[low - 1] as Span
-    const markerEnd = (markers[low - 1] as number) + REDACTED_TEXT.length
-    if (at < markerEnd) {
-      return run
-    }
-    const start = run[1] + at - markerEnd
-    return [start, start + 1]
   }
-  for (const match of masked.matchAll(pattern)) {
-    if (match[0].length > 0) {
-      const [start] = textSpan(match.index)
-      const [, end] = textSpan(match.index + match[0].length - 1)
-      spans.push([start, end])
-    }
-  }
-}
-
-const bySpanStart = (spans: readonly Span[]): Span[] =>
-  spans.toSorted((x, y) => x[0] - y[0])
-
-/**
- * The private key blocks and provider keys in `text`, and `text` with each of
- * them written as one marker. The provider rules run on the text with its
- * blocks masked, where they would find a key once the blocks are masked, and
- * their matches are mapped back: no key holds the `[` a marker starts with.
- * No two key spans should overlap: every key character is a word character
- * or `-`, and a key starts only after a character that is neither. They are
- * merged all the same, because overlapping spans would write text twice.
- */
-const maskKeys = (text: string): { keys: Span[]; masked: string } => {
-  // Every block contains `-----BEGIN `.
-  const blocks = text.includes(PEM_BEGIN) ? privateKeyBlockSpans(text) : []
-  const masked = maskSpans(text, blocks)
-  const providerKeys: Span[] = []
-  for (const [marks, pattern] of PROVIDER_KEY_RULES) {
-    if (holdsAny(masked, marks)) {
-      addMaskedMatchSpans(masked, blocks, pattern, providerKeys)
-    }
-  }
-  if (providerKeys.length === 0) {
-    return { keys: blocks, masked }
-  }
-  const keys = mergeSpans(bySpanStart([...blocks, ...providerKeys]))
-  return { keys, masked: maskSpans(text, keys) }
+  return spans
 }
 
 /**
- * `text` with its `keys` and every match of `patterns` masked; `masked` is
- * `text` with the keys alone masked. The patterns run in order, as they do on
- * text without a key: each is matched on the text where the keys and the
- * matches of the patterns before it are markers, so a match can start beside
- * a marker. Each is also matched on the text as logged, where a match can
- * take in a key and the text beside it (an access key id and its secret). A
- * pattern never runs on its own markers: one that matches the marker's text
- * would write a marker inside a marker, which the rules after it do not read
- * as one.
+ * `REDACTED_TEXT` as a pattern. Its `[` is outside every token alphabet, so
+ * where a pattern takes either the marker or a token character, only one of
+ * the two can match at each position.
  */
-const maskKeysAndPatterns = (
-  text: string,
-  keys: readonly Span[],
-  masked: string,
-  patterns: readonly RegExp[] = []
-): string => {
-  let runs = keys
-  let result = masked
-  for (const pattern of patterns) {
-    const found: Span[] = []
-    addMatchSpans(text, pattern, found)
-    addMaskedMatchSpans(result, runs, pattern, found)
-    if (found.length > 0) {
-      runs = mergeSpans(bySpanStart([...runs, ...found]))
-      result = maskSpans(text, runs)
+const MARKER_SOURCE = String.raw`\[REDACTED\]`
+/**
+ * A part may start with a marker: a provider key there is masked before this
+ * runs, and the rest is still a secret. A marker further in is another value
+ * that ran into the token, and the token ends before it.
+ */
+const JWT_PART_SOURCE = String.raw`\.(?:${MARKER_SOURCE})?[\w-]*`
+/**
+ * A signed token, whose signature is empty when it is unsecured, or the five
+ * parts of an encrypted one. More parts are those of a token joined to it.
+ */
+const JWT_REGEX = new RegExp(
+  String.raw`(?<before>^|[^\w-])eyJ[\w-]+(?:\.eyJ[\w-]+${JWT_PART_SOURCE}|(?:${JWT_PART_SOURCE}){4}(?:\.[\w-]+){0,12})`,
+  'gu'
+)
+const tokenSpans = (text: string): readonly Span[] =>
+  text.includes('eyJ') ? spansOf(text, JWT_REGEX, spanAfterMark) : NOTHING
+
+/**
+ * In the order they run. IBANs go before cards: the digit groups of one can
+ * make a card number, and masking those alone would leave the rest of it.
+ */
+const SHAPE_RULES = [ipv4Spans, ipv6Spans, ibanSpans, cardSpans, tokenSpans]
+const shapeSpans = (text: string): readonly Span[] =>
+  SHAPE_RULES.flatMap(spansIn => spansIn(text))
+
+const HTTP_TOKEN_CHAR = String.raw`[\w\-.~+/]`
+/**
+ * A token of at least 8 characters, or one that holds a marker: the rules
+ * before this one mask a key, an email, an address or a card inside a token
+ * and leave the rest of it.
+ */
+const HTTP_CREDENTIAL_REGEX = new RegExp(
+  String.raw`\b(?<scheme>[Bb]earer|[Bb]asic)\s+(?<token>(?:${HTTP_TOKEN_CHAR}*(?:${MARKER_SOURCE}${HTTP_TOKEN_CHAR}*)+|${HTTP_TOKEN_CHAR}{8,})=*)`,
+  'gu'
+)
+const TRAILING_SCHEME_REGEX = /\b(?:[Bb]earer|[Bb]asic)$/u
+const WHITESPACE_REGEX = /\s/u
+/** No `i` flag, under which `[A-Z]` would match every lowercase letter too. */
+const CREDENTIAL_REGEX = new RegExp(
+  String.raw`${MARKER_SOURCE}|[\d\-.~+/]|\w[A-Z]`,
+  'u'
+)
+
+/**
+ * A token can run into the next credential, as in
+ * `Bearer [REDACTED]/Basic dXNlcjpwYXNz`. It ends before that scheme, and the
+ * search goes on from there, so the second credential is masked too.
+ */
+const redactHttpCredentials = (text: string): string => {
+  let result = ''
+  let copiedTo = 0
+  HTTP_CREDENTIAL_REGEX.lastIndex = 0
+  let match = HTTP_CREDENTIAL_REGEX.exec(text)
+  while (match !== null) {
+    const { scheme = '', token = '' } = match.groups ?? {}
+    let end = HTTP_CREDENTIAL_REGEX.lastIndex
+    let secret = token
+    if (WHITESPACE_REGEX.test(text.charAt(end))) {
+      secret = token.replace(TRAILING_SCHEME_REGEX, '')
+      end -= token.length - secret.length
+      HTTP_CREDENTIAL_REGEX.lastIndex = end
+    }
+    if (CREDENTIAL_REGEX.test(secret)) {
+      result += `${text.slice(copiedTo, match.index)}${scheme} ${REDACTED_TEXT}`
+      copiedTo = end
+    }
+    match = HTTP_CREDENTIAL_REGEX.exec(text)
+  }
+  return `${result}${text.slice(copiedTo)}`
+}
+
+const SHORT_SECRET_REGEX = /[:@.\s]/u
+/** Whether `text` is too short for a card or a key and has nothing that every other secret has, or is one UUID, as most request ids are. */
+const holdsNoShape = (text: string): boolean =>
+  text.length < CARD_MIN_DIGITS
+    ? !SHORT_SECRET_REGEX.test(text)
+    : text.length === UUID_LENGTH && text.search(UUID_REGEX) === 0
+
+/** Masks what looks like a secret, whatever name stands in front of it. */
+const redactByShape = (text: string, patterns?: readonly RegExp[]): string => {
+  if (patterns === undefined && holdsNoShape(text)) {
+    return text
+  }
+  // Keys go first: any rule below can match a piece of one (a digit group, an
+  // email's local part) and leave the rest of it in the log.
+  let result = maskPatterns(text, keySpans(text), patterns)
+  // A rule is skipped when the text lacks what its every match contains.
+  if (result.includes('://')) {
+    result = maskSpans(
+      result,
+      spansOf(result, URL_AUTHORITY_REGEX, urlPasswordSpan)
+    )
+  }
+  const emails = result.includes('@') ? emailSpans(result) : NOTHING
+  if (emails.length > 0) {
+    // An address can take one end of a number or a token that touches it, or
+    // hide where one starts, so the text is read with the addresses and without.
+    result = maskSpans(result, [
+      ...emails,
+      ...shapeSpans(result),
+      ...spansUnder(shapeSpans(maskSpans(result, emails)), emails)
+    ])
+  } else {
+    for (const spansIn of SHAPE_RULES) {
+      result = maskSpans(result, spansIn(result))
     }
   }
-  return result
+  return result.includes('earer') || result.includes('asic')
+    ? redactHttpCredentials(result)
+    : result
 }
 
-const decodeOrRaw = (segment: string): string => {
-  try {
-    return decodeURIComponent(segment)
-  } catch {
-    return segment
-  }
-}
+const ESCAPES_REGEX = /(?:%[\da-f]{2})+/giu
 
+/** `text` with its percent escapes decoded. One that is not valid stays as it is and hides no other. */
+const decodeEscapes = (text: string): string =>
+  text.replaceAll(ESCAPES_REGEX, escapes => {
+    try {
+      return decodeURIComponent(escapes)
+    } catch {
+      return escapes
+    }
+  })
+
+/** Read as written too: beside an escape that is not valid, `%20` stands between two words. */
 const isSensitiveQueryName = (
   name: string,
   keys?: readonly string[]
-): boolean => {
-  const spaced = name.replaceAll('+', ' ')
-  return isSensitiveKey(
-    spaced.includes('%') ? decodeOrRaw(spaced) : spaced,
-    keys
-  )
+): boolean =>
+  isSensitiveKey(decodeEscapes(name.replaceAll('+', ' ')), keys) ||
+  isSensitiveKey(name, keys)
+
+/**
+ * `name=` after `?`, `&`, `;` or `#`, so a path parameter
+ * (`/page;jsessionid=…`) and a fragment (`#access_token=…`) are read like a
+ * query, or at the start of the text, as in form pairs
+ * (`grant_type=…&client_secret=…`). The name is read in a lookahead and
+ * matched again by reference, so the pattern never gives characters back.
+ * JavaScriptCore takes quadratic time to do that in text outside Latin-1,
+ * such as a long Thai word. The value is left out of the match: a harmless
+ * value can hold a whole URL with its own query (`?next=/cb?token=…`), so the
+ * scan goes on right after `=`.
+ */
+const QUERY_NAME_REGEX =
+  /(?<mark>^|[?&;#])(?=(?<name>[^\s=&;#?"'<>]+))\k<name>=/gu
+const PAIR_SEPARATOR_REGEX = /[?&;#]/u
+/**
+ * A sensitive value, read from right after its `=` up to the next separator.
+ * It keeps `?`, so `?token=abc?def` is masked whole, and `'`, which a URL may
+ * hold unescaped. It leaves out `"` and angle brackets, which a URL never
+ * holds unescaped, so a URL quoted in JSON or HTML keeps its closing quote.
+ */
+const QUERY_VALUE_REGEX = /[^\s&;#"<>]*/uy
+/**
+ * The value of a `;name=` path parameter, one that sits before any `?` or `#`
+ * of its token. It can hold `&`, so it ends at the next `;`, `/` or `#`.
+ */
+const PATH_PARAMETER_VALUE_REGEX = /[^\s;/#"<>]*/uy
+/** What starts a token of a text, or ends the path in it. */
+const PATH_BOUND_REGEX = /[\s?#]/gu
+
+/** Whether `mark` and `name` make a query name: a URL that starts the text, a hash route or a URL after a `;` does not. */
+const isQueryName = (mark: string, name: string, isForm: boolean): boolean => {
+  if (mark === '') {
+    return isForm && !name.includes('/') && !name.includes(':')
+  }
+  return mark === '?' || mark === '&' || !name.includes('/')
 }
 
 /**
@@ -1190,233 +935,38 @@ const queryValueSpans = (
 ): Span[] => {
   const spans: Span[] = []
   let maskedTo = 0
-  const maskValueFrom = (valueStart: number, value: RegExp): void => {
-    value.lastIndex = valueStart
-    value.test(text)
-    if (value.lastIndex > valueStart) {
-      maskedTo = value.lastIndex
-      spans.push([valueStart, maskedTo])
-    }
-  }
-  // Each mark is read once as the matches move forward, so this stays linear.
-  let inPath = true
-  let nextMark = -1
+  let readTo = 0
+  let isPath = true
+  /** Asked with rising positions only, so each part of the text is read once. */
   const isInPath = (index: number): boolean => {
-    while (nextMark < index) {
-      if (nextMark >= 0) {
-        inPath = text[nextMark] !== '?' && text[nextMark] !== '#'
-      }
-      TOKEN_MARK_REGEX.lastIndex = nextMark + 1
-      nextMark = TOKEN_MARK_REGEX.exec(text)?.index ?? text.length
-    }
-    return inPath
+    const bounds = matchesOf(text.slice(readTo, index), PATH_BOUND_REGEX)
+    const [bound] = bounds.at(-1) ?? []
+    isPath = bound === undefined ? isPath : bound !== '?' && bound !== '#'
+    readTo = index
+    return isPath
   }
-  const [first] = isForm ? (FORM_FIRST_NAME_REGEX.exec(text) ?? []) : []
-  if (first !== undefined && isSensitiveQueryName(first.slice(0, -1), keys)) {
-    maskValueFrom(first.length, QUERY_VALUE_REGEX)
-  }
-  for (const match of text.matchAll(QUERY_NAME_REGEX)) {
+  for (const { 0: match, groups, index } of matchesOf(text, QUERY_NAME_REGEX)) {
+    const { mark = '', name = '' } = groups ?? {}
     // A match that starts before `maskedTo` lies inside a value already masked.
     if (
-      match.index >= maskedTo &&
-      isSensitiveQueryName(
-        match.groups?.name ?? match.groups?.pathName ?? '',
-        keys
-      )
+      index >= maskedTo &&
+      isQueryName(mark, name, isForm) &&
+      isSensitiveQueryName(name, keys)
     ) {
-      maskValueFrom(
-        match.index + match[0].length,
-        match[0].startsWith(';') && isInPath(match.index)
+      const start = index + match.length
+      const value =
+        mark === ';' && isInPath(index)
           ? PATH_PARAMETER_VALUE_REGEX
           : QUERY_VALUE_REGEX
-      )
+      value.lastIndex = start
+      value.test(text)
+      if (value.lastIndex > start) {
+        maskedTo = value.lastIndex
+        spans.push([start, maskedTo])
+      }
     }
   }
   return spans
-}
-
-/** Where the first host end at or after `from` is, or the length. */
-const nextHostEnd = (authority: string, from: number): number => {
-  URL_HOST_END_REGEX.lastIndex = from
-  return URL_HOST_END_REGEX.exec(authority)?.index ?? authority.length
-}
-
-/**
- * Where the password in a URL's authority starts and ends, or `undefined`. It
- * is read as `new URL()` reads it, from the first `:` to the last `@`, so a raw
- * `@` in it does not leave its end in the log. A `"`, `<` or `>` can stand in a
- * password too, so it ends the authority only after an `@` or a port. Without
- * that, compact JSON would lose the fields between a URL and a later email. A
- * pair such as `;token=` ends it only after an `@`.
- */
-const passwordInAuthority = (authority: string): Span | undefined => {
-  const colon = authority.indexOf(':')
-  const start = colon + 1
-  if (
-    colon === -1 ||
-    nextHostEnd(authority, authority.indexOf('@')) < colon ||
-    URL_JSON_PORT_REGEX.test(authority.slice(start))
-  ) {
-    return undefined
-  }
-  const end = nextHostEnd(authority, authority.indexOf('@', start))
-  const at = authority.lastIndexOf('@', end)
-  return at > start ? [start, at] : undefined
-}
-
-/**
- * The password of each URL in `text` (the user part may be empty, as in a
- * Redis URL); a password is a secret whatever it looks like. A loop, not a
- * pattern: finding the last `@` by giving characters back is slow for the
- * reason given on `QUERY_NAME_REGEX`. No two authorities overlap, so this
- * stays linear.
- */
-const urlPasswordSpans = (text: string): Span[] => {
-  const spans: Span[] = []
-  let mark = text.indexOf(URL_AUTHORITY_MARK)
-  while (mark !== -1) {
-    const start = mark + URL_AUTHORITY_MARK.length
-    URL_AUTHORITY_END_REGEX.lastIndex = start
-    const end = URL_AUTHORITY_END_REGEX.exec(text)?.index ?? text.length
-    const password = passwordInAuthority(text.slice(start, end))
-    if (password !== undefined && endsWithUrlScheme(text, mark)) {
-      spans.push([start + password[0], start + password[1]])
-    }
-    // The `:` that ends this authority can start the next URL's `://`.
-    mark = text.indexOf(URL_AUTHORITY_MARK, Math.max(start, end - 1))
-  }
-  return spans
-}
-
-/**
- * Each email, read outwards from its `@`. A pattern for the whole address
- * tries a match from every word of a stack trace, which made it the slowest
- * rule there.
- */
-const emailSpans = (text: string): Span[] => {
-  const spans: Span[] = []
-  let from = 0
-  let at = text.indexOf('@')
-  while (at !== -1) {
-    let start = at
-    const earliest = Math.max(from, at - EMAIL_LOCAL_MAX)
-    while (
-      start > earliest &&
-      EMAIL_LOCAL_CHAR_REGEX.test(text.charAt(start - 1))
-    ) {
-      start -= 1
-    }
-    from = at + 1
-    EMAIL_DOMAIN_REGEX.lastIndex = at
-    if (start < at && EMAIL_DOMAIN_REGEX.test(text)) {
-      from = EMAIL_DOMAIN_REGEX.lastIndex
-      spans.push([start, from])
-    }
-    at = text.indexOf('@', from)
-  }
-  return spans
-}
-
-/** A group of an address has at most four digits, so its colons are this close. */
-const IPV6_COLON_GAP = 5
-const IPV6_COLONS = 7
-
-/**
- * Every address holds `::`, or seven colons with one to four digits between
- * them. The address pattern tries every hex letter in the text, which made it
- * the slowest rule on a stack trace, and a stack trace has neither.
- */
-const mayHoldIpv6 = (text: string): boolean => {
-  let colons = 0
-  let last = -1
-  for (
-    let index = text.indexOf(':');
-    index !== -1;
-    index = text.indexOf(':', index + 1)
-  ) {
-    const isNear = colons > 0 && index - last <= IPV6_COLON_GAP
-    if (isNear && index - last === 1) {
-      return true
-    }
-    colons = isNear ? colons + 1 : 1
-    if (colons === IPV6_COLONS) {
-      return true
-    }
-    last = index
-  }
-  return false
-}
-
-const redactCallerPatterns = (
-  text: string,
-  patterns: readonly RegExp[] = []
-): string => {
-  let result = text
-  for (const pattern of patterns) {
-    result = result.replaceAll(pattern, REDACTED_TEXT)
-  }
-  return result
-}
-
-/** Masks what looks like a secret, whatever name stands in front of it. */
-const redactByShape = (text: string, patterns?: readonly RegExp[]): string => {
-  const textMayHoldSecret = mayHoldSecret(text)
-  // Short text holds a key only where `mayHoldKey` says so, and a private key
-  // block only with its begin marker, which has a space, so most log messages
-  // skip this step.
-  const textMayHoldKeys =
-    text.length > MAY_HOLD_SECRET_MAX_LENGTH ||
-    mayHoldKey(text) ||
-    (textMayHoldSecret && text.includes(PEM_BEGIN))
-  // Private key blocks and provider keys go first, before the rules below:
-  // any of those can match a piece of a key (a digit group, an email's local
-  // part) and leave the rest of it in the log.
-  const { keys, masked } = textMayHoldKeys
-    ? maskKeys(text)
-    : { keys: [], masked: text }
-  let result =
-    keys.length > 0
-      ? maskKeysAndPatterns(text, keys, masked, patterns)
-      : redactCallerPatterns(text, patterns)
-
-  if (result === text ? !textMayHoldSecret : !mayHoldSecret(result)) {
-    return result
-  }
-
-  // A rule is skipped only when the text lacks what every match contains.
-  if (result.includes(URL_AUTHORITY_MARK)) {
-    result = maskSpans(result, urlPasswordSpans(result))
-  }
-  // Every match contains `@`.
-  if (result.includes('@')) {
-    result = maskSpans(result, emailSpans(result))
-  }
-  // Every match contains a digit, a `.` and a digit.
-  if (DIGIT_DOT_DIGIT_REGEX.test(result)) {
-    result = result
-      .replaceAll(URL_IPV4_REGEX, `${URL_AUTHORITY_MARK}${REDACTED_TEXT}`)
-      .replaceAll(IPV4_REGEX, REDACTED_TEXT)
-  }
-  if (mayHoldIpv6(result)) {
-    result = result.replaceAll(IPV6_REGEX, REDACTED_TEXT)
-  }
-  // Every match starts with two capitals and two digits. Before the card scan:
-  // an IBAN's digit groups can make a card number, and masking those alone
-  // would leave the rest of the IBAN.
-  result = redactIbans(result)
-  // Every candidate holds at least PAN_MIN_LEN digits.
-  if (result.length >= PAN_MIN_LEN) {
-    result = redactCreditCardCandidates(result)
-  }
-  // Every match contains `eyJ`.
-  if (result.includes('eyJ')) {
-    result = result.replaceAll(JWT_REGEX, REDACTED_TEXT)
-  }
-  // Every match contains `earer` or `asic`.
-  if (result.includes('earer') || result.includes('asic')) {
-    result = redactHttpCredentials(result)
-  }
-  return result
 }
 
 /**
@@ -1426,23 +976,27 @@ const redactByShape = (text: string, patterns?: readonly RegExp[]): string => {
 export const redactString = (
   text: string,
   patterns?: readonly RegExp[],
-  keyNames?: readonly string[]
+  keys?: readonly string[]
 ): string => {
   const result = redactByShape(text, patterns)
   // Only text with an `=` and a character a name can follow holds a pair.
   return result.includes('=') && PAIR_SEPARATOR_REGEX.test(text)
-    ? maskSpans(result, queryValueSpans(result, text.includes('&'), keyNames))
+    ? maskSpans(result, queryValueSpans(result, text.includes('&'), keys))
     : result
 }
 
 const redactText = (text: string, rules?: RedactRules): string =>
   redactString(text, rules?.patterns, rules?.keys)
 
-/** What a name in front of a `=` cannot hold: a path or a URL is not a name. */
-const PAIR_NAME_END_REGEX = /[\s=&;#?"'`<>(),{}/\\]/u
-const PAIR_NAME_START_REGEX = /[\s"'`(,;&?{]/u
+const BLANK_REGEX = /[ \t]/u
+const BLANKS_REGEX = /[ \t]*/uy
+/** What a name in front of a `=` can hold: a path or a URL is not a name. */
+const PAIR_NAME_REGEX = /[^\s=&;#?"'`<>(),{}/\\]/u
+const PAIR_NAME_START_REGEX = /^$|[\s"'`(,;&?{]/u
 /** The bare value of a name after one of these is left to the query rule. */
 const QUERY_NAME_START_REGEX = /[;&?]/u
+/** `==`, `===` and `=>` make no pair. */
+const OPERATOR_END_REGEX = /[=>]/u
 /**
  * `"name":"` in JSON that error text quotes. In JSON inside a JSON string each
  * quote has backslashes in front, as many before the value as after the name.
@@ -1451,14 +1005,15 @@ const ERROR_JSON_REGEX =
   /"(?=(?<name>[^"\\]+))\k<name>(?<slashes>\\*)"\s*:\s*\k<slashes>"/gu
 const OPENING_QUOTE_REGEX = /(?<slashes>\\*)(?<quote>["'])/uy
 const BARE_VALUE_REGEX = /[^\s,;&"')}]*/uy
+const BACKSLASH_REGEX = /\\/u
 const QUOTE_REGEX = /["']/u
 /** What stands after a quote that closes a string, not one that opens a value. */
 const CLOSED_QUOTE_REGEX = /[\s,;:&)}\]<>"'\\]|\.(?:\s|$)|$/uy
-/** A quote with the backslashes before it, but not an apostrophe in a word. */
-const QUOTE_MARK_REGEX = /(?<!\\)\\*(?:"|(?<!\w)'|'(?!\w))|[\n\r]/gu
+/** A quote with the backslashes before it, but not an apostrophe in a word. Backslashes alone match too, so a run of them is read once. */
+const QUOTE_MARK_REGEX = /\\+["']?|"|\B'|'\B|[\n\r]/gu
 /** A bare value that holds no secret: a parameter of an SQL query or a literal. */
 const PLACEHOLDER_REGEX =
-  /^[ \t]*(?:\$\d{1,5}|:[a-z_]\w{0,62}|true|false|null|undefined|none|nil)$/iu
+  /^(?:\$\d{1,5}|:[a-z_]\w{0,62}|true|false|null|undefined|none|nil)$/iu
 /** The next word when it is not the name of a further pair. */
 const PROSE_WORD_REGEX = /[ \t]+(?=(?<word>[^\s=]+))\k<word>(?![ \t]*=)/uy
 
@@ -1491,6 +1046,22 @@ const quotedValueEnd = (
   return text.length
 }
 
+const jsonValueSpans = (
+  text: string,
+  keys?: readonly string[]
+): readonly Span[] => {
+  let maskedTo = 0
+  return spansOf(text, ERROR_JSON_REGEX, match => {
+    const { name = '', slashes = '' } = match.groups ?? {}
+    if (match.index < maskedTo || !isSensitiveKey(name, keys)) {
+      return
+    }
+    const start = match.index + match[0].length
+    maskedTo = quotedValueEnd(text, start, '"', slashes.length)
+    return maskedTo > start ? [start, maskedTo] : undefined
+  })
+}
+
 /**
  * Tells whether the quote from `start` to `end`, its backslashes included,
  * closes a string that began earlier on its line, as in `GET "/cb?token="
@@ -1509,128 +1080,53 @@ const closingQuoteCheck = (
       return false
     }
     QUOTE_MARK_REGEX.lastIndex = countedTo
-    let mark = QUOTE_MARK_REGEX.exec(text)
-    while (mark !== null && mark.index < start) {
-      if (mark[0] === '\n' || mark[0] === '\r') {
+    let match = QUOTE_MARK_REGEX.exec(text)
+    while (match !== null && match.index < start) {
+      const [mark] = match
+      if (mark === '\n' || mark === '\r') {
         open.clear()
-      } else if (!open.delete(mark[0])) {
-        open.add(mark[0])
+      } else if (!open.delete(mark)) {
+        open.add(mark)
       }
-      mark = QUOTE_MARK_REGEX.exec(text)
+      match = QUOTE_MARK_REGEX.exec(text)
     }
     countedTo = start
     return open.has(text.slice(start, end))
   }
 }
 
-/** Finds which of `spans`, sorted, holds a position. Asked with rising ones only. */
-const spanFinder = (
-  spans: readonly Span[]
-): ((position: number) => Span | undefined) => {
-  let index = 0
-  return position => {
-    while ((spans[index]?.[1] ?? Infinity) < position) {
-      index += 1
-    }
-    const span = spans[index]
-    return span !== undefined && span[0] <= position ? span : undefined
-  }
-}
-
-const jsonValueSpans = (text: string, keys?: readonly string[]): Span[] => {
-  const spans: Span[] = []
-  ERROR_JSON_REGEX.lastIndex = 0
-  let match = ERROR_JSON_REGEX.exec(text)
-  while (match !== null) {
-    const { name = '', slashes = '' } = match.groups ?? {}
-    if (isSensitiveKey(name, keys)) {
-      const start = ERROR_JSON_REGEX.lastIndex
-      const end = quotedValueEnd(text, start, '"', slashes.length)
-      if (end > start) {
-        spans.push([start, end])
-      }
-      ERROR_JSON_REGEX.lastIndex = end
-    }
-    match = ERROR_JSON_REGEX.exec(text)
-  }
-  return spans
-}
-
-const isBlank = (char: string): boolean => char === ' ' || char === '\t'
-
-/**
- * The value of a pair, which starts at `from` or, in `name = value`, after the
- * spaces there.
- */
-const pairValueSpan = (
+/** Where a bare value that starts at `from` ends, or `from` when it holds no secret. */
+const bareValueEnd = (
   text: string,
   from: number,
   spaced: boolean,
-  closesQuote: (start: number, end: number) => boolean
-): Span => {
-  let start = from
-  if (spaced) {
-    while (isBlank(text.charAt(start))) {
-      start += 1
-    }
-  }
-  OPENING_QUOTE_REGEX.lastIndex = start
-  const { quote, slashes = '' } = OPENING_QUOTE_REGEX.exec(text)?.groups ?? {}
-  if (quote !== undefined) {
-    const valueStart = OPENING_QUOTE_REGEX.lastIndex
-    return closesQuote(start, valueStart)
-      ? [start, start]
-      : [valueStart, quotedValueEnd(text, valueStart, quote, slashes.length)]
-  }
-  BARE_VALUE_REGEX.lastIndex = start
+  isAsked: boolean
+): number => {
+  BARE_VALUE_REGEX.lastIndex = from
   BARE_VALUE_REGEX.test(text)
   let end = BARE_VALUE_REGEX.lastIndex
   // In JSON inside a string, the backslashes belong to the quote after them.
   if (QUOTE_REGEX.test(text.charAt(end))) {
-    while (end > start && text.charAt(end - 1) === '\\') {
-      end -= 1
-    }
+    end = Math.max(from, runStart(text, end, BACKSLASH_REGEX))
   }
+  const value = text.slice(from, end)
   // A parser writes `invalid token = expected ")"`, so a plain word with more
   // prose after it is not a value.
   PROSE_WORD_REGEX.lastIndex = end
   const isProse =
-    spaced &&
-    !looksLikeCredential(text.slice(start, end)) &&
-    PROSE_WORD_REGEX.test(text)
-  return [start, isProse ? start : end]
-}
-
-/**
- * Whether a bare value right after the `=` belongs to a query, which is masked
- * by its own rule. Asked before the value is read: one can run to the end of
- * the text, and reading it for every pair of a long query is quadratic.
- */
-const isQueryValueAt = (
-  text: string,
-  at: number,
-  beforeName: string,
-  spaced: boolean
-): boolean => {
-  if (
-    !QUERY_NAME_START_REGEX.test(beforeName) ||
-    (spaced && isBlank(text.charAt(at)))
-  ) {
-    return false
-  }
-  OPENING_QUOTE_REGEX.lastIndex = at
-  return !OPENING_QUOTE_REGEX.test(text)
+    spaced && !CREDENTIAL_REGEX.test(value) && PROSE_WORD_REGEX.test(text)
+  return isProse || (!isAsked && PLACEHOLDER_REGEX.test(value)) ? from : end
 }
 
 /**
  * The value of each sensitive `name=value` or `name = value` whose name stands
  * after whitespace, a quote, one of `( { , ; & ?` or nothing. Spaces after
  * the `=` belong to a pair only when there are some before it: in
- * `password= port=5432` the password is empty. `==`, `===` and `=>` make no
- * pair. The name is read back from its `=`: a stack trace rarely has one, and
- * no name reaches past the `=` before it, so this stays linear. The `json`
- * values are masked whole, so a pair in one is passed over: its value could
- * end past the JSON value and hide the fields after it.
+ * `password= port=5432` the password is empty. The name is read back from its
+ * `=`: a stack trace rarely has one, and no name reaches past the `=` before
+ * it, so this stays linear. The `json` values are masked whole, so a pair in
+ * one is passed over: its value could end past the JSON value and hide the
+ * fields after it.
  */
 const pairValueSpans = (
   text: string,
@@ -1640,50 +1136,61 @@ const pairValueSpans = (
   const spans: Span[] = []
   const jsonValueAt = spanFinder(json)
   const closesQuote = closingQuoteCheck(text)
-  let equals = text.indexOf('=')
-  while (equals !== -1) {
-    const jsonEnd = jsonValueAt(equals)?.[1]
-    if (jsonEnd !== undefined) {
-      equals = text.indexOf('=', jsonEnd)
-      continue
-    }
-    let next = equals + 1
-    let nameEnd = equals
-    while (isBlank(text.charAt(nameEnd - 1))) {
-      nameEnd -= 1
-    }
-    let nameStart = nameEnd
-    while (
-      nameStart > 0 &&
-      !PAIR_NAME_END_REGEX.test(text.charAt(nameStart - 1))
-    ) {
-      nameStart -= 1
-    }
+  let next = 0
+  for (
+    let equals = text.indexOf('=');
+    equals !== -1;
+    equals = text.indexOf('=', next)
+  ) {
+    const jsonValue = jsonValueAt(equals)
+    next = jsonValue?.[1] ?? equals + 1
+    const nameEnd = runStart(text, equals, BLANK_REGEX)
+    const nameStart = runStart(text, nameEnd, PAIR_NAME_REGEX)
     const name = text.slice(nameStart, nameEnd)
     const before = text.charAt(nameStart - 1)
-    const follower = text.charAt(next)
     if (
-      name !== '' &&
-      follower !== '=' &&
-      follower !== '>' &&
-      (before === '' || PAIR_NAME_START_REGEX.test(before)) &&
-      isSensitiveKey(name, keys)
+      jsonValue !== undefined ||
+      name === '' ||
+      !PAIR_NAME_START_REGEX.test(before) ||
+      OPERATOR_END_REGEX.test(text.charAt(next)) ||
+      !isSensitiveKey(name, keys)
     ) {
-      const spaced = nameEnd < equals
-      const [start, end] = isQueryValueAt(text, next, before, spaced)
-        ? [next, next]
-        : pairValueSpan(text, next, spaced, closesQuote)
-      const isPlaceholder =
-        PLACEHOLDER_REGEX.test(text.slice(next, end)) &&
-        !isListedKey(name, keys)
-      if (end > start && !isPlaceholder) {
-        spans.push([start, end])
-        next = end
-      }
+      continue
     }
-    equals = text.indexOf('=', next)
+    const spaced = nameEnd < equals
+    let from = next
+    if (spaced) {
+      BLANKS_REGEX.lastIndex = from
+      BLANKS_REGEX.test(text)
+      from = BLANKS_REGEX.lastIndex
+    }
+    OPENING_QUOTE_REGEX.lastIndex = from
+    const { quote, slashes = '' } = OPENING_QUOTE_REGEX.exec(text)?.groups ?? {}
+    let end = from
+    if (quote !== undefined) {
+      const opensAt = from
+      from = OPENING_QUOTE_REGEX.lastIndex
+      end = closesQuote(opensAt, from)
+        ? from
+        : quotedValueEnd(text, from, quote, slashes.length)
+    } else if (from > next || !QUERY_NAME_START_REGEX.test(before)) {
+      // Asked before the value is read: one can run to the end of the text, and
+      // reading it for every pair of a long query is quadratic.
+      end = bareValueEnd(text, from, spaced, isListed(readKeyName(name), keys))
+    }
+    if (end > from) {
+      spans.push([from, end])
+      // A value cut at a quote can end in a name, as in `$secret=@{key="abc"}`.
+      next = text.charAt(end - 1) === '=' ? end - 1 : end
+    }
   }
   return spans
+}
+
+/** Those of `spans` that do not start in one of `outer`. */
+const outsideOf = (outer: readonly Span[], spans: readonly Span[]): Span[] => {
+  const outerAt = spanFinder(outer)
+  return spans.filter(([start]) => outerAt(start) === undefined)
 }
 
 /**
@@ -1696,27 +1203,21 @@ const pairValueSpans = (
 const redactErrorText = (text: string, rules?: RedactRules): string => {
   const keys = rules?.keys
   const result = redactByShape(text, rules?.patterns)
-  const json = result.includes('"') ? jsonValueSpans(result, keys) : []
-  if (!result.includes('=')) {
-    return maskSpans(result, json)
-  }
-  const jsonValueAt = spanFinder(json)
-  const query = queryValueSpans(result, text.includes('&'), keys).filter(
-    ([start]) => jsonValueAt(start) === undefined
-  )
-  const pairs = pairValueSpans(result, json, keys)
+  const json = result.includes('"') ? jsonValueSpans(result, keys) : NOTHING
   return maskSpans(
     result,
-    mergeSpans(bySpanStart([...json, ...query, ...pairs]))
+    result.includes('=')
+      ? [
+          ...json,
+          ...outsideOf(json, queryValueSpans(result, text.includes('&'), keys)),
+          ...pairValueSpans(result, json, keys)
+        ]
+      : json
   )
 }
 
 /** Hex ids, or decimal ids up to 64 bits. */
 const ID_REGEX = /^(?:[\da-f]{16}|[\da-f]{32}|\d{1,20})$/iu
-const TRACEPARENT_KEYS: ReadonlySet<string> = new Set([
-  'trace-parent',
-  'traceparent'
-])
 const TRACEPARENT_REGEX = /^[\da-f]{2}-[\da-f]{32}-[\da-f]{16}-[\da-f]{2}$/iu
 
 /**
@@ -1724,21 +1225,10 @@ const TRACEPARENT_REGEX = /^[\da-f]{2}-[\da-f]{32}-[\da-f]{16}-[\da-f]{2}$/iu
  * longer links the line to its trace, so the built-in value patterns skip an
  * id under one of these names. The caller's own patterns still run.
  */
-const isTraceId = (key: unknown, value: unknown): value is string => {
-  if (typeof value !== 'string' || typeof key !== 'string') {
-    return false
-  }
-  // The value is checked first: it rules out most fields without
-  // normalising the key.
-  if (TRACEPARENT_REGEX.test(value)) {
-    const { normalized, normalizedWithoutAcronyms } = readKeyName(key)
-    return (
-      TRACEPARENT_KEYS.has(normalized) ||
-      TRACEPARENT_KEYS.has(normalizedWithoutAcronyms)
-    )
-  }
-  return ID_REGEX.test(value) && readKeyName(key).namesTraceId
-}
+const isTraceId = (name: KeyName, value: unknown): value is string =>
+  typeof value === 'string' &&
+  ((name.isTraceId && ID_REGEX.test(value)) ||
+    (name.isTraceparent && TRACEPARENT_REGEX.test(value)))
 
 /**
  * The host cannot hold `[REDACTED]`: `[` opens an IPv6 literal. Userinfo would
@@ -1746,195 +1236,150 @@ const isTraceId = (key: unknown, value: unknown): value is string => {
  */
 const URL_SAFE_REDACT = 'redacted'
 
-const redactUrlAuthoritySegment = (
-  value: string,
-  rules?: RedactRules
-): string => redactText(value, rules).replaceAll(REDACTED_TEXT, URL_SAFE_REDACT)
+const redactUrlText = (value: string, rules?: RedactRules): string =>
+  redactText(value, rules).replaceAll(REDACTED_TEXT, URL_SAFE_REDACT)
 
 const redactSearchParams = (
   params: URLSearchParams,
   rules?: RedactRules
-): URLSearchParams => {
-  const result = new URLSearchParams()
-  for (const [key, value] of params) {
-    result.append(
+): URLSearchParams =>
+  new URLSearchParams(
+    Array.from(params, ([key, value]) => [
       key,
       isSensitiveKey(key, rules?.keys)
         ? URL_SAFE_REDACT
         : redactText(value, rules)
+    ])
+  )
+
+const PATH_REGEX = /^[^?#]*/u
+// The lookahead takes a name whole. A client can send a long one without a
+// value, and Bun before 1.4 needs quadratic time to give its end back.
+const PATH_PARAMETER_REGEX = /;(?=(?<name>[^=;/]+))\k<name>=[^;/]+/gu
+
+/**
+ * `url` with the value of each sensitive `;name=value` parameter of its path
+ * masked up to the next literal `;`. Read on the raw path: decoding first turns
+ * an escaped delimiter in the value (`%23`, `%20`, `%26`) into one that ends it
+ * early.
+ */
+const maskPathParameters = (url: string, keys?: readonly string[]): string =>
+  url.replace(PATH_REGEX, path =>
+    path.replaceAll(PATH_PARAMETER_REGEX, (parameter, name: string) =>
+      isSensitiveQueryName(name, keys) ? `;${name}=${REDACTED_TEXT}` : parameter
     )
-  }
-  return result
-}
+  )
 
-/**
- * Masks the value of each sensitive `;name=value` parameter up to the next
- * literal `;`. Read on the raw segment: decoding first turns an escaped
- * delimiter in the value (`%23`, `%20`, `%26`) into one that ends it early.
- */
-const maskPathParameters = (
-  segment: string,
-  keys?: readonly string[]
-): string => {
-  const [base, ...parameters] = segment.split(';')
-  const masked = parameters.map(parameter => {
-    const equals = parameter.indexOf('=')
-    if (
-      equals > 0 &&
-      equals < parameter.length - 1 &&
-      isSensitiveQueryName(parameter.slice(0, equals), keys)
-    ) {
-      return `${parameter.slice(0, equals + 1)}${REDACTED_TEXT}`
-    }
-    return parameter
-  })
-  return [base, ...masked].join(';')
-}
-
-const PATH_END_REGEX = /[?#]/u
-
-/**
- * {@link maskPathParameters} on each segment of the path of a raw relative URL
- * or job path, which ends at its first `?` or `#`.
- */
-const maskPathParametersInPath = (
-  url: string,
-  keys?: readonly string[]
-): string => {
-  if (!url.includes(';')) {
-    return url
-  }
-  const pathEnd = url.search(PATH_END_REGEX)
-  const path = pathEnd === -1 ? url : url.slice(0, pathEnd)
-  const masked = path
-    .split('/')
-    .map(segment => maskPathParameters(segment, keys))
-    .join('/')
-  return `${masked}${url.slice(path.length)}`
-}
-
-const redactPathSegment = (segment: string, rules?: RedactRules): string => {
-  const raw = maskPathParameters(segment, rules?.keys)
-  const decoded = decodeOrRaw(raw)
+const redactPathSegment = (raw: string, rules?: RedactRules): string => {
+  const decoded = decodeEscapes(raw)
   const redacted = redactText(decoded, rules)
-  if (decoded === raw) {
-    return redacted
+  if (redacted === decoded) {
+    return raw
   }
-  return redacted === decoded ? raw : encodeURIComponent(redacted)
+  return decoded === raw ? redacted : encodeURIComponent(redacted)
 }
 
-const redactRequestUrl = (urlString: string, rules?: RedactRules): string => {
+const redactUrl = (href: string, rules?: RedactRules): string => {
   try {
-    const u = new URL(urlString)
-    u.username = redactUrlAuthoritySegment(u.username, rules)
-    if (u.password !== '') {
-      u.password = URL_SAFE_REDACT
+    const url = new URL(href)
+    url.username = redactUrlText(url.username, rules)
+    if (url.password !== '') {
+      url.password = URL_SAFE_REDACT
     }
-    const hostname = redactUrlAuthoritySegment(u.hostname, rules)
+    const hostname = redactUrlText(url.hostname, rules)
     // An IPv6 host keeps its brackets here, and the setter silently refuses
     // `[redacted]`, which is no address.
-    u.hostname =
-      hostname.startsWith('[') && hostname !== u.hostname
+    url.hostname =
+      hostname.startsWith('[') && hostname !== url.hostname
         ? URL_SAFE_REDACT
         : hostname
-    const pathname = u.pathname
+    const pathname = maskPathParameters(url.pathname, rules?.keys)
       .split('/')
       .map(segment => redactPathSegment(segment, rules))
       .join('/')
     // The path of a URL such as `mailto:` is opaque and has no working setter.
-    const opaque = pathname !== u.pathname && !u.pathname.startsWith('/')
-    if (pathname !== u.pathname && !opaque) {
-      u.pathname = pathname
-    }
+    const isOpaque = pathname !== url.pathname && !url.pathname.startsWith('/')
+    url.pathname = pathname
     // Assigning `search` re-serializes the query, so do it only when a value
     // changed. The values are decoded here, so patterns never run against
     // percent-encoded text.
-    const query = redactSearchParams(u.searchParams, rules).toString()
-    if (query !== u.searchParams.toString()) {
-      u.search = query
+    const query = redactSearchParams(url.searchParams, rules).toString()
+    if (query !== url.searchParams.toString()) {
+      url.search = query
     }
-    u.hash = redactText(u.hash, rules)
-    return opaque
-      ? `${u.protocol}${pathname}${u.search}${u.hash}`
-      : u.toString()
+    url.hash = redactText(url.hash, rules)
+    return isOpaque
+      ? `${url.protocol}${pathname}${url.search}${url.hash}`
+      : url.href
   } catch {
-    return redactUrlAuthoritySegment(urlString, rules)
+    return redactUrlText(href, rules)
   }
 }
 
 /**
- * A URL the parser gives back as written: a lower-case scheme and host, an
- * optional port, a path of characters it neither escapes nor moves, and a
- * query of characters it leaves alone.
+ * A URL the parser gives back as written: a lower-case scheme and host whose
+ * last label is not a number, no default port, a path of characters it
+ * neither escapes nor moves, without parameters, and a query of characters it
+ * leaves alone.
  */
-/* oxlint-disable prefer-named-capture-group -- a named group builds a `groups` object per match */
 const PLAIN_URL_REGEX =
-  /^http(s?):\/\/([a-z0-9._-]+)(?::([1-9]\d{0,4}))?\/([\w.~!$&'()*+,;=:/-]*)(?:\?([\w.~=&-]+))?$/u
-/* oxlint-enable prefer-named-capture-group */
-/** A last label the parser reads as a number, or a label it decodes. */
-const REWRITTEN_HOST_REGEX = /(?:^|\.)\d[^.]*\.?$|xn--/u
-const DOT_SEGMENT_REGEX = /(?:^|\/)\.\.?(?:\/|$)/u
-const HTTP_PORT = 80
-const HTTPS_PORT = 443
-const MAX_PORT = 65_535
+  /^https?:\/\/(?![a-z\d_.-]*xn--)(?:[a-z\d_-]+\.)*[a-z][a-z\d_-]*(?::(?!(?:80|443)\/)[1-9]\d{0,3}|:[1-5]\d{4})?\/(?!(?:[\w.~!$&'()*+,=:/-]*\/)?\.\.?(?:[/?]|$))[\w.~!$&'()*+,=:/-]*(?:\?[\w.~=&-]+)?$/u
 
-const isPortKept = (port: string | undefined, secure: boolean): boolean => {
-  if (port === undefined) {
-    return true
-  }
-  const value = Number(port)
-  return value <= MAX_PORT && value !== (secure ? HTTPS_PORT : HTTP_PORT)
-}
+const IPV4_HOST_REGEX = new RegExp(
+  String.raw`^(?<scheme>https?:\/\/)${IPV4}(?=[:/])`,
+  'u'
+)
 
 /**
- * A query of characters the parser neither escapes nor decodes (no `%` or
- * `+`), so each name and value is read as written. The masking decision is
- * the one `redactSearchParams` makes; any pair it would change sends the URL
- * through the full parse.
+ * Most request URLs are plain once the address of the server is masked, so each
+ * part is checked as text and the URL is parsed only when one of them would
+ * change. A server can hand over a request line it did not normalize, so only a
+ * URL that parsing leaves as written takes this path.
  */
-const isQueryUnchanged = (query: string, rules?: RedactRules): boolean => {
-  for (const pair of query.split('&')) {
-    const equals = pair.indexOf('=')
-    const name = equals === -1 ? pair : pair.slice(0, equals)
-    const value = equals === -1 ? '' : pair.slice(equals + 1)
-    if (
-      isSensitiveKey(name, rules?.keys) ||
-      redactText(value, rules) !== value
-    ) {
-      return false
-    }
+const redactRequestUrl = (given: string, rules?: RedactRules): string => {
+  const href = given.replace(IPV4_HOST_REGEX, `$<scheme>${URL_SAFE_REDACT}`)
+  if (!PLAIN_URL_REGEX.test(href)) {
+    return redactUrl(given, rules)
   }
-  return true
+  const isKept = (part: string): boolean => redactText(part, rules) === part
+  const [address = '', query = ''] = href.split('?')
+  const [host = '', ...path] = address.split('/').slice(2)
+  const isUnchanged =
+    [host.split(':')[0] ?? '', ...path].every(isKept) &&
+    query.split('&').every(pair => {
+      const [name = '', ...value] = pair.split('=')
+      return !isSensitiveKey(name, rules?.keys) && isKept(value.join('='))
+    })
+  return isUnchanged ? href : redactUrl(given, rules)
 }
 
+const QUERY_REGEX = /\?[^#]*/u
+// Starts at a separator: from every character of a long query without a value,
+// a search for one takes quadratic time.
+const QUERY_PAIR_REGEX =
+  /(?<separator>[?&])(?=(?<name>[^?&=]*))\k<name>=[^&]*/gu
+
 /**
- * Most request URLs have no userinfo, fragment, escape or path parameter. Such
- * a URL is a host, plain path segments and perhaps a plain query, so each is
- * checked as text and the URL is parsed only when one of them would change. A
- * server can hand over a request line it did not normalise, so only a URL that
- * parsing leaves as written takes this path.
+ * A URL without an address. The value of a query pair runs to the next `&`, as
+ * the parser reads it. A path that holds a parameter is redacted apart from the
+ * rest, so the masked parameter value cannot run on into it.
  */
-const redactSerializedUrl = (url: string, rules?: RedactRules): string => {
-  const [, secure, host, port, path, query] = PLAIN_URL_REGEX.exec(url) ?? []
-  const isPlain =
-    host !== undefined &&
-    path !== undefined &&
-    !path.includes(';') &&
-    isPortKept(port, secure === 's') &&
-    !REWRITTEN_HOST_REGEX.test(host) &&
-    !DOT_SEGMENT_REGEX.test(path)
-  if (!isPlain) {
-    return redactRequestUrl(url, rules)
-  }
-  for (const part of [host, ...path.split('/')]) {
-    if (redactText(part, rules) !== part) {
-      return redactRequestUrl(url, rules)
-    }
-  }
-  if (query !== undefined && !isQueryUnchanged(query, rules)) {
-    return redactRequestUrl(url, rules)
-  }
-  return url
+const redactRelativeUrl = (value: string, rules?: RedactRules): string => {
+  const url = maskPathParameters(value, rules?.keys).replace(
+    QUERY_REGEX,
+    query =>
+      query.replaceAll(
+        QUERY_PAIR_REGEX,
+        (pair, separator: string, name: string) =>
+          isSensitiveQueryName(name, rules?.keys)
+            ? `${separator}${name}=${URL_SAFE_REDACT}`
+            : pair
+      )
+  )
+  const [path = ''] = PATH_REGEX.exec(url) ?? []
+  return path.includes(';')
+    ? `${redactUrlText(path, rules)}${redactUrlText(url.slice(path.length), rules)}`
+    : redactUrlText(url, rules)
 }
 
 const URL_VALUED_HEADERS: ReadonlySet<string> = new Set([
@@ -1942,61 +1387,6 @@ const URL_VALUED_HEADERS: ReadonlySet<string> = new Set([
   'location',
   'referer'
 ])
-
-const normalizedHref = (value: string): string => {
-  try {
-    return new URL(value).href
-  } catch {
-    return value
-  }
-}
-
-const redactRelativeUrlQuery = (value: string, rules?: RedactRules): string => {
-  const hash = value.indexOf('#')
-  const queryEnd = hash === -1 ? value.length : hash
-  const question = value.indexOf('?')
-  if (question === -1 || question >= queryEnd) {
-    return redactUrlAuthoritySegment(value, rules)
-  }
-
-  const query = value
-    .slice(question + 1, queryEnd)
-    .split('&')
-    .map(pair => {
-      const equals = pair.indexOf('=')
-      if (equals === -1) {
-        return pair
-      }
-      const key = pair.slice(0, equals)
-      return isSensitiveQueryName(key, rules?.keys)
-        ? `${key}=${URL_SAFE_REDACT}`
-        : pair
-    })
-    .join('&')
-  return redactUrlAuthoritySegment(
-    `${value.slice(0, question + 1)}${query}${value.slice(queryEnd)}`,
-    rules
-  )
-}
-
-/**
- * A path that holds a parameter is redacted apart from its query and
- * fragment, so the masked parameter value cannot run on into them.
- */
-const redactRelativeUrl = (value: string, rules?: RedactRules): string => {
-  const pathEnd = value.search(PATH_END_REGEX)
-  const path = pathEnd === -1 ? value : value.slice(0, pathEnd)
-  if (!path.includes(';')) {
-    return redactRelativeUrlQuery(value, rules)
-  }
-  const redactedPath = redactUrlAuthoritySegment(
-    maskPathParametersInPath(path, rules?.keys),
-    rules
-  )
-  return pathEnd === -1
-    ? redactedPath
-    : `${redactedPath}${redactRelativeUrlQuery(value.slice(pathEnd), rules)}`
-}
 
 const redactHeaderValue = (
   name: string,
@@ -2006,8 +1396,8 @@ const redactHeaderValue = (
   if (isSensitiveKey(name, rules?.keys)) {
     return REDACTED_TEXT
   }
-  if (isTraceId(name, value)) {
-    return redactCallerPatterns(value, rules?.patterns)
+  if (isTraceId(readKeyName(name), value)) {
+    return maskPatterns(value, [], rules?.patterns)
   }
   if (!URL_VALUED_HEADERS.has(name.toLowerCase())) {
     return redactText(value, rules)
@@ -2015,10 +1405,10 @@ const redactHeaderValue = (
   if (!URL.canParse(value)) {
     return redactRelativeUrl(value, rules)
   }
-  const redacted = redactRequestUrl(value, rules)
-  // Keep the client's spelling when nothing was masked: serialising a URL
+  const redacted = redactUrl(value, rules)
+  // Keep the client's spelling when nothing was masked: serializing a URL
   // alone adds a trailing slash, and a changed header clones the request.
-  return redacted === normalizedHref(value) ? value : redacted
+  return redacted === new URL(value).href ? value : redacted
 }
 
 const redactHeaders = (headers: Headers, rules?: RedactRules): Headers => {
@@ -2029,51 +1419,8 @@ const redactHeaders = (headers: Headers, rules?: RedactRules): Headers => {
   return result
 }
 
-const MAX_DEPTH = 64
-/** Containers open on the walk. `redact` is synchronous, so one counter serves nested calls too. */
-let depth = 0
-
-const withReentrancyGuard = <T>(
-  obj: object,
-  inProgress: WeakSet<object>,
-  run: () => T
-): T => {
-  inProgress.add(obj)
-  depth += 1
-  try {
-    return run()
-  } finally {
-    depth -= 1
-    inProgress.delete(obj)
-  }
-}
-
-const UNREADABLE = Symbol('unreadable')
-
-const readToJson = (value: object): unknown => {
-  try {
-    const { toJSON } = value as { toJSON?: unknown }
-    return toJSON
-  } catch {
-    return UNREADABLE
-  }
-}
-
 const holdsNoSecret = (value: unknown): boolean =>
   value === null || value === undefined || typeof value === 'boolean'
-
-/**
- * A flag such as `hasPassword: true` keeps its type, so a boolean column in a
- * log backend stays a boolean. A name the caller listed in `redactKeys` is
- * masked whatever it holds: they asked for that field by name.
- */
-const masksKeyValue = (
-  key: string,
-  value: unknown,
-  rules?: RedactRules
-): boolean =>
-  isSensitiveKey(key, rules?.keys) &&
-  (!holdsNoSecret(value) || isListedKey(key, rules?.keys))
 
 const isAccessor = (record: object, key: string): boolean => {
   try {
@@ -2083,104 +1430,73 @@ const isAccessor = (record: object, key: string): boolean => {
   }
 }
 
-/**
- * A record is returned uncopied when nothing in it changes, so a sink reads a
- * getter again: one that gave `null` here could give a secret then.
- */
-const masksRecordValue = (
-  record: Record<string, unknown>,
-  key: string,
-  value: unknown,
-  rules?: RedactRules
-): boolean =>
-  masksKeyValue(key, value, rules) ||
-  (holdsNoSecret(value) &&
-    isSensitiveKey(key, rules?.keys) &&
-    isAccessor(record, key))
+const UNREADABLE = Symbol('unreadable')
+
+const readToJson = (value: object): unknown =>
+  readKey(value, 'toJSON', UNREADABLE)
+
+const callToJson = (value: object): unknown =>
+  readOrUnserializable(() => (value as { toJSON: () => unknown }).toJSON())
+
+const MAX_LISTED_ITEMS = 1024
 
 /**
- * The text in a String box, which the key walk would see as one record per
- * character, so no pattern would match while JSON writes the whole text.
- * Every String box has this own `length`; a class instance has none and an
- * array's is writable, so a tagged object is never probed or its tag read.
- * A Number or Boolean box is walked as a record and JSON writes its value.
+ * Whether `value` is a typed array that JSON writes as numbers. A field of its
+ * own would come after its items. Bun 1.3 takes half a second to list those of
+ * a megabyte, so a long one is not searched.
  */
-const unboxString = (value: object): string | undefined => {
-  let length: PropertyDescriptor | undefined
-  try {
-    length = Object.getOwnPropertyDescriptor(value, 'length')
-  } catch {
-    return undefined
+const holdsOnlyBytes = (value: object): boolean => {
+  if (!ArrayBuffer.isView(value)) {
+    return false
   }
-  if (
-    length === undefined ||
-    length.writable !== false ||
-    length.enumerable ||
-    length.configurable
-  ) {
-    return undefined
+  const toJSON = readToJson(value)
+  if (toJSON !== undefined) {
+    return toJSON === Buffer.prototype.toJSON
   }
-  try {
-    return String.prototype.valueOf.call(value)
-  } catch {
-    // A Proxy has no slot, yet its indices still spell out the text.
-    return readIndexedText(value, length.value)
+  if ((value as Uint8Array).length > MAX_LISTED_ITEMS) {
+    return true
   }
+  const last = Object.keys(value).at(-1)
+  return last === undefined || String(Number(last)) === last
 }
 
 /** Longer than any log string; a Proxy can claim any length at all. */
 const MAX_INDEXED_TEXT = 65_536
 
 /**
- * The text of `length` one-character indices, or `undefined` unless those
- * indices are the object's only own enumerable keys, as on a String box.
+ * The text in a String box, which the key walk would see as one record per
+ * character, so no pattern would match while JSON writes the whole text.
+ * Every String box has a fixed, hidden `length`; a class instance has none, so
+ * a tagged object is never probed or its tag read. A Number or Boolean box is
+ * walked as a record and JSON writes its value.
  */
-const readIndexedText = (
-  value: object,
-  length: unknown
-): string | undefined => {
-  // Empty, it holds nothing to mask, and stays a record as before.
-  if (
-    typeof length !== 'number' ||
-    !Number.isSafeInteger(length) ||
-    length < 1
-  ) {
+const unboxString = (value: object): string | undefined => {
+  const {
+    configurable,
+    enumerable,
+    value: length,
+    writable
+  } = Object.getOwnPropertyDescriptor(value, 'length') ?? { writable: true }
+  if (configurable || enumerable || writable || !Number.isSafeInteger(length)) {
     return undefined
   }
-  // A key walk would be as long, and would write the characters unmasked.
-  if (length > MAX_INDEXED_TEXT) {
-    return UNSERIALIZABLE_TEXT
-  }
-  const record = value as Record<number, unknown>
-  let text = ''
   try {
-    const keys = Object.keys(value)
-    if (keys.length !== length) {
-      return undefined
-    }
-    for (let index = 0; index < length; index += 1) {
-      const char = record[index]
-      if (
-        keys[index] !== String(index) ||
-        typeof char !== 'string' ||
-        char.length !== 1
-      ) {
-        return undefined
-      }
-      text += char
-    }
+    return String.prototype.valueOf.call(value)
   } catch {
-    return undefined
-  }
-  return text
-}
-
-/** A Proxy's `ownKeys` trap can throw; the fields read so far are kept. */
-const ownNamesOrNone = (value: object): string[] => {
-  try {
-    return Object.getOwnPropertyNames(value)
-  } catch {
-    return []
+    // A Proxy has no slot, yet its indices still spell out the text. Empty, it
+    // holds nothing to mask, and stays a record.
+    if (length > MAX_INDEXED_TEXT) {
+      return UNSERIALIZABLE_TEXT
+    }
+    const chars = Object.entries(value)
+    const isText =
+      length > 0 &&
+      chars.length === length &&
+      chars.every(
+        ([key, char], index) =>
+          key === String(index) && typeof char === 'string' && char.length === 1
+      )
+    return isText ? chars.map(([, char]) => char as string).join('') : undefined
   }
 }
 
@@ -2192,25 +1508,42 @@ const ownNamesOrNone = (value: object): string[] => {
 type Place = 'context' | 'error' | 'line'
 
 const CONTEXT_ERROR_KEYS: ReadonlySet<string> = new Set(['err', 'error'])
+/** `errors` is what an AggregateError holds, and `value` a thrown value that is not an error, written out. */
 const ERROR_TEXT_KEYS: ReadonlySet<string> = new Set([
   'cause',
-  // What an AggregateError holds.
   'errors',
   'message',
   'stack',
-  // A thrown value that is not an error, written out.
   'value'
 ])
 
-/** Whether a line has an error, thrown or in the context of a log call. */
-const carriesError = ({ context, error }: Record<string, unknown>): boolean => {
-  const fields = (context ?? {}) as Record<string, unknown>
-  return (
-    !holdsNoSecret(error) ||
-    !holdsNoSecret(fields.error) ||
-    !holdsNoSecret(fields.err) ||
-    Object.values(fields).some(value => value instanceof Error)
-  )
+/** What a sink reads of an error besides its name, message, stack and own fields. */
+const SINK_ERROR_KEYS = [
+  'cause',
+  'code',
+  'errors',
+  'fix',
+  'internal',
+  'link',
+  'status',
+  'why'
+]
+
+/** Whether a line has an error, thrown or in the context of a log call. One that cannot be read counts as an error. */
+const carriesError = (line: Record<string, unknown>): boolean => {
+  try {
+    const { context, error } = line
+    const fields = (context ?? {}) as Record<string, unknown>
+    return (
+      !(
+        holdsNoSecret(error) &&
+        holdsNoSecret(fields.error) &&
+        holdsNoSecret(fields.err)
+      ) || Object.values(fields).some(value => value instanceof Error)
+    )
+  } catch {
+    return true
+  }
 }
 
 const placeOfField = (
@@ -2218,390 +1551,387 @@ const placeOfField = (
   record: Record<string, unknown>,
   key: string
 ): Place | undefined => {
-  if (place === 'line') {
-    if (key === 'context') {
-      return 'context'
-    }
-    // The message of a line with an error quotes that error, after a label or
-    // in another form. One that cannot be read counts as an error.
-    return key === 'error' ||
-      (key === 'message' &&
-        readOrUnserializable(() => carriesError(record)) !== false)
-      ? 'error'
-      : undefined
+  if (place === 'line' && key === 'context') {
+    return 'context'
   }
   const isErrorText =
     (place === 'context' && CONTEXT_ERROR_KEYS.has(key)) ||
-    (place === 'error' && ERROR_TEXT_KEYS.has(key))
+    (place === 'error' && ERROR_TEXT_KEYS.has(key)) ||
+    (place === 'line' &&
+      (key === 'error' ||
+        // The message of a line with an error quotes that error, after a label
+        // or in another form.
+        (key === 'message' && carriesError(record))))
   return isErrorText ? 'error' : undefined
 }
 
-const walker = {
-  array: (
-    value: unknown[],
-    inProgress: WeakSet<object>,
-    rules?: RedactRules,
-    place?: Place
-  ): unknown[] => {
-    let result: unknown[] | undefined
+const MAX_DEPTH = 64
+/** Containers open on the walk. `redact` is synchronous, so one counter serves nested calls too. */
+let depth = 0
 
-    for (const [index, original] of value.entries()) {
-      const redacted = walker.value(original, inProgress, rules, place)
-      if (result === undefined && redacted !== original) {
-        result = value.slice(0, index)
-      }
-      result?.push(redacted)
+const FRAMES_START = '\n    at '
+const NAME_END = ': '
+/** A message such as `=abc` can be the value of the name before it. */
+const PAIR_VALUE_REGEX = /^\s*=/u
+/** Frames with nothing to mask, by length: comparing two texts is far cheaper than hashing one. */
+const cleanFrames = new Map<number, string>()
+const MAX_CLEAN_FRAMES = 256
+const MAX_CLEAN_LENGTH = 8192
+const PAIR_MARK_REGEX = /[="]/u
+
+/**
+ * The frames of a stack trace are the same for every error from one place in
+ * the code, and longer than the rest of its record, so clean ones are read
+ * once. Without a pair in them they are clean whatever the `redactKeys` are,
+ * but not whatever the patterns of the caller are.
+ */
+const redactFrames = (frames: string, rules?: RedactRules): string => {
+  if (rules?.patterns !== undefined) {
+    return redactErrorText(frames, rules)
+  }
+  if (cleanFrames.get(frames.length) === frames) {
+    return frames
+  }
+  const redacted = redactErrorText(frames, rules)
+  if (
+    frames.length <= MAX_CLEAN_LENGTH &&
+    redacted === frames &&
+    !PAIR_MARK_REGEX.test(frames)
+  ) {
+    if (cleanFrames.size >= MAX_CLEAN_FRAMES) {
+      cleanFrames.clear()
     }
+    cleanFrames.set(frames.length, copyText(frames))
+  }
+  return redacted
+}
 
-    return result ?? value
-  },
+/** One `redact` call: what is open on the way down, and the error messages read so far. */
+class Walk {
+  readonly #messages = new Map<string, string>()
+  readonly #open: object[] = []
+  readonly #rules: RedactRules | undefined
 
-  error: (
-    originalError: Error,
-    inProgress: WeakSet<object>,
-    rules?: RedactRules
-  ): Error & Record<string, unknown> => {
-    // Libraries set `message` to an object; sinks expect text.
-    const toText = (raw: unknown, place?: Place): string => {
-      const walked = walker.value(raw, inProgress, rules, place)
-      // A `toJSON` the walk leaves in place, as on a Date, writes new text.
-      return typeof walked === 'string'
-        ? walked
-        : redactText(stringifyForLog(walked), rules)
+  constructor(rules?: RedactRules) {
+    this.#rules = rules
+  }
+
+  value(value: unknown, place?: Place): unknown {
+    if (typeof value === 'string') {
+      return place === 'error'
+        ? this.#errorText(value)
+        : redactText(value, this.#rules)
     }
-    // Each read once: a getter may throw, or return something else next time.
-    const message = readOrUnserializable(() => originalError.message)
-    const name = readOrUnserializable(() => originalError.name)
-    const stack = readOrUnserializable(() => originalError.stack)
-    const proto = Object.getPrototypeOf(originalError) as object
-    const newError = Object.create(proto) as Error & Record<string, unknown>
-
-    // Defined, not assigned: `DOMException` and getter-only subclasses have
-    // accessor `name`/`message` on the prototype, and assigning through
-    // them throws in strict mode. Native errors keep all three non-enumerable.
-    const defineOwn = (key: string, value: unknown): void => {
-      Object.defineProperty(newError, key, {
-        configurable: true,
-        enumerable: false,
-        value,
-        writable: true
-      })
-    }
-    defineOwn('message', toText(message, 'error'))
-    defineOwn('name', name === undefined ? name : toText(name))
-    if (stack !== undefined) {
-      defineOwn('stack', toText(stack, 'error'))
-    }
-    if (originalError instanceof DOMException) {
-      // The copy has no DOMException internal slot, so the prototype's `code`
-      // getter would throw on it; the console tree reads `.code` on errors.
-      // A Proxy or an object made from the prototype has no slot either.
-      defineOwn(
-        'code',
-        readOrUnserializable(() => originalError.code)
-      )
-    }
-
-    // The copy keeps the class, so JSON would call the class's own method.
-    const toJSON = readToJson(originalError)
-    const hasToJson = typeof toJSON === 'function'
-    if (hasToJson) {
-      const plain = walker.toJson(
-        originalError as unknown as { toJSON: () => unknown },
-        inProgress,
-        rules,
-        'error'
-      )
-      defineOwn('toJSON', () => (plain === originalError ? newError : plain))
-    }
-
-    const errorRecord = originalError as unknown as Record<string, unknown>
-
-    for (const key of ownNamesOrNone(errorRecord)) {
-      if (
-        key === 'message' ||
-        key === 'name' ||
-        key === 'stack' ||
-        (hasToJson && key === 'toJSON')
-      ) {
-        continue
-      }
-
-      let descriptor: PropertyDescriptor | undefined
-      try {
-        descriptor = Object.getOwnPropertyDescriptor(errorRecord, key)
-      } catch {
-        descriptor = { enumerable: true, value: UNSERIALIZABLE_TEXT }
-      }
-      if (descriptor === undefined) {
-        continue
-      }
-
-      let current: unknown = descriptor.value
-      if (descriptor.get !== undefined || descriptor.set !== undefined) {
-        // Read once, on the original: the copy has no internal state for the
-        // getter to read, and what it returns is what a sink would write.
-        try {
-          current = descriptor.get?.call(originalError)
-        } catch {
-          current = UNSERIALIZABLE_TEXT
-        }
-      }
-
-      const redactedValue = masksKeyValue(key, current, rules)
-        ? REDACTED_TEXT
-        : walker.field(
-            key,
-            current,
-            inProgress,
-            rules,
-            ERROR_TEXT_KEYS.has(key) ? 'error' : undefined
-          )
-
-      Object.defineProperty(newError, key, {
-        configurable: descriptor.configurable,
-        enumerable: descriptor.enumerable,
-        value: redactedValue,
-        writable: descriptor.writable ?? descriptor.set !== undefined
-      })
-    }
-
-    return newError
-  },
-
-  field: (
-    key: unknown,
-    value: unknown,
-    inProgress: WeakSet<object>,
-    rules?: RedactRules,
-    place?: Place
-  ): unknown =>
-    isTraceId(key, value)
-      ? redactCallerPatterns(value, rules?.patterns)
-      : walker.value(value, inProgress, rules, place),
-
-  map: (
-    value: Map<unknown, unknown>,
-    inProgress: WeakSet<object>,
-    rules?: RedactRules
-  ): Map<unknown, unknown> => {
-    const result = new Map<unknown, unknown>()
-    for (const [key, entry] of value) {
-      const sensitive =
-        typeof key === 'string' && masksKeyValue(key, entry, rules)
-      result.set(
-        key,
-        sensitive ? REDACTED_TEXT : walker.field(key, entry, inProgress, rules)
-      )
-    }
-    return result
-  },
-
-  object: (
-    value: object,
-    inProgress: WeakSet<object>,
-    rules?: RedactRules,
-    place?: Place
-  ): unknown => {
-    if (value instanceof Date) {
+    if (
+      value === null ||
+      (typeof value !== 'object' &&
+        // JSON calls the `toJSON` of a function too.
+        (typeof value !== 'function' ||
+          typeof readToJson(value) !== 'function'))
+    ) {
       return value
     }
+    // A revoked Proxy, or one whose traps throw, fails the first type check.
+    try {
+      return value instanceof Date ? value : this.#object(value, place)
+    } catch {
+      return UNSERIALIZABLE_TEXT
+    }
+  }
 
-    if (inProgress.has(value)) {
+  /**
+   * A stack is read as its name, its message and its frames, so its message
+   * reads as it does on its own. A line of the message can read like a frame,
+   * so the frames begin where `message` ends. A private key, or a match of a
+   * pattern of the caller, can run from one part into the next, so then the
+   * stack is read as one text.
+   */
+  #stack(stack: unknown, message: unknown): unknown {
+    if (
+      typeof stack !== 'string' ||
+      typeof message !== 'string' ||
+      stack.includes(PEM_BEGIN) ||
+      PAIR_VALUE_REGEX.test(message)
+    ) {
+      return this.value(stack, 'error')
+    }
+    const nameEnd = stack.indexOf(NAME_END)
+    const messageAt =
+      nameEnd !== -1 && stack.startsWith(message, nameEnd + NAME_END.length)
+        ? nameEnd + NAME_END.length
+        : 0
+    const framesAt = messageAt + message.length
+    const isAcross = ([start, end]: Span): boolean =>
+      [messageAt, framesAt].some(edge => start < edge && edge < end)
+    if (
+      !stack.startsWith(message, messageAt) ||
+      !stack.startsWith(FRAMES_START, framesAt) ||
+      this.#rules?.patterns?.some(pattern =>
+        patternSpans(stack, pattern).some(isAcross)
+      )
+    ) {
+      return this.#errorText(stack)
+    }
+    const name = stack.slice(0, messageAt)
+    const frames = stack.slice(framesAt)
+    const redactedName = redactFrames(name, this.#rules)
+    const redacted = this.#errorText(message)
+    const redactedFrames = redactFrames(frames, this.#rules)
+    return redactedName === name &&
+      redacted === message &&
+      redactedFrames === frames
+      ? stack
+      : `${redactedName}${redacted}${redactedFrames}`
+  }
+
+  /** The message of an error is also in its stack, and often on the line, so it is read once. */
+  #errorText(text: string): string {
+    let redacted = this.#messages.get(text)
+    if (redacted === undefined) {
+      redacted = redactErrorText(text, this.#rules)
+      this.#messages.set(text, redacted)
+    }
+    return redacted
+  }
+
+  #object(value: object, place?: Place): unknown {
+    if (this.#open.includes(value)) {
       return CIRCULAR_TEXT
     }
-
     if (depth >= MAX_DEPTH) {
       return DEPTH_TEXT
     }
+    this.#open.push(value)
+    depth += 1
+    try {
+      return this.#contents(value, place)
+    } finally {
+      depth -= 1
+      this.#open.pop()
+    }
+  }
 
-    // These types expose their contents only through iteration or toJSON(),
-    // so the key walk below would return them unchanged.
+  /** `value` when it is of a class whose contents show only through iteration or `toJSON()`, so a key walk would return it unchanged. */
+  #collection(value: object): unknown {
     if (value instanceof Headers) {
-      return redactHeaders(value, rules)
+      return redactHeaders(value, this.#rules)
     }
-
     if (value instanceof URLSearchParams) {
-      return redactSearchParams(value, rules)
+      return redactSearchParams(value, this.#rules)
     }
-
     if (value instanceof URL) {
-      try {
-        return new URL(redactRequestUrl(value.href, rules))
-      } catch {
-        return REDACTED_TEXT
-      }
+      return new URL(redactUrl(value.href, this.#rules))
     }
-
     if (value instanceof Map) {
-      return withReentrancyGuard(value, inProgress, () =>
-        walker.map(value, inProgress, rules)
+      return new Map(
+        Array.from(value, ([key, entry]) => [key, this.#field(key, entry)])
       )
     }
-
     if (value instanceof Set) {
-      return withReentrancyGuard(value, inProgress, () =>
-        walker.set(value, inProgress, rules)
-      )
+      return new Set(Array.from(value, item => this.value(item)))
     }
-
     if (value instanceof Error) {
-      return withReentrancyGuard(value, inProgress, () =>
-        walker.error(value, inProgress, rules)
-      )
+      return this.#error(value)
     }
+    return holdsOnlyBytes(value) ? value : undefined
+  }
 
-    if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer) {
-      return value
+  #contents(value: object, place?: Place): unknown {
+    const prototype: unknown = Object.getPrototypeOf(value)
+    const isPlain =
+      prototype === Object.prototype || prototype === Array.prototype
+    const collection = isPlain ? undefined : this.#collection(value)
+    if (collection !== undefined) {
+      return collection
     }
-
     const toJSON = readToJson(value)
     if (toJSON === UNREADABLE) {
       return UNSERIALIZABLE_TEXT
     }
+    let keys: string[] | undefined
     if (typeof toJSON === 'function') {
-      return withReentrancyGuard(value, inProgress, () =>
-        walker.toJson(
-          value as { toJSON: () => unknown },
-          inProgress,
-          rules,
-          place
-        )
-      )
-    }
-
-    if (Array.isArray(value)) {
-      return withReentrancyGuard(value, inProgress, () =>
-        walker.array(value, inProgress, rules, place)
-      )
-    }
-
-    return withReentrancyGuard(value, inProgress, () =>
-      walker.record(value as Record<string, unknown>, inProgress, rules, place)
-    )
-  },
-
-  record: (
-    recordValue: Record<string, unknown>,
-    inProgress: WeakSet<object>,
-    rules?: RedactRules,
-    place?: Place
-  ): unknown => {
-    const boxed = unboxString(recordValue)
-    if (boxed !== undefined) {
-      return walker.value(boxed, inProgress, rules, place)
-    }
-    let keys: string[]
-    try {
-      keys = Object.keys(recordValue)
-    } catch {
-      return UNSERIALIZABLE_TEXT
-    }
-    let entries: [string, unknown][] | undefined
-
-    for (const [index, key] of keys.entries()) {
-      let original: unknown
-      let unreadable = false
-      try {
-        original = recordValue[key]
-      } catch {
-        unreadable = true
+      const plain = callToJson(value)
+      if (plain !== value) {
+        return this.value(plain, place)
       }
-      const sensitive = masksRecordValue(recordValue, key, original, rules)
-      let redacted: unknown = REDACTED_TEXT
-      if (unreadable) {
-        redacted = UNSERIALIZABLE_TEXT
-      } else if (!sensitive) {
-        redacted = walker.field(
-          key,
-          original,
-          inProgress,
-          rules,
-          placeOfField(place, recordValue, key)
-        )
-      }
-
-      if (
-        entries === undefined &&
-        (sensitive || unreadable || redacted !== original)
-      ) {
-        entries = keys
-          .slice(0, index)
-          .map((priorKey): [string, unknown] => [
-            priorKey,
-            recordValue[priorKey]
-          ])
-      }
-      entries?.push([key, redacted])
+      // A copy that kept it would write the original.
+      keys = Object.keys(value).filter(key => key !== 'toJSON')
     }
+    return Array.isArray(value)
+      ? this.#array(value, place)
+      : this.#record(value as Record<string, unknown>, place, keys)
+  }
 
-    return entries ? Object.fromEntries(entries) : recordValue
-  },
+  #array(list: unknown[], place?: Place): unknown[] {
+    let isChanged = false
+    const walked = Array.from(list, item => {
+      const redacted = this.value(item, place)
+      isChanged ||= redacted !== item
+      return redacted
+    })
+    return isChanged ? walked : list
+  }
 
-  set: (
-    value: Set<unknown>,
-    inProgress: WeakSet<object>,
-    rules?: RedactRules
-  ): Set<unknown> =>
-    new Set(Array.from(value, item => walker.value(item, inProgress, rules))),
-
-  toJson: (
-    value: { toJSON: () => unknown },
-    inProgress: WeakSet<object>,
-    rules?: RedactRules,
-    place?: Place
-  ): unknown => {
-    let plain: unknown
-    try {
-      plain = value.toJSON()
-    } catch {
-      return UNSERIALIZABLE_TEXT
-    }
-    const toJsonReturnedItself = plain === value
-    if (toJsonReturnedItself) {
-      if (value instanceof Error) {
-        // `walker.error` puts its own copy here, which holds the text a walk
-        // over the enumerable fields would miss.
-        return value
-      }
-      return walker.record(
-        value as unknown as Record<string, unknown>,
-        inProgress,
-        rules,
-        place
-      )
-    }
-    return walker.value(plain, inProgress, rules, place)
-  },
-
-  value: (
+  /** `message` is that of the error whose stack `value` is. */
+  #field(
+    key: unknown,
     value: unknown,
-    inProgress: WeakSet<object>,
-    rules?: RedactRules,
+    place?: Place,
+    message?: unknown
+  ): unknown {
+    if (typeof key === 'string') {
+      const name = readKeyName(key)
+      // A flag such as `hasPassword: true` keeps its type, so a boolean column
+      // in a log backend stays a boolean. A name listed in `redactKeys` is
+      // masked whatever it holds: the caller asked for that field by name.
+      if (
+        (name.isSensitive && !holdsNoSecret(value)) ||
+        isListed(name, this.#rules?.keys)
+      ) {
+        return REDACTED_TEXT
+      }
+      if (isTraceId(name, value)) {
+        return maskPatterns(value, [], this.#rules?.patterns)
+      }
+    }
+    return message === undefined
+      ? this.value(value, place)
+      : this.#stack(value, message)
+  }
+
+  #record(
+    record: Record<string, unknown>,
+    place?: Place,
+    keys = Object.keys(record)
+  ): unknown {
+    const boxed = unboxString(record)
+    if (boxed !== undefined) {
+      return this.value(boxed, place)
+    }
+    let isChanged = false
+    const copy: Record<string, unknown> = {}
+    for (const key of keys) {
+      const value = readKey(record, key, UNREADABLE)
+      const redacted =
+        value === UNREADABLE
+          ? UNSERIALIZABLE_TEXT
+          : this.#member(record, key, value, place)
+      isChanged ||= redacted !== value
+      defineField(copy, key, redacted)
+    }
+    return isChanged ? copy : record
+  }
+
+  /**
+   * A record is returned uncopied when nothing in it changes, so a sink reads a
+   * getter again: one that gave `null` here could give a secret then.
+   */
+  #member(
+    record: Record<string, unknown>,
+    key: string,
+    value: unknown,
     place?: Place
-  ): unknown => {
-    if (typeof value === 'string') {
-      return place === 'error'
-        ? redactErrorText(value, rules)
-        : redactText(value, rules)
-    }
+  ): unknown {
+    return holdsNoSecret(value) &&
+      readKeyName(key).isSensitive &&
+      isAccessor(record, key)
+      ? REDACTED_TEXT
+      : this.#field(
+          key,
+          value,
+          placeOfField(place, record, key),
+          place === 'error' && key === 'stack'
+            ? readKey(record, 'message')
+            : undefined
+        )
+  }
 
-    if (value === null || typeof value !== 'object') {
-      return value
+  #error(original: Error): Error {
+    const copy = Object.create(
+      Object.getPrototypeOf(original) as object
+    ) as Error
+    // Defined, not assigned: `DOMException` and getter-only subclasses have
+    // accessor `name`/`message` on the prototype, and assigning through
+    // them throws in strict mode. Native errors keep all three non-enumerable.
+    const define = (key: string, value: unknown, enumerable = false): void => {
+      Object.defineProperty(copy, key, {
+        configurable: true,
+        enumerable,
+        value,
+        writable: true
+      })
     }
+    // Libraries set `message` to an object; sinks expect text. A `toJSON` the
+    // walk leaves in place, as on a Date, writes new text.
+    const toText = (walked: unknown): string =>
+      typeof walked === 'string'
+        ? walked
+        : redactText(stringifyForLog(walked), this.#rules)
+    // Each read once, on the original: a getter may throw, or return something
+    // else next time, and the copy has no internal state for one to read.
+    const message = readKey(original, 'message')
+    const name = readKey(original, 'name')
+    const isReadable = canReadStack({ message, name })
+    const stack = isReadable ? readKey(original, 'stack') : undefined
+    define('message', toText(this.value(message, 'error')))
+    define('name', name === undefined ? name : toText(this.value(name)))
+    define(
+      'stack',
+      stack === undefined ? stack : toText(this.#stack(stack, message))
+    )
+    const isDefined = new Set(['message', 'name', 'stack'])
+    // The copy keeps the class, so JSON would call the class's own method.
+    if (typeof readToJson(original) === 'function') {
+      isDefined.add('toJSON')
+      const plain = callToJson(original)
+      const redacted = plain === original ? copy : this.value(plain, 'error')
+      define('toJSON', () => redacted)
+    }
+    // A getter of the class is not an own field, and would run on the copy.
+    const inherited = SINK_ERROR_KEYS.filter(
+      key => readOrUnserializable(() => key in original) === true
+    )
+    const own = namesOf(
+      original,
+      isReadable ? Object.getOwnPropertyNames : Object.keys
+    )
+    for (const key of new Set([...own, ...inherited])) {
+      if (!isDefined.has(key)) {
+        const place = ERROR_TEXT_KEYS.has(key) ? 'error' : undefined
+        define(
+          key,
+          this.#field(key, readKey(original, key), place),
+          isEnumerable(original, key)
+        )
+      }
+    }
+    return copy
+  }
+}
 
-    // A revoked Proxy, or one whose traps throw, fails the first type check.
-    try {
-      return walker.object(value, inProgress, rules, place)
-    } catch {
-      return UNSERIALIZABLE_TEXT
-    }
+/** A Proxy's `ownKeys` trap can throw; the fields read so far are kept. */
+const namesOf = (
+  value: object,
+  list: (value: object) => string[]
+): string[] => {
+  try {
+    return list(value)
+  } catch {
+    return []
+  }
+}
+
+const isEnumerable = (value: object, key: string): boolean => {
+  try {
+    return Object.prototype.propertyIsEnumerable.call(value, key)
+  } catch {
+    return false
   }
 }
 
 /** `value` is the data of one log line; the text of its error is read closer. */
 export const redact = <T>(value: T, rules?: RedactRules): T =>
-  walker.value(value, new WeakSet(), rules, 'line') as T
+  new Walk(rules).value(value, 'line') as T
 
 /** The part of a request the log sinks read. */
 export type LoggedRequest = Pick<Request, 'headers' | 'method' | 'url'>
@@ -2616,11 +1946,11 @@ export const redactRequest = (
   rules?: RedactRules
 ): LoggedRequest => {
   let headers: Headers | undefined
-  const path = jobPath(request)
-  const redactedPath =
-    path === undefined
+  const job = jobPath(request)
+  const redactedJob =
+    job === undefined
       ? undefined
-      : redactText(maskPathParametersInPath(path, rules?.keys), rules)
+      : redactText(maskPathParameters(job, rules?.keys), rules)
   const copy = {
     get headers() {
       headers ??= redactHeaders(request.headers, rules)
@@ -2628,9 +1958,9 @@ export const redactRequest = (
     },
     method: redactText(request.method, rules),
     url:
-      redactedPath === undefined
-        ? redactSerializedUrl(request.url, rules)
-        : jobUrl(redactedPath)
+      redactedJob === undefined
+        ? redactRequestUrl(request.url, rules)
+        : jobUrl(redactedJob)
   }
-  return redactedPath === undefined ? copy : markJobCopy(copy, redactedPath)
+  return redactedJob === undefined ? copy : markJobCopy(copy, redactedJob)
 }

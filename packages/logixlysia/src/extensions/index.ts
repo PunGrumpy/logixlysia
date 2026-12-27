@@ -1,20 +1,17 @@
 import type { Options } from '../interfaces'
-import { getLogixlysiaVersionLine, renderBanner } from './banner'
-
-const quietConsole = (config: Options['config']): boolean =>
-  config?.consoleFormat === 'json' ||
-  config?.useTransportsOnly === true ||
-  config?.disableInternalLogger === true
+import { renderBanner } from './banner'
 
 export const startServer = (
   server:
     | { port?: number; hostname?: string; protocol?: string | null }
     | undefined,
-  options: Options
+  { config }: Options
 ): void => {
-  const showStartupMessage =
-    options.config?.showStartupMessage ?? !quietConsole(options.config)
-  if (!showStartupMessage) {
+  const quiet =
+    config?.consoleFormat === 'json' ||
+    config?.useTransportsOnly === true ||
+    config?.disableInternalLogger === true
+  if (!(config?.showStartupMessage ?? !quiet)) {
     return
   }
 
@@ -27,13 +24,9 @@ export const startServer = (
     url = `${protocol}://${hostname}:${port}`
   }
 
-  const format = options.config?.startupMessageFormat ?? 'banner'
-  if (format === 'simple') {
+  if (config?.startupMessageFormat === 'simple') {
     console.log(url ? `🦊 Elysia is running at ${url}` : '🦊 Elysia is running')
-    return
+  } else {
+    console.log(renderBanner(url))
   }
-
-  console.log(
-    renderBanner(url ? `🦊  ${url}` : null, getLogixlysiaVersionLine())
-  )
 }

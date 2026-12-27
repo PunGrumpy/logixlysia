@@ -1,8 +1,5 @@
-import type {
-  Enricher,
-  EnricherFields,
-  EnricherResponseInput
-} from './types/enricher'
+import type { Enricher, EnricherFields } from './types/enricher'
+import { cutTo } from './utils/sanitize'
 
 export type {
   Enricher,
@@ -15,14 +12,16 @@ const HEX_RADIX = 16
 const MAX_TRACESTATE_LENGTH = 512
 
 // version-trace_id-parent_id-flags, with an optional tail for versions > 00.
+// The lookaheads refuse what the spec calls invalid: version ff, version 00
+// with a tail (it is 55 characters long), and an id that is all zeros.
 const TRACEPARENT =
-  /^(?<version>[\da-f]{2})-(?<traceId>[\da-f]{32})-(?<parentSpanId>[\da-f]{16})-(?<flags>[\da-f]{2})(?:-.+)?$/u
-const ZERO_TRACE_ID = '0'.repeat(32)
-const ZERO_SPAN_ID = '0'.repeat(16)
-const INVALID_VERSION = 'ff'
-const CURRENT_VERSION = '00'
-const VERSION_00_LENGTH =
-  `${CURRENT_VERSION}-${ZERO_TRACE_ID}-${ZERO_SPAN_ID}-00`.length
+  /^(?!ff|00.{54})[\da-f]{2}-(?!0{32})(?<traceId>[\da-f]{32})-(?!0{16})(?<parentSpanId>[\da-f]{16})-(?<flags>[\da-f]{2})(?:-.+)?$/u
+
+/** Drops the word at the cut, because no pattern masks a part of a secret. */
+const cutToWord = (text: string, length: number): string =>
+  text.length > length
+    ? cutTo(text, length).replace(/[\s,][^\s,]*$/u, '')
+    : text
 
 export interface TraceparentEnricherOptions {
   /**
@@ -56,57 +55,32 @@ export const traceparentEnricher = (
 
   return {
     request(request) {
-      const raw = request.headers.get(header)
-      if (!raw) {
+      const value = request.headers.get(header)?.trim()
+      const ids = value && TRACEPARENT.exec(value)?.groups
+      if (!ids) {
         return
       }
 
-      const value = raw.trim()
-      const match = TRACEPARENT.exec(value)
-      if (!match) {
-        return
-      }
-
-      const [, version, traceId, parentSpanId, flags] = match
-
-      if (
-        version === INVALID_VERSION ||
-        traceId === ZERO_TRACE_ID ||
-        parentSpanId === ZERO_SPAN_ID ||
-        (version === CURRENT_VERSION && value.length !== VERSION_00_LENGTH)
-      ) {
-        return
-      }
-
-      const fields: Record<string, unknown> = {
-        parent_span_id: parentSpanId,
-        trace_flags: flags,
-        trace_id: traceId,
+      const state = options.tracestate && request.headers.get('tracestate')
+      return {
+        parent_span_id: ids.parentSpanId,
+        trace_flags: ids.flags,
+        trace_id: ids.traceId,
         // `sampled` is the low bit of the flags byte, so an odd value is set.
-        trace_sampled: Number.parseInt(flags, HEX_RADIX) % 2 === 1
+        trace_sampled: Number.parseInt(ids.flags, HEX_RADIX) % 2 === 1,
+        ...(state && { tracestate: cutToWord(state, MAX_TRACESTATE_LENGTH) })
       }
-
-      if (options.tracestate) {
-        const state = request.headers.get('tracestate')
-        if (state) {
-          fields.tracestate = state.slice(0, MAX_TRACESTATE_LENGTH)
-        }
-      }
-
-      return fields
     }
   }
 }
 
-const BOT = /bot|crawl|spider|slurp|facebookexternalhit|preview|headless/iu
-const TABLET = /ipad|tablet|playbook|silk|kindle/iu
-const MOBILE = /mobi|iphone|ipod|windows phone/iu
-const ANDROID_BROWSER = /^mozilla\/.*android/iu
-
 const MAX_USER_AGENT_LENGTH = 512
 
-/** First match wins, so more specific engines are listed before their base. */
-const BROWSERS: readonly [name: string, pattern: RegExp][] = [
+/** The first match wins. */
+type Patterns = readonly [name: string, pattern: RegExp][]
+
+/** More specific engines are listed before their base. */
+const BROWSERS: Patterns = [
   ['Edge', /edg(?:a|ios)?\/(?<version>[\d.]+)/iu],
   ['Opera', /(?:opr|opios|opera)\/(?<version>[\d.]+)/iu],
   ['Samsung Internet', /samsungbrowser\/(?<version>[\d.]+)/iu],
@@ -115,7 +89,7 @@ const BROWSERS: readonly [name: string, pattern: RegExp][] = [
   ['Safari', /version\/(?<version>[\d.]+).*safari/iu]
 ]
 
-const OPERATING_SYSTEMS: readonly [name: string, pattern: RegExp][] = [
+const OPERATING_SYSTEMS: Patterns = [
   ['iOS', /iphone|ipad|ipod/iu],
   ['Android', /android/iu],
   ['ChromeOS', /\bcros\b/iu],
@@ -124,34 +98,25 @@ const OPERATING_SYSTEMS: readonly [name: string, pattern: RegExp][] = [
   ['Linux', /linux/iu]
 ]
 
-const matchName = (
-  candidates: readonly [string, RegExp][],
-  value: string
-): { name: string; version?: string } | undefined => {
-  for (const [name, pattern] of candidates) {
-    const match = pattern.exec(value)
-    if (match) {
-      return { name, version: match[1] }
-    }
-  }
-}
-
-const resolveDevice = (value: string, bot: boolean): string => {
-  if (bot) {
-    return 'bot'
-  }
-  if (TABLET.test(value)) {
-    return 'tablet'
-  }
-  if (MOBILE.test(value)) {
-    return 'mobile'
-  }
+const DEVICES: Patterns = [
+  ['bot', /bot|crawl|spider|slurp|facebookexternalhit|preview|headless/iu],
+  ['tablet', /ipad|tablet|playbook|silk|kindle/iu],
+  ['mobile', /mobi|iphone|ipod|windows phone/iu],
   // Chrome on Android sends "Mobile" only on phones, so the rest are tablets.
   // Native app clients (Dalvik, custom agents) follow no such rule.
-  if (ANDROID_BROWSER.test(value)) {
-    return 'tablet'
+  ['tablet', /^mozilla\/.*android/iu]
+]
+
+const nameOf = (patterns: Patterns, value: string): string | undefined =>
+  patterns.find(([, pattern]) => pattern.test(value))?.[0]
+
+const browserFields = (value: string): EnricherFields => {
+  for (const [browser, pattern] of BROWSERS) {
+    const match = pattern.exec(value)
+    if (match) {
+      return { browser, browserVersion: match[1] }
+    }
   }
-  return 'desktop'
 }
 
 /**
@@ -170,94 +135,94 @@ export const userAgentEnricher = (): Enricher => ({
     }
 
     const value = raw.slice(0, MAX_USER_AGENT_LENGTH)
-
-    const bot = BOT.test(value)
-    const browser = matchName(BROWSERS, value)
-    const os = matchName(OPERATING_SYSTEMS, value)
+    const device = nameOf(DEVICES, value) ?? 'desktop'
+    const os = nameOf(OPERATING_SYSTEMS, value)
 
     return {
       ua: {
-        bot,
-        ...(browser ? { browser: browser.name } : {}),
-        ...(browser?.version ? { browserVersion: browser.version } : {}),
-        device: resolveDevice(value, bot),
-        ...(os ? { os: os.name } : {})
+        bot: device === 'bot',
+        ...browserFields(value),
+        device,
+        ...(os && { os })
       }
     }
   }
 })
 
-const GEO_HEADERS: readonly [field: string, headers: readonly string[]][] = [
-  ['city', ['x-vercel-ip-city', 'cf-ipcity']],
-  ['country', ['x-vercel-ip-country', 'cf-ipcountry']],
-  ['region', ['x-vercel-ip-country-region', 'cf-region-code', 'cf-region']],
-  ['timezone', ['x-vercel-ip-timezone', 'cf-timezone']]
-]
-
-const GEO_NUMERIC_HEADERS: readonly [
-  field: string,
-  headers: readonly string[],
-  range: readonly [number, number]
-][] = [
-  ['latitude', ['x-vercel-ip-latitude', 'cf-iplatitude'], [-90, 90]],
-  ['longitude', ['x-vercel-ip-longitude', 'cf-iplongitude'], [-180, 180]]
-]
-
-const NETLIFY_GEO_HEADER = 'x-nf-geo'
 const GEO_STRING_MAX = 128
 const GEO_RAW_HEADER_MAX = 2048
 const GEO_CODE_REGEX = /^[A-Za-z0-9-]{1,10}$/u
-
-const firstHeader = (
-  request: Request,
-  headers: readonly string[]
-): string | undefined => {
-  for (const header of headers) {
-    const value = request.headers.get(header)
-    if (value) {
-      return value
-    }
-  }
-}
-
 const HIGH_BYTE = /[\u{80}-\u{FF}]/u
 const ABOVE_ONE_BYTE = /[\u{100}-\u{10FFFF}]/u
-const LAST_SINGLE_UNIT_CODE_POINT = 0xff_ff
+
+/** Reads text that holds one byte per character as UTF-8, and throws when it is not. */
+const decodeBytes = (binary: string): string =>
+  new TextDecoder('utf-8', { fatal: true }).decode(
+    Uint8Array.from(binary, char => char.codePointAt(0) ?? 0)
+  )
+
+const tryDecode = (
+  decode: (value: string) => string,
+  value: string
+): string => {
+  try {
+    return decode(value)
+  } catch {
+    return value
+  }
+}
 
 /**
- * A server hands each byte of a header over as one character, so a value sent
- * as raw UTF-8 reads `SÃ£o Paulo` until its bytes are decoded.
+ * Vercel percent-encodes a city name and Cloudflare sends it as raw UTF-8. A
+ * server hands each byte of a header over as one character, so the second
+ * reads `SÃ£o Paulo` until its bytes are decoded.
  */
-const decodeRawUtf8 = (value: string): string => {
-  if (!HIGH_BYTE.test(value) || ABOVE_ONE_BYTE.test(value)) {
-    return value
+const headerText = (value: string | null): string | undefined => {
+  if (!value) {
+    return
   }
-  try {
-    const bytes = Uint8Array.from(value, char => char.codePointAt(0) ?? 0)
-    return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
-  } catch {
-    return value
-  }
+  const isRaw = HIGH_BYTE.test(value) && !ABOVE_ONE_BYTE.test(value)
+  const text = isRaw ? tryDecode(decodeBytes, value) : value
+  return cutToWord(tryDecode(decodeURIComponent, text), GEO_STRING_MAX)
 }
 
-const decodePercent = (value: string): string => {
-  try {
-    return decodeURIComponent(value)
-  } catch {
-    return value
+const headerNumber = (value: string | null): number | undefined =>
+  value ? Number(value) : undefined
+
+const geoText = (value: unknown): string | undefined =>
+  typeof value === 'string' ? cutToWord(value, GEO_STRING_MAX) : undefined
+
+const geoCode = (value: unknown): string | undefined =>
+  typeof value === 'string' && GEO_CODE_REGEX.test(value) ? value : undefined
+
+const degrees =
+  (limit: number) =>
+  (value: unknown): number | undefined =>
+    typeof value === 'number' && Math.abs(value) <= limit ? value : undefined
+
+/** What each field has to be, in the order a line shows them. */
+const GEO_FIELDS: readonly [
+  field: string,
+  read: (value: unknown) => number | string | undefined
+][] = [
+  ['city', geoText],
+  ['country', geoCode],
+  ['region', geoCode],
+  ['timezone', geoText],
+  ['latitude', degrees(90)],
+  ['longitude', degrees(180)]
+]
+
+const geoFields = (values: Record<string, unknown>): EnricherFields => {
+  const geo: Record<string, unknown> = {}
+  for (const [field, read] of GEO_FIELDS) {
+    const value = read(values[field])
+    if (value !== undefined) {
+      geo[field] = value
+    }
   }
+  return Object.keys(geo).length > 0 ? { geo } : undefined
 }
-
-/** Cloudflare sends city names as raw UTF-8 and Vercel percent-encodes them. */
-const decodeHeaderValue = (value: string): string => {
-  const text = decodePercent(decodeRawUtf8(value))
-  const last = GEO_STRING_MAX - 1
-  const splitsPair = (text.codePointAt(last) ?? 0) > LAST_SINGLE_UNIT_CODE_POINT
-  return text.slice(0, splitsPair ? last : GEO_STRING_MAX)
-}
-
-const isInRange = (value: number, min: number, max: number): boolean =>
-  value >= min && value <= max
 
 interface NetlifyGeo {
   city?: string
@@ -268,93 +233,23 @@ interface NetlifyGeo {
   timezone?: string
 }
 
-const geoText = (value: unknown): string | undefined =>
-  typeof value === 'string' && value.length > 0
-    ? value.slice(0, GEO_STRING_MAX)
-    : undefined
-
-const geoCode = (value: unknown): string | undefined =>
-  typeof value === 'string' && GEO_CODE_REGEX.test(value) ? value : undefined
-
-const readNetlifyGeo = (
-  request: Request
-): Record<string, unknown> | undefined => {
-  const raw = request.headers.get(NETLIFY_GEO_HEADER)
+const readNetlifyGeo = (raw: string | null): EnricherFields => {
   if (!raw || raw.length > GEO_RAW_HEADER_MAX) {
     return
   }
-
-  let parsed: unknown
   try {
-    const bytes = Uint8Array.from(atob(raw), char => char.codePointAt(0) ?? 0)
-    parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
+    const { city, country, latitude, longitude, subdivision, timezone } =
+      JSON.parse(decodeBytes(atob(raw))) as NetlifyGeo
+    return geoFields({
+      city: city || undefined,
+      country: country?.code,
+      latitude,
+      longitude,
+      region: subdivision?.code,
+      timezone: timezone || undefined
+    })
   } catch {
-    return
-  }
-
-  if (parsed === null || typeof parsed !== 'object') {
-    return
-  }
-
-  const data = parsed as NetlifyGeo
-  const geo: Record<string, unknown> = {}
-  const city = geoText(data.city)
-  if (city !== undefined) {
-    geo.city = city
-  }
-  const country = geoCode(data.country?.code)
-  if (country !== undefined) {
-    geo.country = country
-  }
-  const region = geoCode(data.subdivision?.code)
-  if (region !== undefined) {
-    geo.region = region
-  }
-  const timezone = geoText(data.timezone)
-  if (timezone !== undefined) {
-    geo.timezone = timezone
-  }
-  if (typeof data.latitude === 'number' && isInRange(data.latitude, -90, 90)) {
-    geo.latitude = data.latitude
-  }
-  if (
-    typeof data.longitude === 'number' &&
-    isInRange(data.longitude, -180, 180)
-  ) {
-    geo.longitude = data.longitude
-  }
-
-  return Object.keys(geo).length > 0 ? geo : undefined
-}
-
-const GEO_CODE_FIELDS = new Set(['country', 'region'])
-
-const readGeoStringFields = (
-  request: Request,
-  geo: Record<string, unknown>
-): void => {
-  for (const [field, headers] of GEO_HEADERS) {
-    const value = firstHeader(request, headers)
-    if (!value) {
-      continue
-    }
-    const decoded = decodeHeaderValue(value)
-    if (!GEO_CODE_FIELDS.has(field) || GEO_CODE_REGEX.test(decoded)) {
-      geo[field] = decoded
-    }
-  }
-}
-
-const readGeoNumericFields = (
-  request: Request,
-  geo: Record<string, unknown>
-): void => {
-  for (const [field, headers, [min, max]] of GEO_NUMERIC_HEADERS) {
-    const value = firstHeader(request, headers)
-    const parsed = value === undefined ? Number.NaN : Number(value)
-    if (Number.isFinite(parsed) && isInRange(parsed, min, max)) {
-      geo[field] = parsed
-    }
+    // Not base64, UTF-8 or a JSON object, so it is not Netlify's.
   }
 }
 
@@ -371,41 +266,40 @@ const readGeoNumericFields = (
  * edge.
  */
 export const geoEnricher = (): Enricher => ({
-  request(request) {
-    const geo: Record<string, unknown> = {}
-
-    readGeoStringFields(request, geo)
-    readGeoNumericFields(request, geo)
-
-    if (Object.keys(geo).length > 0) {
-      return { geo }
-    }
-
-    const netlify = readNetlifyGeo(request)
-    return netlify ? { geo: netlify } : undefined
-  }
+  request: ({ headers }) =>
+    geoFields({
+      city: headerText(
+        headers.get('x-vercel-ip-city') || headers.get('cf-ipcity')
+      ),
+      country: headerText(
+        headers.get('x-vercel-ip-country') || headers.get('cf-ipcountry')
+      ),
+      latitude: headerNumber(
+        headers.get('x-vercel-ip-latitude') || headers.get('cf-iplatitude')
+      ),
+      longitude: headerNumber(
+        headers.get('x-vercel-ip-longitude') || headers.get('cf-iplongitude')
+      ),
+      region: headerText(
+        headers.get('x-vercel-ip-country-region') ||
+          headers.get('cf-region-code') ||
+          headers.get('cf-region')
+      ),
+      timezone: headerText(
+        headers.get('x-vercel-ip-timezone') || headers.get('cf-timezone')
+      )
+    }) ?? readNetlifyGeo(headers.get('x-nf-geo'))
 })
 
-const readContentLength = (value: unknown): number | undefined => {
-  if (typeof value === 'number' && Number.isFinite(value) && value >= 0) {
-    return value
-  }
-  if (typeof value !== 'string' || value.length === 0) {
-    return
-  }
-  const parsed = Number(value)
-  return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined
-}
-
-const findHeader = (
-  headers: Record<string, unknown>,
-  name: string
-): unknown => {
-  for (const [key, value] of Object.entries(headers)) {
-    if (key.toLowerCase() === name) {
-      return value
-    }
-  }
+const sizeField = (
+  field: 'requestBytes' | 'responseBytes',
+  length: unknown
+): EnricherFields => {
+  const bytes =
+    typeof length === 'string' && length !== '' ? Number(length) : length
+  return typeof bytes === 'number' && Number.isFinite(bytes) && bytes >= 0
+    ? { [field]: bytes }
+    : undefined
 }
 
 /**
@@ -416,13 +310,13 @@ const findHeader = (
  * `content-length`, so `responseBytes` is omitted rather than guessed.
  */
 export const sizeEnricher = (): Enricher => ({
-  request(request): EnricherFields {
-    const bytes = readContentLength(request.headers.get('content-length'))
-    return bytes === undefined ? undefined : { requestBytes: bytes }
-  },
-  response(input: EnricherResponseInput): EnricherFields {
-    const bytes = readContentLength(findHeader(input.headers, 'content-length'))
-    return bytes === undefined ? undefined : { responseBytes: bytes }
+  request: request =>
+    sizeField('requestBytes', request.headers.get('content-length')),
+  response: ({ headers }) => {
+    const header = Object.entries(headers).find(
+      ([name]) => name.toLowerCase() === 'content-length'
+    )
+    return sizeField('responseBytes', header?.[1])
   }
 })
 
@@ -469,15 +363,6 @@ const DEPLOYMENT_VARIABLES: readonly [
   ['version', ['APP_VERSION']]
 ]
 
-const firstEnv = (variables: readonly string[]): string | undefined => {
-  for (const variable of variables) {
-    const value = process.env[variable]
-    if (value) {
-      return value
-    }
-  }
-}
-
 /**
  * Says which deploy served a request: adds a `deployment` object with
  * `environment`, `version`, `commit`, and `region`, leaving out whatever is
@@ -495,7 +380,8 @@ export const deploymentEnricher = (
 ): Enricher => {
   const deployment: Partial<Record<DeploymentField, string>> = {}
   for (const [field, variables] of DEPLOYMENT_VARIABLES) {
-    const value = options[field] || firstEnv(variables)
+    const value =
+      options[field] || variables.map(name => process.env[name]).find(Boolean)
     if (value) {
       deployment[field] = value
     }
@@ -503,8 +389,6 @@ export const deploymentEnricher = (
   const isEmpty = Object.keys(deployment).length === 0
 
   return {
-    request(): EnricherFields {
-      return isEmpty ? undefined : { deployment: { ...deployment } }
-    }
+    request: () => (isEmpty ? undefined : { deployment: { ...deployment } })
   }
 }

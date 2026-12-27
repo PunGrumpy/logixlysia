@@ -1,31 +1,16 @@
 import type { RequestContextStore } from '../context/request-context'
-import { asStatusResponse, levelForStatus } from '../helpers/status'
+import {
+  asStatusResponse,
+  errorStatus,
+  levelForStatus
+} from '../helpers/status'
 import type { Options, RequestInfo, StoreData } from '../interfaces'
 import type { SamplingRuntime } from '../sampling'
 import { normalizeLoggedError } from '../utils/error'
+import { reportFormatError } from '../utils/report'
 import type { FormatContext } from './create-logger'
-import { emit, isSuppressed, reportFormatError } from './emit'
+import { emit, isSuppressed } from './emit'
 import type { Sinks } from './emit'
-
-const ownStatus = (value: unknown): number | undefined => {
-  try {
-    const status =
-      typeof value === 'object' && value !== null && 'status' in value
-        ? value.status
-        : undefined
-    return typeof status === 'number' ? status : undefined
-  } catch {
-    // A thrown value that cannot be read has no status of its own.
-  }
-}
-
-export const errorStatus = (error: unknown): number => {
-  const statusResponse = asStatusResponse(error)
-  if (statusResponse) {
-    return statusResponse.code
-  }
-  return ownStatus(error) ?? 500
-}
 
 export const handleHttpError = (
   request: RequestInfo,
@@ -54,12 +39,9 @@ export const handleHttpError = (
       config?.logErrorPayload === true,
       config?.autoRedact === true
     )
-
-    const data: Record<string, unknown> = { error: safeError, message, status }
-
     emit({
       contextStore,
-      data,
+      data: { error: safeError, message, status },
       formatContext,
       level,
       options,

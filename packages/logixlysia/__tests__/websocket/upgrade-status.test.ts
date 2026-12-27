@@ -1,8 +1,10 @@
 import { describe, expect, mock, test } from 'bun:test'
 import { Elysia } from 'elysia'
+import type { AnyElysia } from 'elysia'
 import { logixlysia } from '../../src'
 import { awaitOpen } from '../_helpers/await-open'
 import { websocketCapability } from '../_helpers/elysia'
+import { layouts } from '../_helpers/layouts'
 import { waitFor } from '../_helpers/wait-for'
 
 interface LineMeta {
@@ -154,6 +156,93 @@ describe('the HTTP line of a WebSocket upgrade', () => {
       await app.stop()
     }
   })
+
+  test('an app that calls server.upgrade() itself gets its answer', async () => {
+    const transport = createTransport()
+    const answers: unknown[] = []
+    const app = new Elysia()
+      .use(websocketCapability())
+      .use(loggerFor(transport))
+      .use(loggerFor(transport))
+      .ws('/ws', echo)
+      .get('/own', ({ request, server }) => {
+        const upgraded = server?.upgrade(request, { data: {} })
+        answers.push(upgraded)
+        return upgraded ? undefined : 'refused'
+      })
+      .listen(0)
+
+    try {
+      await openAndClose(portOf(app), '/own')
+      const response = await fetch(`http://localhost:${portOf(app)}/own`)
+
+      expect(await response.text()).toBe('refused')
+      expect(answers).toEqual([true, false])
+      await waitFor(() => getLines(transport, '/own').length > 1)
+      const lines = getLines(transport, '/own')
+      expect(lines.map(call => (call[2] as LineMeta).status)).toEqual([
+        101, 200
+      ])
+    } finally {
+      await app.stop()
+    }
+  })
+
+  test('an app that upgrades in a hook before the plugin gets its answer', async () => {
+    const transport = createTransport()
+    const answers: unknown[] = []
+    const app: AnyElysia = new Elysia({ aot: false })
+      .use(websocketCapability())
+      .onRequest(({ request }) => {
+        answers.push(app.server?.upgrade(request, { data: {} }))
+        return 'upgraded'
+      })
+      .use(loggerFor(transport))
+      .ws('/ws', echo)
+      .listen(0)
+
+    try {
+      await openAndClose(portOf(app), '/ws')
+      const { meta } = await waitForLine(transport, '/ws')
+
+      expect(answers).toEqual([true])
+      expect(meta.status).toBe(101)
+    } finally {
+      await app.stop()
+    }
+  })
+
+  test.each(layouts)(
+    'an app that hands the request to another one that upgrades it: %s',
+    async (_layout, build) => {
+      const inner = createTransport()
+      const outer = createTransport()
+      const upgrading = build({
+        before: app => app,
+        plugin: () => loggerFor(inner),
+        routes: routed =>
+          routed.get('/ws', ({ request }) => {
+            app.server?.upgrade(request, { data: {} })
+          })
+      })
+      const app: AnyElysia = new Elysia()
+        .use(websocketCapability())
+        .use(loggerFor(outer))
+        .ws('/other', echo)
+        .get('/ws', ({ request }) => upgrading.handle(request))
+        .listen(0)
+
+      try {
+        await openAndClose(portOf(app), '/ws')
+        const lines = await Promise.all(
+          [inner, outer].map(transport => waitForLine(transport, '/ws'))
+        )
+        expect(lines.map(({ meta }) => meta.status)).toEqual([101, 101])
+      } finally {
+        await app.stop()
+      }
+    }
+  )
 
   test('two apps in one process each see their own upgrades', async () => {
     const first = createTransport()

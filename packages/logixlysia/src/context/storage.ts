@@ -56,36 +56,17 @@ export const noopRequestLogger: RequestScopedLogger = {
   mergeContext: writeNothing,
   warn: writeNothing
 }
-Object.defineProperty(noopRequestLogger, WRITES_NOTHING, {
-  enumerable: false,
-  value: true
-})
+Object.defineProperty(noopRequestLogger, WRITES_NOTHING, { value: true })
 
-let storageEnabled = false
-let storageDisabled = false
-let warnedAboutFallback = false
+/** Due while every plugin instance keeps its loggers out of the storage, and until the first call. */
+let fallbackWarning: 'due' | 'off' | undefined
 
 export const recordStorageMode = (enabled: boolean): void => {
   if (enabled) {
-    storageEnabled = true
+    fallbackWarning = 'off'
   } else {
-    storageDisabled = true
+    fallbackWarning ??= 'due'
   }
-}
-
-const warnOnceAboutFallback = (): void => {
-  const lostContextForSure = storageDisabled && !storageEnabled
-  if (
-    warnedAboutFallback ||
-    !lostContextForSure ||
-    process.env.NODE_ENV === 'production'
-  ) {
-    return
-  }
-  warnedAboutFallback = true
-  console.warn(
-    '[logixlysia] useLogger() returned a logger that writes nothing, so request context is lost. Set `useAsyncLocalStorage: true` in the plugin config to get the request logger.'
-  )
 }
 
 /**
@@ -98,8 +79,15 @@ export const useLogger = <
   TFields extends object = LogFields
 >(): RequestScopedLogger<TFields> => {
   const store = loggerStorage.getStore()
-  if (!store) {
-    warnOnceAboutFallback()
+  if (!store && fallbackWarning === 'due') {
+    fallbackWarning = 'off'
+    // The bundler replaces `process.env.NODE_ENV` with that of the build.
+    const { NODE_ENV } = process.env
+    if (NODE_ENV !== 'production') {
+      console.warn(
+        '[logixlysia] useLogger() returned a logger that writes nothing, so request context is lost. Set `useAsyncLocalStorage: true` in the plugin config to get the request logger.'
+      )
+    }
   }
   return (store ?? noopRequestLogger) as RequestScopedLogger<TFields>
 }

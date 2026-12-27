@@ -1,78 +1,52 @@
+import { isRecord } from '../utils/is-record'
 import { isSensitiveKey, REDACTED_TEXT, redactString } from '../utils/redact'
 
-type Entry = [key: string, value: unknown, descriptor: PropertyDescriptor]
-type Carried = [key: string | symbol, descriptor: PropertyDescriptor]
-
-interface Plain {
-  /** Own properties JSON does not print, copied as they are. */
-  carried: Carried[]
-  /** Own properties JSON prints: enumerable string keys, or an array's elements. */
-  entries: Entry[]
-  /** An array's length, `undefined` for an object. */
-  length: number | undefined
-  nullPrototype: boolean
+/** The copy of one plain object, before the fields JSON prints are set. */
+interface Draft {
+  copy: object
+  /** Enumerable string keys, or an array's elements. */
+  printed: [key: string, field: PropertyDescriptor][]
 }
 
-const isObject = (value: unknown): value is object =>
-  typeof value === 'object' && value !== null
-
-// Everything the walk needs from one object, read once and from property
-// descriptors so that no getter runs. `undefined` means the value is not
-// plain data: it has another prototype, an accessor property, or a `toJSON`
-// that decides what is printed.
-const readPlain = (value: object): Plain | undefined => {
+// Reads property descriptors, so that no getter runs. `undefined` means the
+// value is not plain data: it has another prototype, an accessor property, or
+// a `toJSON` that decides what is printed.
+const draftOf = (value: object): Draft | undefined => {
   try {
     const isArray = Array.isArray(value)
-    const proto: unknown = Object.getPrototypeOf(value)
-    const plain = isArray
-      ? proto === Array.prototype
-      : proto === Object.prototype || proto === null
-    if (!plain) {
+    const prototype: object | null = Object.getPrototypeOf(value)
+    const isPlain = isArray
+      ? prototype === Array.prototype
+      : prototype === Object.prototype || prototype === null
+    if (!isPlain) {
       return
     }
-    const entries: Entry[] = []
-    const carried: Carried[] = []
-    let length: number | undefined
+    const copy: object = isArray ? [] : Object.create(prototype)
+    const printed: Draft['printed'] = []
     // An array lists its elements first, then `length`, then anything else.
-    let inElements = isArray
+    let isElement = isArray
     for (const key of Reflect.ownKeys(value)) {
-      const descriptor = Object.getOwnPropertyDescriptor(value, key)
-      if (descriptor === undefined) {
+      const field = Object.getOwnPropertyDescriptor(value, key)
+      if (field === undefined) {
         continue
       }
-      if (!('value' in descriptor)) {
+      if (
+        !('value' in field) ||
+        (key === 'toJSON' && typeof field.value === 'function')
+      ) {
         return
       }
-      if (key === 'toJSON' && typeof descriptor.value === 'function') {
-        return
-      }
-      if (isArray && key === 'length') {
-        length = descriptor.value as number
-        inElements = false
-        continue
-      }
-      const printed =
-        typeof key === 'string' &&
-        (isArray ? inElements : descriptor.enumerable === true)
-      if (printed) {
-        entries.push([key, descriptor.value, descriptor])
+      isElement &&= key !== 'length'
+      if (typeof key === 'string' && (isArray ? isElement : field.enumerable)) {
+        printed.push([key, field])
       } else {
-        carried.push([key, descriptor])
+        Object.defineProperty(copy, key, field)
       }
     }
-    return { carried, entries, length, nullPrototype: proto === null }
+    return { copy, printed }
   } catch {
     // A Proxy can refuse to be inspected.
   }
-}
-
-const emptyLike = (plain: Plain): object => {
-  if (plain.length !== undefined) {
-    const copy: unknown[] = []
-    copy.length = plain.length
-    return copy
-  }
-  return plain.nullPrototype ? Object.create(null) : {}
 }
 
 const isUrl = (value: object): value is URL => {
@@ -90,7 +64,10 @@ const isUrl = (value: object): value is URL => {
  * copy. No path reaches into the text either, so it is masked here. JSON
  * calls `toJSON` as it would the URL's own, which an app can replace.
  */
-const printedUrl = (url: URL, extraKeys: MaskWalk['extraKeys']): object => ({
+const printedUrl = (
+  url: URL,
+  extraKeys: readonly string[] | undefined
+): object => ({
   toJSON: (key: string): unknown => {
     const text: unknown = (url.toJSON as (key: string) => unknown)(key)
     return typeof text === 'string'
@@ -99,88 +76,56 @@ const printedUrl = (url: URL, extraKeys: MaskWalk['extraKeys']): object => ({
   }
 })
 
-interface MaskWalk {
-  extraKeys: readonly string[] | undefined
-  inner: object | undefined
+// A draft for the logged object and for every plain object under it, whose
+// fields already hold what is printed. `undefined` when nothing is masked.
+const maskedDrafts = (
+  logged: object,
+  top: Draft,
+  extraKeys: readonly string[] | undefined,
   isSerialized: (key: string) => boolean
-  logged: object
-}
-
-const nodeOf = (walk: MaskWalk, value: object): object =>
-  value === walk.logged && walk.inner !== undefined ? walk.inner : value
-
-const isSkipped = (walk: MaskWalk, owner: object, key: string): boolean =>
-  owner === walk.logged && walk.isSerialized(key)
-
-const isSensitive = (walk: MaskWalk, node: Plain, key: string): boolean =>
-  node.length === undefined && isSensitiveKey(key, walk.extraKeys)
-
-// Each object is read once, so a cycle or a value shared by many parents
-// costs no more than the number of objects. `undefined` when nothing under
-// the logged object holds a printed sensitive key or a URL.
-const collectPlain = (
-  walk: MaskWalk,
-  root: Plain
-): Map<object, Plain> | undefined => {
-  const plain = new Map<object, Plain>([[walk.logged, root]])
-  const opaque = new Set<object>()
-  const pending: object[] = [walk.logged]
-  let found = false
-  for (let owner = pending.pop(); owner !== undefined; owner = pending.pop()) {
-    const node = plain.get(owner) as Plain
-    for (const [key, value] of node.entries) {
-      if (isSkipped(walk, owner, key)) {
-        continue
-      }
-      if (isSensitive(walk, node, key)) {
-        found ||= value !== undefined
-        continue
-      }
-      if (!isObject(value)) {
-        continue
-      }
-      const target = nodeOf(walk, value)
-      if (plain.has(target) || opaque.has(target)) {
-        continue
-      }
-      const read = target === walk.inner ? root : readPlain(value)
-      if (read === undefined) {
-        opaque.add(target)
-        found ||= isUrl(value)
-        continue
-      }
-      plain.set(target, read)
-      pending.push(target)
-    }
-  }
-  return found ? plain : undefined
-}
-
-const maskedCopies = (walk: MaskWalk, plain: Map<object, Plain>): unknown => {
+): Draft[] | undefined => {
+  const drafts = [top]
+  // One copy per object, so a cycle or a value shared by many parents costs
+  // no more than the number of objects.
   const copies = new Map<object, object>()
-  for (const [source, node] of plain) {
-    copies.set(source, emptyLike(node))
+  // Seen from inside itself the logged object is not at the top level, where
+  // no serializer runs, so it then gets a second copy with nothing skipped.
+  if (!top.printed.some(([key]) => isSerialized(key))) {
+    copies.set(logged, top.copy)
   }
-  for (const [source, node] of plain) {
-    const copy = copies.get(source) as object
-    for (const [key, value, descriptor] of node.entries) {
-      let printed = value
-      if (isSkipped(walk, source, key)) {
-        printed = value
-      } else if (isSensitive(walk, node, key)) {
-        printed = value === undefined ? value : REDACTED_TEXT
-      } else if (isObject(value)) {
-        printed =
-          copies.get(nodeOf(walk, value)) ??
-          (isUrl(value) ? printedUrl(value, walk.extraKeys) : value)
+
+  let isMasked = false
+  for (const draft of drafts) {
+    const isArray = Array.isArray(draft.copy)
+    for (const [key, field] of draft.printed) {
+      const value: unknown = field.value
+      if (value === undefined || (draft === top && isSerialized(key))) {
+        continue
       }
-      Object.defineProperty(copy, key, { ...descriptor, value: printed })
-    }
-    for (const [key, descriptor] of node.carried) {
-      Object.defineProperty(copy, key, descriptor)
+      if (!isArray && isSensitiveKey(key, extraKeys)) {
+        field.value = REDACTED_TEXT
+        isMasked = true
+        continue
+      }
+      if (typeof value !== 'object' || value === null) {
+        continue
+      }
+      if (!copies.has(value)) {
+        const nested = draftOf(value)
+        if (nested) {
+          drafts.push(nested)
+          copies.set(value, nested.copy)
+        } else if (isUrl(value)) {
+          copies.set(value, printedUrl(value, extraKeys))
+          isMasked = true
+        } else {
+          copies.set(value, value)
+        }
+      }
+      field.value = copies.get(value)
     }
   }
-  return copies.get(walk.logged)
+  return isMasked ? drafts : undefined
 }
 
 /**
@@ -195,22 +140,18 @@ export const maskPinoKeys = (
   extraKeys: readonly string[] | undefined,
   isSerialized: (key: string) => boolean
 ): unknown => {
-  if (!isObject(logged) || Array.isArray(logged)) {
+  if (!isRecord(logged)) {
     return logged
   }
-  const root = readPlain(logged)
-  if (root === undefined) {
+  const top = draftOf(logged)
+  const drafts = top && maskedDrafts(logged, top, extraKeys, isSerialized)
+  if (!drafts) {
     return logged
   }
-
-  // Seen from inside itself the logged object is not at the top level, where
-  // no serializer runs, so it then gets a second copy with nothing skipped.
-  const walk: MaskWalk = {
-    extraKeys,
-    inner: root.entries.some(([key]) => isSerialized(key)) ? {} : undefined,
-    isSerialized,
-    logged
+  for (const { copy, printed } of drafts) {
+    for (const [key, field] of printed) {
+      Object.defineProperty(copy, key, field)
+    }
   }
-  const plain = collectPlain(walk, root)
-  return plain === undefined ? logged : maskedCopies(walk, plain)
+  return top.copy
 }

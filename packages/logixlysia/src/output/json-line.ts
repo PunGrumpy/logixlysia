@@ -4,12 +4,6 @@ import { stringifyForLog } from '../utils/json'
 import type { LoggedRequest } from '../utils/redact'
 import { configuredService, toRecordMeta } from './index'
 
-const LINE_OWNED_KEYS: ReadonlySet<string> = new Set([
-  'level',
-  'message',
-  'timestamp'
-])
-
 // JSON allows U+0085, U+2028 and U+2029 raw inside a string, but a reader that splits
 // on Unicode line boundaries would cut the record in two. The escaped form is
 // the same JSON value.
@@ -39,34 +33,27 @@ export const formatJsonLine = (
     context,
     durationMs,
     error,
+    level: _dataLevel,
+    message: _dataMessage,
     request: requestMeta,
     status,
+    timestamp: _dataTimestamp,
     ...rest
   } = toRecordMeta({ data, options, precomputed, request })
   const service = configuredService(options)
   const { message } = data
-  const restEntries = Object.entries(rest).filter(
-    ([key]) =>
-      !(
-        LINE_OWNED_KEYS.has(key) ||
-        (service !== undefined && key === 'service')
-      )
-  )
-  // Entries, not an object literal, because `bun run format` sorts literal
-  // keys and this order is the line's key order.
-  const line = stringifyForLog(
-    Object.fromEntries([
-      ['timestamp', (precomputed.time ?? new Date()).toISOString()],
-      ['level', level],
-      ...(service === undefined ? [] : [['service', service]]),
-      ['message', typeof message === 'string' ? message : ''],
-      ['request', requestMeta],
-      ['status', status],
-      ['durationMs', durationMs],
-      ['context', context],
-      ['error', error],
-      ...restEntries
-    ])
-  )
+  // The order of the keys in the line.
+  const line = stringifyForLog({
+    timestamp: (precomputed.time ?? new Date()).toISOString(),
+    level,
+    ...(service && { service }),
+    message: typeof message === 'string' ? message : '',
+    request: requestMeta,
+    status,
+    durationMs,
+    context,
+    error,
+    ...rest
+  })
   return escapeLineBreaks(line)
 }

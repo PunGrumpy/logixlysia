@@ -61,13 +61,23 @@ const buildApp = (aot: boolean, options: Options) =>
       return 'ok'
     })
     .get('/broken', () => status(503, 'down'))
+    .get('/accepted', ({ set }) => {
+      set.status = 202
+      return new Response('later')
+    })
+    .get('/unset', ({ set }) => {
+      set.status = undefined
+      return 'ok'
+    })
 
 const cases = [
   { expectedLevel: 'WARNING', expectedStatus: 404, path: '/missing' },
   { expectedLevel: 'INFO', expectedStatus: 201, path: '/created' },
   { expectedLevel: 'WARNING', expectedStatus: 418, path: '/teapot' },
   { expectedLevel: 'INFO', expectedStatus: 201, path: '/named' },
-  { expectedLevel: 'ERROR', expectedStatus: 503, path: '/broken' }
+  { expectedLevel: 'ERROR', expectedStatus: 503, path: '/broken' },
+  { expectedLevel: 'INFO', expectedStatus: 202, path: '/accepted' },
+  { expectedLevel: 'INFO', expectedStatus: 200, path: '/unset' }
 ] as const
 
 describe('access line status on the compiled and hook paths', () => {
@@ -237,6 +247,24 @@ describe('exits only onAfterResponse sees', () => {
 
     expect(transport).toHaveBeenCalledTimes(1)
     expect(recordAt(transport, 0).level).toBe('ERROR')
+  })
+
+  test('a status that cannot be sent is logged with the 500 the client gets (aot: false)', async () => {
+    const { options, transport } = createCaptureTransport()
+    const app = new Elysia({ aot: false })
+      .use(logixlysia(options))
+      .get('/x', ({ set }) => {
+        Object.assign(set, { status: null })
+        return 'ok'
+      })
+
+    // Elysia 1.x rejects here, and the server answers with 500.
+    await run(app, '/x').catch(() => {})
+    await sleep(30)
+
+    expect(transport).toHaveBeenCalledTimes(1)
+    const { level, meta } = recordAt(transport, 0)
+    expect([level, meta.status]).toEqual(['ERROR', 500])
   })
 
   test('a later instance logs the status the client got when a mapResponse replaces an onError Response', async () => {

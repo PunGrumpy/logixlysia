@@ -1526,6 +1526,141 @@ describe('a process that ends on its own', () => {
   )
 
   test.concurrent(
+    'the failure of a send before exit reaches onError',
+    async () => {
+      const script = exitScript({
+        fetch: "() => new Response('', { status: 400 })",
+        options: `onDropped: dropped => console.log('dropped:' + dropped.count + ':' + dropped.reason),
+        onError: error => console.log('error:' + error.message)`
+      })
+      const proc = await runScript(script, { cwd: packageRoot })
+
+      expect(proc.stdout).toBe(
+        'dropped:1:send-failed\nerror:[logixlysia] test transport: HTTP 400\n'
+      )
+      expect(proc.exitCode).toBe(0)
+    },
+    CHILD_PROCESS_TIMEOUT_MS
+  )
+
+  test.concurrent(
+    'what the exit flush gives up on reaches onError once',
+    async () => {
+      const script = exitScript({
+        end: 'globalThis.fetch = () => new Promise(() => {})',
+        options: `timeout: 60_000,
+        onError: error => {
+          console.log('error:' + error.message)
+          process.exit(0)
+        }`
+      })
+      const proc = await runScript(script, { cwd: packageRoot })
+
+      expect(proc.stdout).toBe(
+        'error:[logixlysia] test transport: gave up on 1 entry in flight when the process was about to exit\n'
+      )
+      expect(proc.exitCode).toBe(0)
+    },
+    CHILD_PROCESS_TIMEOUT_MS
+  )
+
+  test.concurrent.each([
+    [
+      'the exit rounds are used up',
+      `if (fires < 4) transport.log('INFO', 'round ' + fires, {})
+        else if (fires === 4) setTimeout(() => process.exit(0), 1500)`,
+      4
+    ],
+    [
+      'the exit window has passed',
+      `if (fires === 1) {
+          ahead = 11_000
+          setTimeout(() => {}, 50)
+        } else if (fires === 2) {
+          transport.log('INFO', 'late', {})
+          setTimeout(() => {}, 1)
+        } else if (fires === 3) setTimeout(() => process.exit(0), 1500)`,
+      2
+    ]
+  ])(
+    'a process that keeps running once %s sends on its own again',
+    async (_name, onFire, logged) => {
+      const script = exitScript({
+        end: `globalThis.fetch = async (_url, init) => {
+        // A request keeps the event loop busy until its answer is there.
+        await new Promise(resolve => setTimeout(resolve, 1))
+        count += JSON.parse(init.body).length
+        return new Response('')
+      }
+      const { now } = performance
+      let ahead = 0
+      performance.now = () => now.call(performance) + ahead
+      let fires = 0
+      process.on('beforeExit', () => {
+        fires += 1
+        ${onFire}
+      })
+      process.on('exit', () => console.log('sent:' + count))`,
+        flushIntervalMs: 200,
+        options: `onDropped: dropped => console.log('dropped:' + dropped.count + ':' + dropped.reason)`
+      })
+      const proc = await runScript(script, { cwd: packageRoot })
+
+      expect(proc.stderr).toBe('')
+      expect(proc.stdout).toBe(`sent:${logged}\n`)
+      expect(proc.exitCode).toBe(0)
+    },
+    CHILD_PROCESS_TIMEOUT_MS
+  )
+
+  test.concurrent.each([
+    [
+      'closes after the deadline',
+      `new Promise((_resolve, reject) => {
+          init.signal.addEventListener('abort', () => {
+            setTimeout(() => reject(init.signal.reason), 20)
+          })
+        })`
+    ],
+    [
+      'waits for its next try at the deadline',
+      `Promise.resolve(
+          new Response('', { headers: { 'retry-after': '30' }, status: 503 })
+        )`
+    ]
+  ])(
+    'a process that keeps running sends on its own again when the request it gave up %s',
+    async (_name, first) => {
+      const script = exitScript({
+        end: `let requests = 0
+      globalThis.fetch = (_url, init) => {
+        requests += 1
+        if (requests === 1) return ${first}
+        count += JSON.parse(init.body).length
+        return Promise.resolve(new Response(''))
+      }
+      let fired = false
+      process.on('beforeExit', () => {
+        if (fired) return
+        fired = true
+        setTimeout(() => transport.log('INFO', 'later', {}), 5500)
+        setTimeout(() => process.exit(0), 7000)
+      })
+      process.on('exit', () => console.log('sent:' + count))`,
+        flushIntervalMs: 200,
+        options: `timeout: 60_000,
+        onDropped: dropped => console.log('dropped:' + dropped.count + ':' + dropped.reason),
+        onError: () => {}`
+      })
+      const proc = await runScript(script, { cwd: packageRoot })
+
+      expect(proc.stdout).toBe('dropped:1:send-failed\nsent:1\n')
+      expect(proc.exitCode).toBe(0)
+    },
+    CHILD_PROCESS_TIMEOUT_MS
+  )
+
+  test.concurrent(
     'a line logged after the queue emptied and no beforeExit follows is reported at exit',
     async () => {
       const script = exitScript({
