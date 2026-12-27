@@ -47,7 +47,7 @@ logs
 - `USER bun` runs the app as the image's [non-root user](https://docs.docker.com/build/building/best-practices/#user), uid 1000.
 - `CMD` is in exec form, a JSON array, so Bun is the container's first process and receives the stop signal. See [Stopping](#stopping).
 - [`.dockerignore`](https://docs.docker.com/build/building/best-practices/#exclude-with-dockerignore) keeps your local `node_modules`, secrets and log files out of the build.
-- `oven/bun:1-slim` follows the newest Bun 1.x. Pin a full version, such as `oven/bun:1.3.14-slim`, to build with the Bun you test with.
+- `oven/bun:1-slim` follows the newest Bun 1.x. Pin a full version, such as `oven/bun:1.4.5-slim`, to build with the Bun you test with.
 
 ## Stopping
 
