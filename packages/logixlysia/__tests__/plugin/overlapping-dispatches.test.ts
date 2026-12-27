@@ -721,6 +721,7 @@ test.each([true, false])(
   'a promise that rejects unawaited keeps what its handler logged through another module (aot: %p)',
   async aot => {
     const memory = createMemoryTransport()
+    const returned: unknown[] = []
     const options = optionsOf(memory, {
       sampling: {
         head: { INFO: 0 },
@@ -735,11 +736,15 @@ test.each([true, false])(
           const later = Bun.sleep(0).then(() => {
             throw new Error('late')
           })
+          // Without a second use Bun puts the call after `return`, where Elysia
+          // sees it and awaits it.
+          returned.push(later)
           return later
         })
       )
 
-    await app.handle(new Request('http://localhost/'))
+    // A compiled route of Elysia 1.4 passes the rejection on.
+    await Promise.allSettled([app.handle(new Request('http://localhost/'))])
     await laterTurns()
 
     expect(linesOf(memory, true)).toHaveLength(1)
