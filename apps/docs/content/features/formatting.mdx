@@ -46,7 +46,7 @@ Bun opens a returned file after Elysia has produced the response. With the plugi
 
 When a handler returns a part of a file, such as `Bun.file(path).slice(0, 1024)`, Bun changes the status to `206`, and the line carries that `206`. For a `HEAD` request Bun does this from 1.5 on. Three other changes that Bun makes do not reach the line: a `206` or `416` for a `Range` request when you wrapped the file in a `Response` yourself, the `204` that Bun 1.3 sends for an empty file, and the `200` that Bun 1.5 sends for a file that grew after your code read its `size`, where the line says `206`.
 
-Inside `group()` or `guard()`, with `aot: false`, in a second module that mounts its own plugin, or behind a shared setup plugin on Elysia 1.x, the line keeps the handler's own status, usually `200`. The same goes for a `HEAD` request, for a `204`, `205` or `304`, and for a file that you give another `name`, wrap in a `Response` yourself, pass to the route in place of a handler, return from an `afterHandle` or `mapResponse` hook, or throw with `status()`. Check that such a file exists and answer with a `404` yourself:
+Inside `group()` or `guard()`, with `aot: false`, in a second module that mounts its own plugin, or behind a shared setup plugin on Elysia 1.x, the line keeps the handler's own status, usually `200`. The same goes for a `HEAD` request before Bun 1.5, for a `204`, `205` or `304`, and for a file that you give another `name`, wrap in a `Response` yourself, pass to the route in place of a handler, return from an `afterHandle` or `mapResponse` hook, or throw with `status()`. Check that such a file exists and answer with a `404` yourself:
 
 ```ts
 app.get('/report', async ({ status }) => {
