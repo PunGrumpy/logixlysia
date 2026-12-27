@@ -1133,6 +1133,13 @@ const parentScope = (): 'scoped' => {
     return 'plugin' as 'scoped'
   }
 }
+const PARENT_SCOPE = parentScope()
+
+/**
+ * Next to a cookie of a `Response`, Elysia 2 sends each other cookie of
+ * `set.headers` once. 1.4 sends only a string under the lower-case name.
+ */
+const SENDS_EVERY_COOKIE = PARENT_SCOPE !== 'scoped'
 
 /**
  * The response headers an enricher gets to read, under lower-case names and
@@ -1153,20 +1160,23 @@ const readableResponseHeaders = (
   const hasOwnCookies = cookies.length > 0
   try {
     // The request id can be a property that is not enumerable.
-    const written: Iterable<[string, unknown]> =
+    const fields: Iterable<[string, unknown]> =
       setHeaders instanceof Headers
         ? setHeaders
         : Object.getOwnPropertyNames(setHeaders).map(name => [
             name,
             Reflect.get(setHeaders, name)
           ])
-    for (const [name, value] of written) {
+    for (const [name, value] of fields) {
       const key = name.toLowerCase()
       if (key === 'set-cookie') {
-        // Next to a cookie of the `Response`, Elysia 1.4 sends only a string,
-        // and only under the lower-case name.
-        if (!hasOwnCookies || (name === key && typeof value === 'string')) {
-          cookies.push(...[value].flat().map(String))
+        const written = [value].flat().map(String)
+        if (!hasOwnCookies) {
+          cookies.push(...written)
+        } else if (SENDS_EVERY_COOKIE) {
+          cookies.push(...written.filter(cookie => !cookies.includes(cookie)))
+        } else if (name === key && typeof value === 'string') {
+          cookies.push(value)
         }
       } else if (!responseHeaders?.has(key)) {
         // Elysia sends two spellings of a name joined, and next to a `Response`
@@ -1588,7 +1598,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
 
   const useAsyncLocalStorage = options.config?.useAsyncLocalStorage === true
   recordStorageMode(useAsyncLocalStorage)
-  const scope = parentScope()
+  const scope = PARENT_SCOPE
   /**
    * What a request failed with, boxed, as its last hook can tell. An app can
    * have an `error` of its own in there. Elysia 1.x puts a `code` next to a

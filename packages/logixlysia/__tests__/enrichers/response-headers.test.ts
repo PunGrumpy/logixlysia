@@ -4,6 +4,7 @@ import type { AnyElysia } from 'elysia'
 import { logixlysia } from '../../src'
 import type { EnricherLike, EnricherResponseInput } from '../../src/interfaces'
 import { createMemoryTransport } from '../../src/testing'
+import { losesCookies } from '../_helpers/elysia'
 import { layouts } from '../_helpers/layouts'
 import { seededRandom } from '../_helpers/seeded'
 import { sleep } from '../_helpers/sleep'
@@ -48,7 +49,7 @@ const describeHeaders = (
 ): string =>
   [
     ...NAMES.map(name => `${name} ${valueOf(name) ?? 'none'}`),
-    `cookies ${cookies.join(' ')}`
+    ...(losesCookies ? [] : [`cookies ${cookies.join(' ')}`])
   ].join(', ')
 
 /** Every answer whose enricher read other headers than the client got. */
