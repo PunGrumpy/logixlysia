@@ -116,35 +116,40 @@ describe('the line of a returned file has the status the client got', () => {
     expect(statuses).toEqual([[200, 200]])
   })
 
-  test('any part and any status (seeded)', async () => {
-    const parts = Array.from({ length: 200 }, (_, seed) => {
-      const random = seededRandom(seed)
-      const start = random.pick([0, random.upTo(SIZE)])
-      const end = random.pick([undefined, start + 1 + random.upTo(SIZE * 2)])
-      const code = random.pick([undefined, 200, 201, 301, 404, 500])
-      const sizeIsKnown = random.upTo(2) === 0
-      return { code, end, seed, sizeIsKnown, start }
-    })
-    const statuses = await statusesOf(
-      parts.map(({ code, end, sizeIsKnown, start }) => set => {
-        const whole = file()
-        if (sizeIsKnown) {
-          expect(whole.size).toBe(SIZE)
-        }
-        if (code !== undefined) {
-          set.status = code
-        }
-        return whole.slice(start, end)
-      }),
-      { redirect: 'manual' }
-    )
+  // In batches: macOS refuses connections past a backlog of 128.
+  test.each([0, 50, 100, 150])(
+    'any part and any status from seed %i',
+    async first => {
+      const parts = Array.from({ length: 50 }, (_, index) => {
+        const seed = first + index
+        const random = seededRandom(seed)
+        const start = random.pick([0, random.upTo(SIZE)])
+        const end = random.pick([undefined, start + 1 + random.upTo(SIZE * 2)])
+        const code = random.pick([undefined, 200, 201, 301, 404, 500])
+        const sizeIsKnown = random.upTo(2) === 0
+        return { code, end, seed, sizeIsKnown, start }
+      })
+      const statuses = await statusesOf(
+        parts.map(({ code, end, sizeIsKnown, start }) => set => {
+          const whole = file()
+          if (sizeIsKnown) {
+            expect(whole.size).toBe(SIZE)
+          }
+          if (code !== undefined) {
+            set.status = code
+          }
+          return whole.slice(start, end)
+        }),
+        { redirect: 'manual' }
+      )
 
-    const faults = parts.flatMap((part, index) => {
-      const [client, line] = statuses[index] as Statuses
-      return client === line
-        ? []
-        : [`${JSON.stringify(part)}: the client got ${client}, line ${line}`]
-    })
-    expect(faults).toEqual([])
-  })
+      const faults = parts.flatMap((part, index) => {
+        const [client, line] = statuses[index] as Statuses
+        return client === line
+          ? []
+          : [`${JSON.stringify(part)}: the client got ${client}, line ${line}`]
+      })
+      expect(faults).toEqual([])
+    }
+  )
 })
