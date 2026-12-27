@@ -6,10 +6,14 @@ const [bunMajor = 0, bunMinor = 0] = (process.versions.bun ?? '')
   .split('.')
   .map(Number)
 
-/** Up to 1.4 Bun answers 500 for every file it cannot open. */
-const STATUS_TELLS_REASON = bunMajor > 1 || bunMinor >= 5
+/**
+ * From 1.5 on Bun tells in the status why it cannot open a file, and answers a
+ * HEAD with the status of the GET. Before, it answers 500 for every such file
+ * and leaves the status of a HEAD alone.
+ */
+const IS_BUN_1_5 = bunMajor > 1 || bunMinor >= 5
 
-/** What Bun answers from 1.5 on. Any other reason is still a 500. */
+/** What Bun 1.5 answers. Any other reason is still a 500. */
 const STATUS_BY_CODE: Record<string, number> = {
   EACCES: 403,
   EISDIR: 404,
@@ -145,7 +149,8 @@ const sizeOrError = (path: string): number | NodeJS.ErrnoException => {
  * Whether Bun answers with a 206. It does so for a response with a range that
  * sends less than the `size` bytes of its file. A part that ends past the end
  * of the file does only if it starts after the first byte, and only the print
- * of the file tells where it starts.
+ * of the file tells where it starts. Bun 1.5 sends all of a file that grew
+ * since its size was read, but nothing tells that file from a part of it.
  */
 const sendsPart = (file: Blob, size: number, headers: Headers): boolean =>
   headers.has('content-range') &&
@@ -173,12 +178,12 @@ export const fileAnswer = (
   response: unknown,
   hidesPath: boolean
 ): { error?: Error; status: number } | undefined => {
-  // For an answer without a body, whether Bun opens the file depends on its
+  // For a status without a body, whether Bun opens the file depends on its
   // version.
   if (
     !process.versions.bun ||
     !(response instanceof Response) ||
-    request.method === 'HEAD' ||
+    (request.method === 'HEAD' && !IS_BUN_1_5) ||
     BODILESS_STATUSES.has(response.status)
   ) {
     return
@@ -203,7 +208,7 @@ export const fileAnswer = (
     if (typeof found === 'number') {
       return { status: PARTIAL_CONTENT_STATUS }
     }
-    const known = STATUS_TELLS_REASON && STATUS_BY_CODE[found.code ?? '']
+    const known = IS_BUN_1_5 && STATUS_BY_CODE[found.code ?? '']
     return {
       error: hidesPath ? withoutPath(found) : found,
       status: known || 500
