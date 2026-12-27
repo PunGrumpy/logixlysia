@@ -1665,11 +1665,10 @@ describe('a process that ends on its own', () => {
     async () => {
       const script = exitScript({
         end: `await transport.flush()
-      let ran = false
       process.on('beforeExit', () => {
-        if (ran) return
-        ran = true
         transport.log('INFO', 'bye', {})
+        // Under load Bun can fire beforeExit again, which would send the line.
+        process.exit()
       })
       process.on('exit', () => console.log('sent:' + count))`,
         options: `onDropped: dropped => console.log('dropped:' + dropped.count + ':' + dropped.reason),
