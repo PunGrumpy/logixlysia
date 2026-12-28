@@ -194,10 +194,10 @@ export const logWithLosses = (
 ): ReturnType<Transport['log']> =>
   callWithLosses(losses, () => transport.log(...line))
 
-/** Tells the call of a transport that runs now which lines a failed send lost. */
+/** Tells the call of a transport that runs now which lines a failed wait lost. */
 export const tellLosses = (
   error: unknown,
-  lines: readonly HooksBehind[]
+  lines: Iterable<HooksBehind>
 ): void => {
   const losses = scopes.getStore()?.losses
   if (losses) {

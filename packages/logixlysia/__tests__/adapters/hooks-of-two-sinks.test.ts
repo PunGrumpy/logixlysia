@@ -5,6 +5,7 @@ import type { NeuralRedactorSource } from '../../src/desertant'
 import { createHttpTransport } from '../../src/http'
 import { createLogger, flushLogixlysia } from '../../src/index'
 import type { Logger, Options, Transport } from '../../src/index'
+import { createSentryTransport } from '../../src/sentry'
 import { spyConsole } from '../_helpers/console'
 import { sleep } from '../_helpers/sleep'
 import { createTempDir, removeTempDir } from '../_helpers/tmp'
@@ -138,6 +139,77 @@ test('config.onError hears of a full batch, also when its own line filled it', a
 
   expect(heard).toEqual(['lost second', expect.stringContaining('HTTP 400')])
 })
+
+const BATCH = 5
+const REFUSED = { status: 400 }
+/** Each sends one entry in a request, so one log() waits for a batch of them. */
+const ONE_BY_ONE = {
+  'an adapter': {
+    answers: [REFUSED],
+    create: () => adapter({ maxBatchSize: BATCH, maxEntriesPerRequest: 1 })
+  },
+  // Sentry takes the logs, which go out first, and refuses each event.
+  'Sentry Issues': {
+    answers: [{ status: 200 }, REFUSED],
+    create: () =>
+      createSentryTransport({
+        dsn: 'https://key@o1.ingest.sentry.io/1',
+        issues: true,
+        maxBatchSize: BATCH,
+        onError: () => {},
+        retries: 0
+      })
+  }
+}
+
+const FILLED_BY = Object.entries(ONE_BY_ONE).flatMap(([name, sink]) => [
+  { ...sink, appLines: BATCH - 1, last: 'a line of the app', name },
+  { ...sink, appLines: BATCH - 2, last: 'another of its own', name }
+])
+
+test.each(FILLED_BY)(
+  'config.onError hears of the lines that $name loses one by one, also when its own line is the first and $last is the last',
+  async ({ answers, appLines, create }) => {
+    vendor.restore()
+    vendor = stubFetch(answers)
+    const heard: string[] = []
+    const logFailure = (message: string): void => {
+      const error = new Error(message)
+      logger.log('ERROR', request, { error, message }, { beforeTime: 0n })
+    }
+    const logger: Logger = createLogger({
+      config: {
+        onError: async ({ error }) => {
+          heard.push(messageOf(error))
+          if (heard.length === 1) {
+            logFailure('from config.onError')
+            await sleep(5)
+            logFailure('from config.onError, later')
+          }
+        },
+        transports: [
+          { ...create(), minLevel: 'ERROR' },
+          {
+            log: (_level, message) => {
+              if (message === 'first') {
+                throw new Error('lost first')
+              }
+            }
+          }
+        ],
+        useTransportsOnly: true
+      }
+    })
+    logger.info(request, 'first')
+    for (let line = 1; line <= appLines; line += 1) {
+      logFailure(`request ${line}`)
+    }
+    await sleep(30)
+
+    expect(vendor.calls.length).toBeGreaterThanOrEqual(BATCH)
+    expect(heard).toEqual(['lost first', expect.stringContaining('HTTP 400')])
+  }
+)
 
 test('the onError of withRedaction hears of a full batch, also when its own line filled it', async () => {
   const heard: string[] = []

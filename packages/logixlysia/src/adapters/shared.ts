@@ -603,9 +603,10 @@ interface Batch {
 }
 
 interface WaitFailure {
+  /** Of the first send it caused that failed. */
   error: unknown
-  /** The hooks behind each line it lost. */
-  lines: readonly HooksBehind[]
+  /** The hooks behind the lines that all of them lost. */
+  lines: Set<HooksBehind>
 }
 
 /** A `flush()`, `close()` or `log()` that waits for all the queue held when it was called. */
@@ -615,7 +616,6 @@ interface Waiter {
    * exit budget; a `log()` stops waiting at either.
    */
   explicit: boolean
-  /** The first failure of a send it caused. */
   failure?: WaitFailure
   resolve: () => void
   /** It is done once this many entries have left the buffer and ended. */
@@ -1021,7 +1021,10 @@ export const createBatchQueue = (input: {
       // Before the hook: a line it logs here can end the wait of the cause.
       const waiting = cause && waiters.has(cause) ? cause : undefined
       if (waiting) {
-        waiting.failure ??= { error, lines: batch.hooksBehind }
+        waiting.failure ??= { error, lines: new Set() }
+        for (const hooks of batch.hooksBehind) {
+          waiting.failure.lines.add(hooks)
+        }
       }
       notifyLost(batch, 'send-failed')
       if (!waiting) {
@@ -1112,8 +1115,8 @@ export const createBatchQueue = (input: {
   }
 
   /**
-   * Waits until every entry held now has ended, and returns the first failure
-   * of a send it caused. When `signal` aborts first it stops waiting, after
+   * Waits until every entry held now has ended, and returns the failure of the
+   * sends it caused. When `signal` aborts first it stops waiting, after
    * `giveUp`.
    */
   const settleHeld = async (
