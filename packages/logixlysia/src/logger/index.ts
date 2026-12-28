@@ -203,7 +203,11 @@ const createLazyPino = (
 
 /** The logger the plugin builds on: it also learns what sampling did. */
 export interface PluginLogger extends Logger {
-  beginRequest: (request: RequestInfo, dispatch?: InstanceRecord) => void
+  beginRequest: (
+    request: RequestInfo,
+    dispatch?: InstanceRecord,
+    mayOpen?: boolean
+  ) => void
   /** Returns the number of buffered records the tail verdict replayed. */
   finalizeRequest: (
     request: RequestInfo,
@@ -313,9 +317,9 @@ const buildLogger = (
   }
 
   return {
-    beginRequest: (request, dispatch) => {
+    beginRequest: (request, dispatch, mayOpen) => {
       if (sampling && !isExcludedRequest(sinks, request)) {
-        sampling.begin(recordKey(contextStore, request, dispatch))
+        sampling.begin(recordKey(contextStore, request, dispatch), mayOpen)
       }
     },
     debug: (request, message, context) => {

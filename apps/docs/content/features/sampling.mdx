@@ -9,7 +9,7 @@ Unlike [log filtering](/docs/features/filtering), which is all-or-nothing per le
 
 ## Head Sampling
 
-Head sampling keeps `n%` of a level and drops the rest. A request gets one roll when it opens, so all its records at a level are kept or dropped together, access line included. Kept low-rate levels are a subset of kept high-rate levels. A request that keeps `DEBUG` at `1` also keeps `INFO` at `10`. WebSocket lifecycle lines have no request to tie to, so they roll per record.
+Head sampling keeps `n%` of a level and drops the rest. A request gets one roll when it opens, so all its records at a level are kept or dropped together, access line included. A line that an `onRequest` hook registered before Logixlysia writes with `store.logger` counts too. With `aot: false`, or with the plugin inside `group()` or `guard()`, several such lines are rolled one by one, and the request takes the roll of the last. Kept low-rate levels are a subset of kept high-rate levels. A request that keeps `DEBUG` at `1` also keeps `INFO` at `10`. WebSocket lifecycle lines have no request to tie to, so they roll per record.
 
 ```ts
 logixlysia({

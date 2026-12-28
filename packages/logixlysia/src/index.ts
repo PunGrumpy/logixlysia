@@ -642,6 +642,8 @@ interface RequestRecord extends InstanceRecord {
   readonly instance: string
   /** A hook of this instance saw what the handler returned. */
   isAnswered: boolean
+  /** A line before the first hook of this instance fixed the sampling roll. */
+  isSampled: boolean
   lateFlushQueued: boolean
   log?: RequestScopedLogger
   /** The promise a handler returned unawaited; the line waits for it. */
@@ -1312,6 +1314,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       hasOwnLines: false,
       instance,
       isAnswered: false,
+      isSampled: false,
       lateFlushQueued: false,
       log: undefined,
       phase: 'open',
@@ -1462,9 +1465,15 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
 
     const record = dispatch ?? currentRecord(request)
     const { shared } = record
-    if (!record.scopeOpen && shared.set) {
-      // Elysia 2 has the logger of the last instance in the store.
-      openRequestScope(request, record, shared.set, true)
+    if (!record.scopeOpen) {
+      if (shared.set) {
+        // Elysia 2 has the logger of the last instance in the store.
+        openRequestScope(request, record, shared.set, true)
+      } else {
+        // A hook of the app before ours. Without a wrap this can also be a
+        // Request that no app will handle.
+        rollRequest(request, record, shared.wrapper === undefined)
+      }
     }
     const timing = { beforeTime: shared.startedAt, dispatch: record }
     const outcome = baseLogger.log(
@@ -1556,6 +1565,17 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     value: getRequestScopedLogger
   })
 
+  const rollRequest = (
+    request: Request,
+    record: RequestRecord,
+    mayOpen = false
+  ): void => {
+    if (!record.isSampled) {
+      logger.beginRequest(request, record, mayOpen)
+      record.isSampled = !mayOpen
+    }
+  }
+
   /**
    * Opened once per request: from `onRequest`, from `runJob`, or, for a later
    * instance whose `onRequest` Elysia drops, from its derive. A line can come
@@ -1581,7 +1601,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
           flushedAfterHooks.add(rawOptions)
         }
       }
-      logger.beginRequest(request, record)
+      rollRequest(request, record)
     }
     const choice =
       requestIdConfig &&

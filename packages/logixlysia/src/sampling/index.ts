@@ -41,9 +41,10 @@ export interface SamplingRuntime {
   /**
    * Marks a request as one that will reach {@link SamplingRuntime.finalize} and
    * fixes its head-sampling roll, so every record it emits is kept or dropped
-   * together.
+   * together. One that only `mayOpen` gets its records held for the tail
+   * verdict, and `begin` then takes over the roll of the last of them.
    */
-  begin: (key: object) => void
+  begin: (key: object, mayOpen?: boolean) => void
   /** Holds a head-dropped record, up to `maxBufferedPerRequest`. */
   buffer: (key: object, record: BufferedRecord) => void
   decide: (level: LogLevel, key: object) => SamplingDecision
@@ -161,10 +162,19 @@ export const resolveSampling = (
   // WebSocket request) have no roll and are rolled per record instead, since a
   // sticky roll would fix the fate of that key for the life of the process.
   const rolls = new WeakMap<object, number>()
+  const lastRolls = new WeakMap<object, number>()
+  const rollOnce = (key: object): number => {
+    const roll = random() * FULL_RATE
+    lastRolls.set(key, roll)
+    return roll
+  }
 
   return {
-    begin(key) {
-      rolls.set(key, random() * FULL_RATE)
+    begin(key, mayOpen = false) {
+      if (!mayOpen) {
+        rolls.set(key, lastRolls.get(key) ?? random() * FULL_RATE)
+        lastRolls.delete(key)
+      }
       if (tail) {
         inFlight.add(key)
       }
@@ -185,7 +195,7 @@ export const resolveSampling = (
       }
 
       const rate = rates[level] ?? FULL_RATE
-      const roll = rolls.get(key) ?? random() * FULL_RATE
+      const roll = rolls.get(key) ?? rollOnce(key)
       if (rate >= FULL_RATE || roll < rate) {
         return 'keep'
       }
