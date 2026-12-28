@@ -289,8 +289,12 @@ export class FileSink {
     const handle = await fs.open(this.filePath, 'a', logFileMode)
     try {
       const { birthtimeMs, size } = await handle.stat()
+      // The next try waits for as long as if the last one had worked.
       this.bytesWritten = this.rotationFailed ? 0 : size
-      this.openedAt = resolveOpenedAt(birthtimeMs, Date.now())
+      this.openedAt = resolveOpenedAt(
+        this.rotationFailed ? undefined : birthtimeMs,
+        Date.now()
+      )
       // A file it may not read is continued the way this sink left it.
       this.midLine = (await endsInsideLine(this.filePath, size)) ?? this.midLine
     } catch (error) {
