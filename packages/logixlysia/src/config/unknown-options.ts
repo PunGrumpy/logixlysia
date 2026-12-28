@@ -7,10 +7,11 @@ import type {
   SamplingConfig,
   TailSamplingConfig
 } from '../types/config'
-import { isRecord } from '../utils/is-record'
+import { isPlainObject } from '../utils/is-record'
 
+/** A method is called on the object that holds it, and can read any field of it. */
 interface Names {
-  [name: string]: Names | null
+  [name: string]: Names | 'method' | null
 }
 
 const OPTIONS: Names = {
@@ -50,18 +51,18 @@ const OPTIONS: Names = {
     redactPatterns: null,
     requestId: {
       enabled: null,
-      generator: null,
+      generator: 'method',
       header: null
-    } satisfies Record<keyof RequestIdConfig, null>,
+    } satisfies Record<keyof RequestIdConfig, Names[string]>,
     sampling: {
       head: null,
       maxBufferedPerRequest: null,
       tail: {
         durationMs: null,
-        keep: null,
+        keep: 'method',
         paths: null,
         status: null
-      } satisfies Record<keyof TailSamplingConfig, null>
+      } satisfies Record<keyof TailSamplingConfig, Names[string]>
     } satisfies Record<keyof SamplingConfig, Names | null>,
     service: null,
     showContextTree: null,
@@ -82,7 +83,7 @@ const OPTIONS: Names = {
 const pathsIn = (names: Names, parent = ''): string[] =>
   Object.entries(names).flatMap(([name, inner]) => [
     `${parent}${name}`,
-    ...(inner ? pathsIn(inner, `${parent}${name}.`) : [])
+    ...(isPlainObject(inner) ? pathsIn(inner, `${parent}${name}.`) : [])
   ])
 
 const nameOf = (path: string): string => path.slice(path.lastIndexOf('.') + 1)
@@ -125,12 +126,19 @@ export const warnUnknownOptions = (
   names = OPTIONS,
   parent = ''
 ): void => {
-  if (!isRecord(options)) {
+  // An instance of a class has fields of its own.
+  if (!isPlainObject(options)) {
     return
   }
+  const hasMethod = Object.entries(names).some(
+    ([name, kind]) => kind === 'method' && options[name] !== undefined
+  )
   for (const [key, value] of Object.entries(options)) {
     if (!Object.hasOwn(names, key)) {
       const closest = closestOption(key, parent)
+      if (hasMethod && !closest) {
+        continue
+      }
       const advice = closest
         ? `did you mean "${closest}"?`
         : `use one of ${Object.keys(names).join(', ')}`
@@ -140,7 +148,7 @@ export const warnUnknownOptions = (
       continue
     }
     const inner = names[key]
-    if (inner) {
+    if (isPlainObject(inner)) {
       warnUnknownOptions(value, inner, `${parent}${key}.`)
     }
   }

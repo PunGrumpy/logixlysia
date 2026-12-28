@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { Elysia } from 'elysia'
 import { logixlysia } from '../../src'
+import type { RequestOutcome } from '../../src'
 import type { Options } from '../../src/interfaces'
 import { spyConsole } from '../_helpers/console'
 import { seededRandom } from '../_helpers/seeded'
@@ -168,6 +169,48 @@ describe('an option the logger does not know', () => {
     } finally {
       restore()
     }
+  })
+})
+
+describe('a field that a method of the options reads', () => {
+  class Rules {
+    count = 0
+    threshold = 0
+    generator() {
+      this.count += 1
+      return `req-${this.count}`
+    }
+    keep({ durationMs }: RequestOutcome) {
+      return durationMs > this.threshold
+    }
+  }
+  const counting = {
+    count: 0,
+    generator() {
+      this.count += 1
+      return `req-${this.count}`
+    }
+  }
+  const slow = {
+    keep({ durationMs }: RequestOutcome) {
+      return durationMs > this.threshold
+    },
+    threshold: 0
+  }
+
+  test.each([
+    ['an instance of a class', new Rules(), new Rules()],
+    ['an object literal', counting, slow]
+  ])('is no unknown option: %s', async (_, requestId, tail) => {
+    const sampling = { head: { INFO: 0 }, tail }
+    expect(await warningsFrom({ config: { requestId, sampling } })).toEqual([])
+  })
+
+  test('hides no misspelled option beside the method', async () => {
+    const requestId = { ...counting, heder: 'x-id' }
+    expect(await warningsFrom({ config: { requestId } })).toEqual([
+      'logixlysia: unknown option "config.requestId.heder" has no effect; did you mean "config.requestId.header"?'
+    ])
   })
 })
 
