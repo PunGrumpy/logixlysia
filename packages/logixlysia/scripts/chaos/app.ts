@@ -70,8 +70,8 @@ export interface Feed extends Sink {
   full: { at: number; handed: number }[]
   /** The model in front has a queue of its own, which drops what comes last. */
   redactsFirst: boolean
-  riskyEchoes: number
-  unheard: number
+  echoesAfterFailedSend: number
+  refusedEchoes: number
   vendor: Vendor
 }
 
@@ -329,8 +329,8 @@ const addFeed = (
     got: [],
     minLevel: options.minLevel,
     name,
-    riskyEchoes: 0,
-    unheard: 0,
+    echoesAfterFailedSend: 0,
+    refusedEchoes: 0,
     vendor
   }
   const own: { tapped?: Transport } = {}
@@ -352,7 +352,7 @@ const addFeed = (
     const room = options.maxBatchSize * options.maxPendingBatches
     if (feed.echoes && (refuses || held < room)) {
       feed.echoes = false
-      feed[refuses ? 'unheard' : 'riskyEchoes'] += 1
+      feed[refuses ? 'refusedEchoes' : 'echoesAfterFailedSend'] += 1
       echo(own.tapped)
     }
     if (rng.chance(0.2)) {

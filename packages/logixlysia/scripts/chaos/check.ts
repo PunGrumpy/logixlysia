@@ -30,8 +30,8 @@ export const checkText = (
 
 const isEcho = ({ text }: Seen): boolean => text.includes('lost some')
 
-export const lostEchoes = ({ riskyEchoes, vendor }: Feed): number =>
-  Math.max(0, riskyEchoes - vendor.stored.filter(isEcho).length)
+export const lostEchoes = ({ echoesAfterFailedSend, vendor }: Feed): number =>
+  Math.max(0, echoesAfterFailedSend - vendor.stored.filter(isEcho).length)
 
 const visible = (line: Line): boolean => !line.held || line.scope.rescued
 
@@ -190,7 +190,7 @@ const checkEviction = (
 }
 
 export const checkDelivery = (fail: Fail, feed: Feed): void => {
-  const { dropReasons, dropped, full, got, name, unheard, vendor } = feed
+  const { dropReasons, dropped, full, got, name, refusedEchoes, vendor } = feed
   const left = new Map<string, number>()
   for (const item of got) {
     const key = keyOf(item)
@@ -215,7 +215,7 @@ export const checkDelivery = (fail: Fail, feed: Feed): void => {
   // A part of a split batch can be delivered before a later part is given up.
   const unsure =
     vendor.sawSplit && dropReasons.has('closed') ? got.length : vendor.ambiguous
-  const total = delivered + dropped + unheard
+  const total = delivered + dropped + refusedEchoes
   if (total + lostEchoes(feed) < got.length || total > got.length + unsure) {
     fail(
       'delivery',

@@ -166,10 +166,10 @@ type Report = (invariant: string, detail: string) => void
 export interface Vendor {
   acked: Map<string, number>
   arrived: Map<string, number>
-  callers: number
+  openFlushes: number
   dropped: Record<string, number>
   failed: Set<string>
-  fulls: { logged: number; step: number }[]
+  queueFullDrops: { logged: number; step: number }[]
   kind: string
   mood: Mood
   open: Set<number>
@@ -278,7 +278,7 @@ const respond = (
 const checkHold = (report: Report, vendor: Vendor, keys: string[]): void => {
   const early = holdOf(vendor).heldUntil - mono()
   const isNew = keys.length > 0 && keys.every(key => !vendor.failed.has(key))
-  if (early > 0 && vendor.callers === 0 && isNew) {
+  if (early > 0 && vendor.openFlushes === 0 && isNew) {
     report(
       'retry-hold',
       `${vendor.kind}: sent ${keys[0]} ${early}ms before the Retry-After it was given ends`
@@ -421,10 +421,10 @@ export const makeVendor = (
   const vendor: Omit<Vendor, 'transport'> = {
     acked: new Map(),
     arrived: new Map(),
-    callers: 0,
+    openFlushes: 0,
     dropped: {},
     failed: new Set(),
-    fulls: [],
+    queueFullDrops: [],
     kind,
     logged: () => 0,
     mood: 'healthy',
@@ -442,7 +442,7 @@ export const makeVendor = (
     ...options,
     onDropped: ({ count, reason }: { count: number; reason: string }) => {
       if (reason === 'queue-full') {
-        vendor.fulls.push({ logged: vendor.logged(), step: picks() })
+        vendor.queueFullDrops.push({ logged: vendor.logged(), step: picks() })
       }
       vendor.dropped[reason] = (vendor.dropped[reason] ?? 0) + count
       return hooks.onDropped?.()

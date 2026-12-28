@@ -2,6 +2,7 @@ import { flushLogixlysia } from '../../src/index'
 import type { LogLevel } from '../../src/interfaces'
 import {
   LATE,
+  isDirectLine,
   liveFile,
   keyOf,
   logDirect,
@@ -176,13 +177,13 @@ const flush = async (
   const check = beforeFlush(world, app, how)
   const startedAt = mono()
   for (const vendor of app.vendors) {
-    vendor.callers += 1
+    vendor.openFlushes += 1
   }
   await (stops
     ? Promise.all(stopHooks(app).map(stop => stop()))
     : flushLogixlysia(app.options, { close, timeoutMs }))
   for (const vendor of app.vendors) {
-    vendor.callers -= 1
+    vendor.openFlushes -= 1
   }
   const took = mono() - startedAt
   if (limit !== undefined && took > limit) {
@@ -336,9 +337,7 @@ const judge = ({ apps, plan, vendors }: World): void => {
   }
   const lines = printed.filter(({ key }) => key !== '')
   const directs = new Set(
-    apps
-      .flatMap(app => app.runs.flatMap(run => run.lines))
-      .filter(line => Number.isNaN(line.start))
+    apps.flatMap(app => app.runs.flatMap(run => run.lines)).filter(isDirectLine)
   )
   const isDirect = (line: Line): boolean => directs.has(line)
   const throwing = consoleThrows
@@ -400,7 +399,7 @@ export const playPlan = async (plan: Plan): Promise<Failure[]> => {
       }
     })
     vendor.mood = mood
-    vendor.callers = plan.end === 'frozen' ? 1 : 0
+    vendor.openFlushes = plan.end === 'frozen' ? 1 : 0
     return vendor
   })
   const run = async (): Promise<void> => {

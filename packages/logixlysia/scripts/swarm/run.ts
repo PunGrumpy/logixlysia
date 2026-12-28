@@ -47,7 +47,8 @@ const shrink = async (plan: Plan, invariant?: string): Promise<Plan> => {
   return best.ops.length < plan.ops.length ? shrink(best, invariant) : best
 }
 
-process.exitCode = 1
+const FAILED_UNTIL_FINISHED = 1
+process.exitCode = FAILED_UNTIL_FINISHED
 let failed = 0
 const judge = async (seed: number): Promise<void> => {
   const plan = generate(seed, Object.keys(ADAPTERS))

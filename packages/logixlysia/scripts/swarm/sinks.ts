@@ -74,9 +74,11 @@ const vendor = Bun.serve({
     if (tries > run.plan.config.retries + 1) {
       run.endless.resolve()
     }
-    const soon = new Date(Date.now() + 10).toISOString()
+    const soonWithoutBackoff = new Date(Date.now() + 10).toISOString()
     if (reply === 'retry' || reply === 'hold') {
-      const headers = { 'retry-after': reply === 'hold' ? '1' : soon }
+      const headers = {
+        'retry-after': reply === 'hold' ? '1' : soonWithoutBackoff
+      }
       const status = run.calls % 2 === 0 ? 429 : 503
       return new Response('', { headers, status })
     }
@@ -86,7 +88,7 @@ const vendor = Bun.serve({
     if (reply === 'bad' || reply === 'err') {
       const final = reply === 'bad' || adapter === 'otlp'
       run.refused += final ? entries.length : 0
-      const headers = { location: '/moved', 'retry-after': soon }
+      const headers = { location: '/moved', 'retry-after': soonWithoutBackoff }
       // A redirect is refused like a 400, and never followed.
       const refusal = run.calls % 2 === 0 ? 307 : 400
       return new Response('', {

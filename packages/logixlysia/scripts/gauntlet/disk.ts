@@ -21,7 +21,7 @@ const { Readable, Transform, Writable } =
 const zlib = process.getBuiltinModule('node:zlib')
 
 export const disk = {
-  bare: 0,
+  cutsBeforeNewline: 0,
   cuts: new Set<string>(),
   dirs: new Set<string>(),
   faults: new Map<Fault, number>(),
@@ -33,7 +33,7 @@ export const disk = {
 }
 
 export const resetDisk = (): void => {
-  disk.bare = 0
+  disk.cutsBeforeNewline = 0
   disk.cuts.clear()
   disk.dirs = new Set([`${ROOT}/logs`])
   disk.faults.clear()
@@ -85,7 +85,7 @@ const append = (inode: Inode, bytes: Uint8Array): number => {
   const fits = Math.min(bytes.length, disk.free)
   if (fits < bytes.length) {
     disk.struck += 1
-    disk.bare += fits > 0 && bytes[fits] === NEWLINE ? 1 : 0
+    disk.cutsBeforeNewline += fits > 0 && bytes[fits] === NEWLINE ? 1 : 0
   }
   if (fits === 0 && bytes.length > 0) {
     throw failure('ENOSPC', 'no space left on device, write')

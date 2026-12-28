@@ -165,13 +165,13 @@ export const checkSink = (
 const RANKS = ['DEBUG', 'INFO', 'WARNING', 'ERROR']
 
 const checkPriority = (report: Report, vendor: Vendor, app: App): void => {
-  const { arrived, fulls, kind, options } = vendor
+  const { arrived, queueFullDrops, kind, options } = vendor
   const least = RANKS.indexOf(options.minLevel ?? 'DEBUG')
   const entries = [...app.logged]
     .map(([key, level], at) => ({ at, key, rank: RANKS.indexOf(level) }))
     .filter(({ rank }) => rank >= least)
   const victims = new Set<string>()
-  for (const { logged, step } of fulls) {
+  for (const { logged, step } of queueFullDrops) {
     const known = entries.filter(
       ({ at, key }) => at < logged && !victims.has(key)
     )
@@ -360,7 +360,7 @@ const checkOneFile = (
   const limits = rotations.flatMap(one => one?.maxFiles ?? [])
   // A full disk can take all of a line but its newline, which reads as whole.
   const extra = unwritten - missing.length
-  if (limits.length === 0 && (extra < 0 || extra > disk.bare)) {
+  if (limits.length === 0 && (extra < 0 || extra > disk.cutsBeforeNewline)) {
     report(
       extra < 0 ? 'lost-line' : 'accounting',
       `${live} misses ${missing.length} lines and ${unwritten} were reported, first ${missing[0]}`

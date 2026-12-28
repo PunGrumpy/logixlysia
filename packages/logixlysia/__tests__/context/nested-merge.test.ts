@@ -9,6 +9,7 @@ const logTo = (): ReturnType<typeof createLogger> =>
   })
 
 const MERGES = 4000
+const MAX_NESTED_TO_FLAT_RATIO = 25
 
 const fastest = (fieldsFor: (item: string) => Record<string, unknown>) => {
   let best = Number.POSITIVE_INFINITY
@@ -27,7 +28,7 @@ const fastest = (fieldsFor: (item: string) => Record<string, unknown>) => {
 test('a loop that merges into one nested object costs about what a flat one does', () => {
   const flat = fastest(item => ({ [item]: 'done' }))
   const nested = fastest(item => ({ items: { [item]: 'done' } }))
-  expect(nested / flat).toBeLessThan(25)
+  expect(nested / flat).toBeLessThan(MAX_NESTED_TO_FLAT_RATIO)
 }, 60_000)
 
 type Fields = Record<string, unknown>

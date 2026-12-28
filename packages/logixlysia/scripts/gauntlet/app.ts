@@ -15,6 +15,7 @@ import { createMemoryTransport } from '../../src/testing'
 import type { MemoryTransport } from '../../src/testing'
 import { LINK, ROOT } from './disk'
 import { KEPT, MISSING_FILE, ODD, SECRETS, STALE_TIME, THROWN } from './payload'
+import { BEFORE_ANSWER } from './plan'
 import type { AppPlan, Op, Plan, Step, Visit } from './plan'
 import { happens, mono } from './sim'
 import type { Vendor } from './vendor'
@@ -32,10 +33,13 @@ export interface Line {
   visible: 'maybe' | 'no' | 'yes'
 }
 
+const DIRECT_LINE_START = Number.NaN
+export const isDirectLine = ({ start }: Line): boolean => Number.isNaN(start)
+
 export interface Run {
   id: number
   kept: { key: string; text: string }[]
-  leaks: boolean
+  useLoggerIsForeign: boolean
   lines: Line[]
   merged: number
   requestId?: string | null
@@ -68,7 +72,7 @@ export const newRun = (app: App): Run => {
   const run: Run = {
     id: nextId,
     kept: [],
-    leaks: false,
+    useLoggerIsForeign: false,
     lines: [],
     merged: 0,
     start: mono()
@@ -163,11 +167,11 @@ const runSteps = async (
   if (step.do === 'log') {
     logStep(run, log, step)
   } else if (step.do === 'als') {
-    logStep(run, run.leaks ? log : currentLogger(), step)
+    logStep(run, run.useLoggerIsForeign ? log : currentLogger(), step)
   } else if (step.do === 'merge') {
     log.mergeContext(mark(run))
   } else if (step.do === 'forward' && scope.other) {
-    run.leaks ||= !scope.other.plan.aot
+    run.useLoggerIsForeign ||= !scope.other.plan.aot
     await makeVisit(
       { app: scope.other, report: scope.report },
       {
@@ -595,7 +599,7 @@ export const makeVisit = async (scope: Scope, plan: Visit): Promise<void> => {
   }
   const request = new Request(`http://app.test${path}?a=1`, init)
   const leave = (): void => controller.abort()
-  if (plan.abortAt === -1) {
+  if (plan.abortAt === BEFORE_ANSWER) {
     scope.app.handled.push(
       (async () => {
         await happens()
@@ -710,7 +714,7 @@ export const logDirect = (app: App, invalid: boolean): void => {
     final: false,
     key,
     level: 'ERROR',
-    start: Number.NaN,
+    start: DIRECT_LINE_START,
     sure: true,
     visible: 'yes'
   })

@@ -39,7 +39,7 @@ process.on('exit', () => rmSync(HOME, { force: true, recursive: true }))
 const MAX_SIZE = 2048
 const HANDED_MS = 5000
 const TURN_MS = 10
-const MOST_TURNS = 100
+const MAX_FLUSH_TURNS = 100
 /** What the access line of a handler that threw has to say. */
 const THROWN: Partial<Record<Req['out'], string[]>> = {
   genthrow: ['mid-stream'],
@@ -114,10 +114,13 @@ const endsWithin = (
 }
 const judgeHanded = async (
   work: Promise<void>
-): Promise<{ cut: boolean; hung: boolean }> => {
+): Promise<{ mayHaveHitDeadline: boolean; hung: boolean }> => {
   const began = performance.now()
-  const ended = await endsWithin(work, MOST_TURNS, isVendorLate)
-  return { cut: performance.now() - began > HANDED_MS / 2, hung: !ended }
+  const ended = await endsWithin(work, MAX_FLUSH_TURNS, isVendorLate)
+  return {
+    mayHaveHitDeadline: performance.now() - began > HANDED_MS / 2,
+    hung: !ended
+  }
 }
 
 // Another app in this process, whose transport never answers. No flush of the
@@ -678,7 +681,8 @@ export const execute = async (
   const handedOver = async (when: string): Promise<void> => {
     const flushes = await Promise.all(world.waits.splice(0))
     check(!flushes.some(({ hung }) => hung), 'hang', when, 'waitUntil')
-    await (flushes.some(({ cut }) => cut) && flushLogixlysia(options))
+    await (flushes.some(({ mayHaveHitDeadline }) => mayHaveHitDeadline) &&
+      flushLogixlysia(options))
   }
   let deadlines = 0
   const flush = async (close: boolean, timeoutMs?: number): Promise<void> => {
@@ -691,7 +695,7 @@ export const execute = async (
       gate.open = promise
       deadlines += timeoutMs > 0 ? 1 : 0
       const flushed = flushLogixlysia(options, { close, timeoutMs })
-      const turns = MOST_TURNS + timeoutMs / TURN_MS
+      const turns = MAX_FLUSH_TURNS + timeoutMs / TURN_MS
       check(await endsWithin(flushed, turns), 'hang', when)
       resolve()
       return

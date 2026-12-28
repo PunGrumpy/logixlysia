@@ -87,8 +87,8 @@ interface StopHook {
 }
 
 const owed = (feed: Feed): number => {
-  const { dropped, got, unheard, vendor } = feed
-  const missing = got.length - vendor.stored.length - dropped - unheard
+  const { dropped, got, refusedEchoes, vendor } = feed
+  const missing = got.length - vendor.stored.length - dropped - refusedEchoes
   return missing > 0 ? Math.max(0, missing - lostEchoes(feed)) : missing
 }
 

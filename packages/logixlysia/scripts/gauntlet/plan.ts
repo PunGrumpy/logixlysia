@@ -32,6 +32,8 @@ export interface Step {
   secret?: string
 }
 
+export const BEFORE_ANSWER = -1
+
 export interface Visit {
   abortAt?: number
   chunks: number
@@ -153,7 +155,7 @@ const visit = (rng: Rng, app: AppPlan, forwards: boolean): Visit => {
     end === 'throwError' || end === 'redirect' || (streams && rng.chance(0.4))
   const chunks = rng.int(streams && throws ? 1 : 0, 4)
   return {
-    abortAt: streams && rng.chance(0.4) ? rng.int(-1, 3) : undefined,
+    abortAt: streams && rng.chance(0.4) ? rng.int(BEFORE_ANSWER, 3) : undefined,
     chunks,
     discard: rng.chance(0.08),
     end,
