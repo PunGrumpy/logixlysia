@@ -61,7 +61,7 @@ Enable colored output in console logs.
 useColors: true
 ```
 
-Colors require an interactive terminal: when `stdout` is not a TTY (Docker, CI, or output piped to a file), logs are printed uncolored even with `useColors: true`. The same holds when the `NO_COLOR` environment variable is set to a non-empty value, and on a terminal without color support, with `TERM=dumb`, `FORCE_COLOR=0` or `--no-color`. On Node.js before 22.12, which cannot `require` an ES module, terminal lines are also printed uncolored.
+Colors require an interactive terminal: where a line does not go to a TTY (Docker, CI, or output piped to a file), it is printed uncolored even with `useColors: true`. `WARNING` and `ERROR` lines go to stderr and the rest to stdout, and each stream is checked on its own, so `bun app.ts 2> errors.log` fills the file with plain lines and keeps the colors in the terminal. The same holds when the `NO_COLOR` environment variable is set to a non-empty value, and on a terminal without color support, with `TERM=dumb`, `FORCE_COLOR=0` or `--no-color`. On Node.js before 22.12, which cannot `require` an ES module, terminal lines are also printed uncolored.
 
 ### `ip`
 
@@ -183,7 +183,7 @@ Timestamp configuration for the `{now}` console token. A value that is not an ob
 - **Type:** `{ translateTime?: string }`
 - **Default:** `undefined`
 
-Without a `timestamp` option or a `customLogFormat`, the default line prints local `HH:MM:ss.SSS` (for example `09:05:07.042`) when stdout is a TTY, and the full ISO timestamp in UTC (`2026-11-12T09:05:07.042Z`) when it is not. Setting either option, even `timestamp: {}`, turns the short form off.
+Without a `timestamp` option or a `customLogFormat`, the default line prints local `HH:MM:ss.SSS` (for example `09:05:07.042`) on a TTY, and the full ISO timestamp in UTC (`2026-11-12T09:05:07.042Z`) anywhere else. As with colors, stdout and stderr are checked on their own. Setting either option, even `timestamp: {}`, turns the short form off.
 
 `translateTime` accepts three forms:
 
@@ -322,7 +322,7 @@ contextDepth: 3
 
 It must be a non-negative integer or `Infinity`; a negative or fractional number or `NaN` throws at startup. `0` hides the context rows but keeps the error rows. An object that contains itself renders the repeat as `[Circular]`. A value whose getter throws renders as `[Unserializable]`.
 
-On a TTY, a string value longer than 200 characters is cut to 200 and ends in `… (<length> chars)`. On piped stdout, a value longer than 2048 characters is cut to 2048 and ends in `…`. A text line cuts its message at 2048 characters too, on any console and in the file, but a text file line keeps its context whole. JSON lines and transports keep the whole string.
+On a TTY, a string value longer than 200 characters is cut to 200 and ends in `… (<length> chars)`. On piped output, a value longer than 2048 characters is cut to 2048 and ends in `…`. A text line cuts its message at 2048 characters too, on any console and in the file, but a text file line keeps its context whole. JSON lines and transports keep the whole string.
 
 ## Output Options
 

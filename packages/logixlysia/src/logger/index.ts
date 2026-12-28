@@ -14,12 +14,15 @@ import type {
 } from '../interfaces'
 import { resolveSampling } from '../sampling'
 import type { RequestOutcome } from '../sampling'
-import { stdoutWantsColor } from '../utils/color'
+import { wantsColor } from '../utils/color'
 import { elapsedMs } from '../utils/duration'
 import { isObject } from '../utils/is-record'
 import { buildPinoRedactPaths } from '../utils/redact'
 import { parseRequestUrlOnce } from '../utils/request-url'
-import { createFormatContext, toPinoPrettyTranslateTime } from './create-logger'
+import {
+  createFormatContexts,
+  toPinoPrettyTranslateTime
+} from './create-logger'
 import {
   emit,
   isExcludedRequest,
@@ -140,7 +143,7 @@ const createLazyPino = (
   const prettyStream = (): ReturnType<typeof pretty> => {
     const translateTime = config?.timestamp?.translateTime
     return loadPretty()({
-      colorize: stdoutWantsColor(),
+      colorize: wantsColor('stdout'),
       translateTime: translateTime
         ? toPinoPrettyTranslateTime(translateTime)
         : translateTime,
@@ -224,7 +227,7 @@ const buildLogger = (
 ): PluginLogger => {
   const contextStore = externalContextStore ?? createRequestContextStore()
   const { config } = options
-  const formatContext = createFormatContext(options)
+  const formatContexts = createFormatContexts(options)
 
   const lazyPino = createLazyPino(config, pinoFactory)
 
@@ -244,7 +247,7 @@ const buildLogger = (
     emit({
       contextStore,
       data,
-      formatContext,
+      formatContexts,
       level,
       options,
       request,
@@ -283,7 +286,7 @@ const buildLogger = (
         contextStore,
         data: record.data,
         durationOverride: record.durationMs,
-        formatContext,
+        formatContexts,
         level: record.level,
         loggedAt: record.loggedAt,
         options,
@@ -331,7 +334,7 @@ const buildLogger = (
         options,
         contextStore,
         sinks,
-        formatContext,
+        formatContexts,
         sampling
       )
     },

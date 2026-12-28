@@ -13,13 +13,14 @@ import { addToFile, fileOptions } from '../output/file'
 import type { FileSinkOptions } from '../output/file-sink'
 import { formatJsonLine } from '../output/json-line'
 import type { SamplingRuntime } from '../sampling'
+import { streamOf } from '../utils/color'
 import { elapsedMs } from '../utils/duration'
 import { redact, redactRequest, redactString } from '../utils/redact'
 import type { LoggedRequest, RedactRules } from '../utils/redact'
 import { reportFormatError } from '../utils/report'
 import { parseRequestUrlOnce } from '../utils/request-url'
 import { formatLogOutput } from './create-logger'
-import type { FormatContext } from './create-logger'
+import type { FormatContexts } from './create-logger'
 import { resolvePathFilter } from './path-filter'
 import type { PathFilter } from './path-filter'
 
@@ -113,7 +114,7 @@ export interface EmitInput {
   contextStore: RequestContextStore
   data: Record<string, unknown>
   durationOverride?: number
-  formatContext: FormatContext
+  formatContexts: FormatContexts
   level: LogLevel
   /** Epoch milliseconds when the record was logged; defaults to now. */
   loggedAt?: number
@@ -174,7 +175,7 @@ const loggedRoute = (key: object, { redaction }: Sinks): string | undefined => {
 }
 
 const writeRecord = (input: EmitInput): void => {
-  const { contextStore, formatContext, level, options, sinks, store } = input
+  const { contextStore, level, options, sinks, store } = input
   const { redaction } = sinks
 
   const key = recordKey(contextStore, input.request, store.dispatch)
@@ -205,6 +206,7 @@ const writeRecord = (input: EmitInput): void => {
     )
   }
   if (sinks.hasInternalLogger) {
+    const formatContext = input.formatContexts[streamOf(level)]
     const line = formatContext.isJson
       ? formatJsonLine(level, data, request, precomputed, options)
       : formatTextLine({
