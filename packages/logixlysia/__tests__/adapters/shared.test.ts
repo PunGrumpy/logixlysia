@@ -1382,57 +1382,46 @@ describe('a process that ends on its own', () => {
     CHILD_PROCESS_TIMEOUT_MS
   )
 
-  test.concurrent(
-    'a job loop that a beforeExit listener runs gets every line sent',
-    async () => {
+  test.concurrent.each([
+    ['a job loop', 8, 300],
+    ['a job loop of short jobs', 20, 5]
+  ])(
+    '%s that a beforeExit listener runs gets every line sent',
+    async (_name, jobs, lengthMs) => {
       const script = exitScript({
         end: `let jobs = 0
+      let answered = 0
+      const send = globalThis.fetch
+      globalThis.fetch = async (...request) => {
+        const response = await send(...request)
+        answered += 1
+        return response
+      }
+      // Outlasts the send before it, however late the answer comes. The second
+      // sleep begins after that send has ended, so it ends after a timer the
+      // send left.
+      const job = async () => {
+        while (answered < jobs) await Bun.sleep(1)
+        await Bun.sleep(5)
+        await Bun.sleep(${lengthMs})
+      }
       process.on('beforeExit', () => {
-        if (jobs === 8) return
+        if (jobs === ${jobs}) return
         jobs += 1
         transport.log('INFO', 'job ' + jobs, {})
-        setTimeout(() => {}, 300)
+        job()
       })
       process.on('exit', () => console.log('sent:' + count))`,
         fetch: `async request => {
         count += (await request.json()).length
         return new Response('')
       }`,
-        flushIntervalMs: 500,
         options: `onDropped: dropped => console.log('dropped:' + dropped.count + ':' + dropped.reason)`
       })
       const proc = await runScript(script, { cwd: packageRoot })
 
       expect(proc.stderr).toBe('')
-      expect(proc.stdout).toBe('sent:9\n')
-      expect(proc.exitCode).toBe(0)
-    },
-    CHILD_PROCESS_TIMEOUT_MS
-  )
-
-  test.concurrent(
-    'a job loop of short jobs that a beforeExit listener runs gets every line sent',
-    async () => {
-      const script = exitScript({
-        end: `let jobs = 0
-      process.on('beforeExit', () => {
-        if (jobs === 20) return
-        jobs += 1
-        transport.log('INFO', 'job ' + jobs, {})
-        setTimeout(() => {}, 10)
-      })
-      process.on('exit', () => console.log('sent:' + count))`,
-        fetch: `async request => {
-        count += (await request.json()).length
-        return new Response('')
-      }`,
-        flushIntervalMs: 2000,
-        options: `onDropped: dropped => console.log('dropped:' + dropped.count + ':' + dropped.reason)`
-      })
-      const proc = await runScript(script, { cwd: packageRoot })
-
-      expect(proc.stderr).toBe('')
-      expect(proc.stdout).toBe('sent:21\n')
+      expect(proc.stdout).toBe(`sent:${jobs + 1}\n`)
       expect(proc.exitCode).toBe(0)
     },
     CHILD_PROCESS_TIMEOUT_MS
@@ -1547,8 +1536,8 @@ describe('a process that ends on its own', () => {
     [
       'the exit rounds are used up',
       `if (fires < 4) transport.log('INFO', 'round ' + fires, {})
-        else if (fires === 4) setTimeout(() => process.exit(0), 1500)`,
-      4
+        else if (fires === 4) runOn('round 3')`,
+      'hello,round 1,round 2,round 3'
     ],
     [
       'the exit window has passed',
@@ -1558,18 +1547,24 @@ describe('a process that ends on its own', () => {
         } else if (fires === 2) {
           transport.log('INFO', 'late', {})
           setTimeout(() => {}, 1)
-        } else if (fires === 3) setTimeout(() => process.exit(0), 1500)`,
-      2
+        } else if (fires === 3) runOn('late')`,
+      'hello,late'
     ]
   ])(
     'a process that keeps running once %s sends on its own again',
     async (_name, onFire, logged) => {
       const script = exitScript({
-        end: `globalThis.fetch = async (_url, init) => {
+        end: `const sent = []
+      globalThis.fetch = async (_url, init) => {
         // A request keeps the event loop busy until its answer is there.
-        await new Promise(resolve => setTimeout(resolve, 1))
-        count += JSON.parse(init.body).length
+        await Bun.sleep(1)
+        sent.push(...JSON.parse(init.body).map(entry => entry.message))
         return new Response('')
+      }
+      // Runs on and asks for nothing, so only the interval timer can send.
+      const runOn = async last => {
+        while (!sent.includes(last)) await Bun.sleep(5)
+        process.exit(0)
       }
       const { now } = performance
       let ahead = 0
@@ -1579,14 +1574,15 @@ describe('a process that ends on its own', () => {
         fires += 1
         ${onFire}
       })
-      process.on('exit', () => console.log('sent:' + count))`,
-        flushIntervalMs: 200,
+      process.on('exit', () => console.log(sent.join()))`,
+        // Long next to an exit round, which must not find its line sent.
+        flushIntervalMs: 2000,
         options: `onDropped: dropped => console.log('dropped:' + dropped.count + ':' + dropped.reason)`
       })
       const proc = await runScript(script, { cwd: packageRoot })
 
       expect(proc.stderr).toBe('')
-      expect(proc.stdout).toBe(`sent:${logged}\n`)
+      expect(proc.stdout).toBe(`${logged}\n`)
       expect(proc.exitCode).toBe(0)
     },
     CHILD_PROCESS_TIMEOUT_MS
