@@ -50,7 +50,6 @@ Status values: TODO | IN PROGRESS | DONE | BLOCKED (with one-line reason) | REJE
 ### Deferred findings (vetted, not planned this round)
 
 - **`store.pino.child({ u: new URL(…) })` throws with `autoRedact` when the URL is a top-level value**, and so do `pino.base` and a `mixin`; a `URL` deeper inside is printed as it is. `maskPinoKeys` runs only from the `logMethod` hook. The docs say so (444); the fix is to run those three through the same replacement.
-- **Redacting a graph that shares objects is exponential.** An 18-level tree in which every level holds the next one twice takes about 8 s under `autoRedact`, on `main` too, because a shared object is walked once per path.
 - **Newer provider key prefixes** are not in the list of API keys masked by shape. Each needs its format checked against the provider's own page first.
 - **Values that are neither a JSON string nor a JSON number in error text** (`{"password":["abc"]}`, `{ password: 'abc' }`, `Key (token)=(abc) already exists.`) stay readable.
 - **`?token=x\"` in JSON inside a string** loses its backslash, so the inner JSON no longer parses.

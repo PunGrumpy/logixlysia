@@ -1,6 +1,7 @@
 import { Buffer } from 'node:buffer'
 import { defineField } from './define-field'
-import { stringifyForLog } from './json'
+import { stringifyForLog, unboxPrimitive } from './json'
+import { FREE_LENGTH, LineBudget } from './line-budget'
 import { canReadStack } from './stack'
 import { jobPath, jobUrl, markJobCopy } from './synthetic-request'
 import {
@@ -8,6 +9,7 @@ import {
   DEPTH_TEXT,
   readKey,
   readOrUnserializable,
+  REPEATED_TEXT,
   UNSERIALIZABLE_TEXT
 } from './unserializable'
 
@@ -1637,9 +1639,22 @@ const redactFrames = (frames: string, rules?: RedactRules): string => {
   return redacted
 }
 
+/** Whether JSON has a text or a number for `value`, though the walk keeps it an object. */
+const isWrittenAsText = (value: object): boolean =>
+  value instanceof URL || unboxPrimitive(value) !== undefined
+
+/** The data of a line and its context. A flat one, the most common, has no other object. */
+const MAX_UNCHECKED_OBJECTS = 2
+
 /** One `redact` call: what is open on the way down, and the error messages read so far. */
 class Walk {
-  readonly #messages = new Map<string, string>()
+  /** Made for the first object past `MAX_UNCHECKED_OBJECTS`: most lines have none. */
+  #budget: LineBudget | undefined
+  #objects = 0
+  /** The length of the texts read before there is a budget. */
+  #uncounted = 0
+  /** Made for the first error text: most lines have none. */
+  #messages: Map<string, string> | undefined
   readonly #open: object[] = []
   readonly #rules: RedactRules | undefined
 
@@ -1717,6 +1732,7 @@ class Walk {
 
   /** The message of an error is also in its stack, and often on the line, so it is read once. */
   #errorText(text: string): string {
+    this.#messages ??= new Map()
     let redacted = this.#messages.get(text)
     if (redacted === undefined) {
       redacted = redactErrorText(text, this.#rules)
@@ -1731,6 +1747,15 @@ class Walk {
     }
     if (depth >= MAX_DEPTH) {
       return DEPTH_TEXT
+    }
+    this.#objects += 1
+    if (this.#objects > MAX_UNCHECKED_OBJECTS) {
+      this.#budget ??= new LineBudget(
+        FREE_LENGTH - MAX_UNCHECKED_OBJECTS - this.#uncounted
+      )
+    }
+    if (this.#budget?.claim(value) === false && !isWrittenAsText(value)) {
+      return REPEATED_TEXT
     }
     this.#open.push(value)
     depth += 1
@@ -1755,11 +1780,21 @@ class Walk {
     }
     if (value instanceof Map) {
       return new Map(
-        Array.from(value, ([key, entry]) => [key, this.#field(key, entry)])
+        Array.from(value, ([key, entry]) => {
+          const redacted = this.#field(key, entry)
+          this.#budget?.spend(redacted, String(key))
+          return [key, redacted]
+        })
       )
     }
     if (value instanceof Set) {
-      return new Set(Array.from(value, item => this.value(item)))
+      return new Set(
+        Array.from(value, item => {
+          const redacted = this.value(item)
+          this.#budget?.spend(redacted)
+          return redacted
+        })
+      )
     }
     if (value instanceof Error) {
       return this.#error(value)
@@ -1783,6 +1818,10 @@ class Walk {
     if (typeof toJSON === 'function') {
       const plain = callToJson(value)
       if (plain !== value) {
+        // An id is written as text, and each time.
+        if (typeof plain !== 'object' || plain === null) {
+          this.#budget?.forget(value)
+        }
         return this.value(plain, place)
       }
       // A copy that kept it would write the original.
@@ -1797,6 +1836,7 @@ class Walk {
     let isChanged = false
     const walked = Array.from(list, item => {
       const redacted = this.value(item, place)
+      this.#budget?.spend(redacted)
       isChanged ||= redacted !== item
       return redacted
     })
@@ -1847,6 +1887,11 @@ class Walk {
         value === UNREADABLE
           ? UNSERIALIZABLE_TEXT
           : this.#member(record, key, value, place)
+      if (this.#budget) {
+        this.#budget.spend(redacted, key)
+      } else if (typeof redacted === 'string') {
+        this.#uncounted += redacted.length
+      }
       isChanged ||= redacted !== value
       defineField(copy, key, redacted)
     }
@@ -1929,11 +1974,9 @@ class Walk {
     for (const key of new Set([...own, ...inherited])) {
       if (!isDefined.has(key)) {
         const place = ERROR_TEXT_KEYS.has(key) ? 'error' : undefined
-        define(
-          key,
-          this.#field(key, readKey(original, key), place),
-          isEnumerable(original, key)
-        )
+        const redacted = this.#field(key, readKey(original, key), place)
+        this.#budget?.spend(redacted, key)
+        define(key, redacted, isEnumerable(original, key))
       }
     }
     return copy

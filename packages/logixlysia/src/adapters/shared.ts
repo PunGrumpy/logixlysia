@@ -4,7 +4,8 @@ import { describeType } from '../utils/describe'
 import { entryTime } from '../utils/entry-time'
 import { catchRejection, isThenable, runHook } from '../utils/hook'
 import { isRecord } from '../utils/is-record'
-import { plainJson, stringifyForLog } from '../utils/json'
+import { plainJson, stringifyForLog, stringifyRest } from '../utils/json'
+import { LineBudget } from '../utils/line-budget'
 import { REDACTED_TEXT } from '../utils/redact'
 import { createPrinter, createThrottle } from '../utils/report'
 import { sanitizeLogText } from '../utils/sanitize'
@@ -170,10 +171,15 @@ const fieldsText = (meta: Record<string, unknown>): string => {
     return withoutHalves(plain)
   }
   const fields: string[] = []
-  // Each field is written on its own, so one that fails costs no other.
+  const budget = new LineBudget()
+  // Each field is written on its own, so one that fails costs no other. Once
+  // they are long, a field leaves out what the ones before it hold.
   for (const [key, value] of Object.entries(meta)) {
-    const text = stringifyForLog(value)
+    const text = budget.isSpent
+      ? stringifyRest(value, budget)
+      : stringifyForLog(value)
     if (text !== '') {
+      budget.spend(text, key)
       fields.push(`${JSON.stringify(key)}:${text}`)
     }
   }

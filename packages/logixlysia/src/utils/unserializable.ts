@@ -1,5 +1,7 @@
 export const CIRCULAR_TEXT = '[Circular]'
 export const DEPTH_TEXT = '[Depth]'
+/** An object that is written in full earlier in a long line. */
+export const REPEATED_TEXT = '[Repeated]'
 export const UNSERIALIZABLE_TEXT = '[Unserializable]'
 
 /** What `read` returns, or a placeholder when a getter or a revoked Proxy throws. */

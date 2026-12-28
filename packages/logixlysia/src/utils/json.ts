@@ -1,8 +1,10 @@
+import { LineBudget } from './line-budget'
 import {
   CIRCULAR_TEXT,
   DEPTH_TEXT,
   readFields,
   readKey,
+  REPEATED_TEXT,
   UNSERIALIZABLE_TEXT
 } from './unserializable'
 
@@ -91,6 +93,35 @@ const toJsonShape = (value: object, budget: ItemBudget): object => {
 }
 
 /**
+ * What the `toJSON` of `source` returned. JSON.stringify calls `toJSON` once
+ * per value; wrapped, the result's own `toJSON` is not called again.
+ */
+class ReadToJson {
+  readonly source: object
+  readonly #result: unknown
+
+  constructor(source: object, result: unknown) {
+    this.source = source
+    this.#result = result
+  }
+
+  toJSON(): unknown {
+    return this.#result
+  }
+}
+
+/**
+ * The object of which `current` is what JSON writes, when `held` is what the
+ * object around it has: a `toJSON` can return a new object on each call.
+ */
+const sourceOf = (held: unknown, current: object): object => {
+  if (held instanceof ReadToJson) {
+    return held.source
+  }
+  return typeof held === 'object' && held !== null ? held : current
+}
+
+/**
  * Reads a child as `JSON.stringify` would, `toJSON` included, so a getter
  * or `toJSON` that throws replaces that child alone.
  */
@@ -102,12 +133,10 @@ const readChild = (holder: object, key: string): unknown => {
       child !== null &&
       typeof (child as { toJSON?: unknown }).toJSON === 'function'
     ) {
-      const result: unknown = (
-        child as { toJSON: (key: string) => unknown }
-      ).toJSON(key)
-      // JSON.stringify calls `toJSON` once per value; wrapped, the result's
-      // own `toJSON` is not called again.
-      return { toJSON: () => result }
+      return new ReadToJson(
+        child,
+        (child as { toJSON: (key: string) => unknown }).toJSON(key)
+      )
     }
     return child
   } catch {
@@ -127,31 +156,62 @@ const readChildren = (shape: object): object => {
   )
 }
 
+const isEmptyInJson = (value: object): boolean =>
+  value instanceof Error || value instanceof Map || value instanceof Set
+
 /**
  * True when plain `JSON.stringify` writes `value` as the replacer below
- * would: no BigInt, Error, Map, Set, custom `toJSON`, cycle or deep nesting.
+ * would: no BigInt, Error, Map, Set, custom `toJSON`, cycle, deep nesting or
+ * object that `budget` leaves out.
  */
-const isPlainJson = (value: unknown, ancestors: object[]): boolean => {
-  if (typeof value !== 'object' || value === null || value instanceof Date) {
-    return typeof value !== 'bigint'
+const isPlainJson = (
+  value: unknown,
+  ancestors: object[],
+  budget: LineBudget
+): boolean =>
+  typeof value === 'object' && value !== null
+    ? isPlainObjectJson(value, ancestors, budget)
+    : typeof value !== 'bigint'
+
+/** Apart from `isPlainJson`, so that a text or a number does not cost a call of this size. */
+const isPlainObjectJson = (
+  value: object,
+  ancestors: object[],
+  budget: LineBudget
+): boolean => {
+  const prototype: unknown = Object.getPrototypeOf(value)
+  // A long list has thousands of these, and each `instanceof` is slow.
+  const isBare = prototype === Object.prototype || prototype === Array.prototype
+  if (!isBare && value instanceof Date) {
+    return true
   }
   if (
+    (!isBare && isEmptyInJson(value)) ||
     ancestors.length >= MAX_DEPTH - 1 ||
     ancestors.includes(value) ||
-    value instanceof Error ||
-    value instanceof Map ||
-    value instanceof Set ||
-    typeof (value as { toJSON?: unknown }).toJSON === 'function'
+    typeof (value as { toJSON?: unknown }).toJSON === 'function' ||
+    !budget.claim(value)
   ) {
     return false
   }
   ancestors.push(value)
-  const children: unknown[] = Array.isArray(value)
-    ? value
-    : Object.values(value)
-  for (const child of children) {
-    if (!isPlainJson(child, ancestors)) {
-      return false
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      budget.spend(item)
+      if (!isPlainJson(item, ancestors, budget)) {
+        return false
+      }
+    }
+  } else {
+    // Several times faster than `Object.keys` or `Object.values`.
+    for (const key in value) {
+      if (isBare || Object.hasOwn(value, key)) {
+        const child = (value as Record<string, unknown>)[key]
+        budget.spend(child, key)
+        if (!isPlainJson(child, ancestors, budget)) {
+          return false
+        }
+      }
     }
   }
   ancestors.pop()
@@ -196,45 +256,74 @@ export const unboxPrimitive = (value: object): unknown => {
  * replaced. The copy doubles the cost, so it runs only after a pass without
  * it threw.
  */
-const stringifyWithReplacer = (value: unknown, isolate: boolean): string => {
-  /** The objects around the one at hand, each with what is written for it. */
-  const levels: { origin: object; plain: object }[] = []
-  const budget = errorBudget()
+const stringifyWithReplacer = (
+  value: unknown,
+  isolate: boolean,
+  budget: LineBudget
+): string => {
+  /** For each object around the one at hand, what its `toJSON` returned and what is written. */
+  const levels: { current: object; plain: object; source: object }[] = []
+  const errors = errorBudget()
+  // A getter does not say which object it returned, and a copy of its holder does.
+  let isCopying = isolate
+  const toWritten = (
+    holder: object,
+    key: string,
+    current: unknown
+  ): unknown => {
+    if (typeof current === 'bigint') {
+      return current.toString()
+    }
+    if (typeof current !== 'object' || current === null) {
+      return current
+    }
+    while (levels.length > 0 && levels.at(-1)?.plain !== holder) {
+      levels.pop()
+    }
+    const field = Object.getOwnPropertyDescriptor(holder, key)
+    if (field?.get !== undefined) {
+      isCopying = true
+    }
+    const source = sourceOf(field?.value, current)
+    if (
+      levels.some(level => level.source === source || level.current === current)
+    ) {
+      return CIRCULAR_TEXT
+    }
+    if (levels.length >= MAX_DEPTH) {
+      return DEPTH_TEXT
+    }
+    let plain: object
+    try {
+      const primitive = unboxPrimitive(current)
+      if (primitive !== undefined) {
+        return typeof primitive === 'bigint' ? `${primitive}` : primitive
+      }
+      if (
+        !budget.claim(source) ||
+        (current !== source && !budget.claim(current))
+      ) {
+        return REPEATED_TEXT
+      }
+      const shape = toJsonShape(current, errors)
+      plain = isCopying ? readChildren(shape) : shape
+    } catch {
+      return UNSERIALIZABLE_TEXT
+    }
+    levels.push({ current, plain, source })
+    return plain
+  }
   return (
     JSON.stringify(
       value,
       // A `function`, not an arrow, so `this` is the object holding `current`.
-      function replacer(
-        this: unknown,
-        _key: string,
-        current: unknown
-      ): unknown {
-        if (typeof current === 'bigint') {
-          return current.toString()
+      function replacer(this: object, key: string, current: unknown): unknown {
+        const written = toWritten(this, key, current)
+        // The value itself has the empty name, and nothing is written around it.
+        if (key !== '') {
+          budget.spend(written, Array.isArray(this) ? undefined : key)
         }
-        if (typeof current !== 'object' || current === null) {
-          return current
-        }
-        levels.length = levels.findLastIndex(({ plain }) => plain === this) + 1
-        if (levels.some(({ origin }) => origin === current)) {
-          return CIRCULAR_TEXT
-        }
-        if (levels.length >= MAX_DEPTH) {
-          return DEPTH_TEXT
-        }
-        let plain: object
-        try {
-          const primitive = unboxPrimitive(current)
-          if (primitive !== undefined) {
-            return typeof primitive === 'bigint' ? `${primitive}` : primitive
-          }
-          const shape = toJsonShape(current, budget)
-          plain = isolate ? readChildren(shape) : shape
-        } catch {
-          return UNSERIALIZABLE_TEXT
-        }
-        levels.push({ origin: current, plain })
-        return plain
+        return written
       }
     ) ?? ''
   )
@@ -245,9 +334,14 @@ const stringifyWithReplacer = (value: unknown, isolate: boolean): string => {
  * the care of `stringifyForLog`. That costs a call into JS per value, several
  * times the plain stringify.
  */
-export const plainJson = (value: unknown): string | undefined => {
+export const plainJson = (
+  value: unknown,
+  freeLength?: number
+): string | undefined => {
   try {
-    return isPlainJson(value, []) ? JSON.stringify(value) : undefined
+    return isPlainJson(value, [], new LineBudget(freeLength))
+      ? JSON.stringify(value)
+      : undefined
   } catch {
     // A getter or `toJSON` threw. `stringifyForLog` replaces only that value.
     return undefined
@@ -255,10 +349,24 @@ export const plainJson = (value: unknown): string | undefined => {
 }
 
 /**
+ * `stringifyForLog` for one of several values on a line that is long already:
+ * what `budget` has seen in the values before it is not written again.
+ */
+export const stringifyRest = (value: unknown, budget: LineBudget): string => {
+  try {
+    return stringifyWithReplacer(value, true, budget)
+  } catch {
+    return JSON.stringify(UNSERIALIZABLE_TEXT)
+  }
+}
+
+/**
  * `JSON.stringify` for log output that never throws. A BigInt becomes its
  * decimal string and a reference back to one of the value's own ancestors
  * becomes "[Circular]". A value shared by two siblings is written twice, as
- * JSON would. A value nested deeper than 64 levels becomes "[Depth]".
+ * JSON would, until the text is long: past `freeLength`, 16,384 characters at
+ * most, an object the text already holds becomes "[Repeated]". A value nested
+ * deeper than 64 levels becomes "[Depth]".
  * An `Error` is written as its `name`, `message`, `cause` and own fields (no
  * stack), an `AggregateError` with its `errors` too, 10 at most over the
  * whole value, a `Map` as an object keyed by `String(key)`, and a `Set` as
@@ -267,19 +375,18 @@ export const plainJson = (value: unknown): string | undefined => {
  * written. Returns '' when there is nothing to write
  * (`undefined`, a function, a symbol).
  */
-export const stringifyForLog = (value: unknown): string => {
-  const plain = plainJson(value)
+export const stringifyForLog = (
+  value: unknown,
+  freeLength?: number
+): string => {
+  const plain = plainJson(value, freeLength)
   if (plain !== undefined) {
     return plain
   }
   try {
-    return stringifyWithReplacer(value, false)
+    return stringifyWithReplacer(value, false, new LineBudget(freeLength))
   } catch {
     // Something inside threw; find it and replace only that.
   }
-  try {
-    return stringifyWithReplacer(value, true)
-  } catch {
-    return JSON.stringify(UNSERIALIZABLE_TEXT)
-  }
+  return stringifyRest(value, new LineBudget(freeLength))
 }

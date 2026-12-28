@@ -322,7 +322,7 @@ How many levels of nested objects to expand in the context tree. At the default,
 contextDepth: 3
 ```
 
-It must be a non-negative integer or `Infinity`; a negative or fractional number or `NaN` throws at startup. `0` hides the context rows but keeps the error rows. An object that contains itself renders the repeat as `[Circular]`. A value whose getter throws renders as `[Unserializable]`.
+It must be a non-negative integer or `Infinity`; a negative or fractional number or `NaN` throws at startup. `0` hides the context rows but keeps the error rows. An object that contains itself renders the repeat as `[Circular]`. An object that appears more than once is written each time, on the console, in a file and in a transport, until the line is longer than about 16,000 characters. From there on, an object that the line already holds is written as `[Repeated]`. A value whose getter throws renders as `[Unserializable]`.
 
 On a TTY, a string value longer than 200 characters is cut to 200 and ends in `… (<length> chars)`. On piped output, a value longer than 2048 characters is cut to 2048 and ends in `…`. A text line cuts its message at 2048 characters too, on any console and in the file, but a text file line keeps its context whole. JSON lines and transports keep the whole string.
 

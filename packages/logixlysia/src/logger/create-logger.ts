@@ -7,13 +7,23 @@ import { isTerminal, streamOf, wantsColor } from '../utils/color'
 import type { ConsoleStream } from '../utils/color'
 import { isStructuredError, parseError } from '../utils/error'
 import { isObject, isRecord } from '../utils/is-record'
-import { aggregatedErrors, errorBudget, firstItems } from '../utils/json'
+import {
+  aggregatedErrors,
+  errorBudget,
+  firstItems,
+  stringifyRest
+} from '../utils/json'
 import type { ItemBudget } from '../utils/json'
+import { LineBudget } from '../utils/line-budget'
 import type { LoggedRequest } from '../utils/redact'
 import { sanitizeLogText } from '../utils/sanitize'
 import { frameLines } from '../utils/stack'
 import { STATUS_TEXT } from '../utils/status-text'
-import { CIRCULAR_TEXT, UNSERIALIZABLE_TEXT } from '../utils/unserializable'
+import {
+  CIRCULAR_TEXT,
+  REPEATED_TEXT,
+  UNSERIALIZABLE_TEXT
+} from '../utils/unserializable'
 
 const DEFAULT_SLOW_MS = 500
 const DEFAULT_VERY_SLOW_MS = 1000
@@ -393,10 +403,52 @@ const isExpandableObject = (value: unknown): value is Record<string, unknown> =>
 
 type TreeRow = [key: string, text: string, separator?: string]
 
+/** Decides what the rows of one tree leave out once they are long. */
+class TreeBudget extends LineBudget {
+  #counted = 0
+  /** What the rows read of their values, which can be more than they show. */
+  readonly #read = new LineBudget(0)
+  readonly #rows: readonly TreeRow[]
+
+  constructor(rows: readonly TreeRow[]) {
+    super()
+    this.#rows = rows
+  }
+
+  /** Counts the rows since the last call. Only the row of an object depends on it. */
+  countRows(): void {
+    for (; this.#counted < this.#rows.length; this.#counted += 1) {
+      const [key, text] = this.#rows[this.#counted] as TreeRow
+      this.spend(text, key)
+    }
+  }
+
+  /**
+   * The text of a value without rows of its own. Its object is written on the
+   * first row that has it, though a longer row before it can have cut it off.
+   */
+  text(value: object): string {
+    if (!this.isSpent || value instanceof Error) {
+      return treeText(value)
+    }
+    if (!this.claim(value)) {
+      return REPEATED_TEXT
+    }
+    this.#read.forget(value)
+    const text = stringifyRest(value, this.#read)
+    // A date or an id is written as text, and in every row that has it.
+    if (!text.startsWith('{') && !text.startsWith('[')) {
+      this.forget(value)
+    }
+    return sanitizeLogText(text)
+  }
+}
+
 /**
  * Adds to `rows` one by one: `push(...fields)` overflows the stack when a
  * context has very many. `ancestors` holds only the objects on the current
- * path, so a shared sibling still expands.
+ * path, so a shared sibling still expands until `budget` leaves it out. A flat
+ * context, the most common, never makes one.
  */
 const addContextRows = (
   rows: TreeRow[],
@@ -404,21 +456,39 @@ const addContextRows = (
   depthLeft: number,
   isOnTerminal: boolean,
   prefix = '',
-  ancestors = new WeakSet<object>()
+  ancestors = new WeakSet<object>(),
+  sharedBudget?: TreeBudget
 ): void => {
   const names = Object.keys(fields)
+  let budget = sharedBudget
   ancestors.add(fields)
   for (const name of names) {
     const safeName = sanitizeLogText(name, MAX_KEY_LENGTH)
     const key = prefix ? `${prefix}.${safeName}` : safeName
     try {
       const value = fields[name]
-      if (depthLeft <= 1 || !isExpandableObject(value)) {
+      if (!isObject(value)) {
         rows.push([key, contextText(value, isOnTerminal)])
+        continue
+      }
+      budget ??= new TreeBudget(rows)
+      budget.countRows()
+      if (depthLeft <= 1 || !isExpandableObject(value)) {
+        rows.push([key, budget.text(value)])
       } else if (ancestors.has(value)) {
         rows.push([key, CIRCULAR_TEXT])
+      } else if (budget.claim(value)) {
+        addContextRows(
+          rows,
+          value,
+          depthLeft - 1,
+          isOnTerminal,
+          key,
+          ancestors,
+          budget
+        )
       } else {
-        addContextRows(rows, value, depthLeft - 1, isOnTerminal, key, ancestors)
+        rows.push([key, REPEATED_TEXT])
       }
     } catch {
       // A getter, or a Proxy trap while the value is inspected, threw.

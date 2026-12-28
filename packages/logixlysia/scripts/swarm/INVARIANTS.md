@@ -136,7 +136,7 @@ BROKEN when the open file itself goes bad, as when its disk is unmounted and mou
 | With `useColors: false`, no line has a color code | `src/logger/create-logger.ts` (`resolveColors`) | **BROKEN** outside our control: on Bun, `console.error` prints in red on a terminal by itself. Seen on Bun 1.3.14, 1.4.5 and 1.5.0. Bun 1.3 also does it for a file while stdout is a terminal. `NO_COLOR` turns both off. `configuration.mdx` says so |
 | A path glob takes time linear in the path | `src/sampling/glob.ts` (`compilePattern`, `compileGlob`) | PROVEN: each token position is entered at most once for each character, and a glob is at most two patterns, as written and as a URL encodes it. `glob-cost.test.ts` |
 | Masking a text takes about linear time | `src/utils/redact.ts` (`queryValueSpans`, `pairValueSpans`, `redactErrorText`) | HOLDS FOR 71 repeated shapes in four places, from 2 to 8 KB, and four of the slowest up to 1 MB. `redact-error-text-time.test.ts` |
-| Masking an object takes time linear in its size | `src/utils/redact.ts` (`Walk`) | **BROKEN** for a graph that shares objects, which is walked once for each path: 20 levels that each hold the next one twice took 0.6 s, and each level doubles it (deferred) |
+| A line costs no more than writing each object in it once, and 16,384 characters | `src/utils/line-budget.ts` (`LineBudget`) | HOLDS FOR 200 seeded graphs in text and JSON, with and without `autoRedact`. `object-graph-cost.test.ts`. `withRedaction` is not covered: it calls the model for each path down to `maxDepth` |
 | Masking never throws and never changes the caller's object | `src/utils/redact.ts` (`redact`, `Walk`) | HOLDS FOR 20,000 random graphs with cycles, throwing getters and revoked proxies |
 
 ## Transports
