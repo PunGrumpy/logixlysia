@@ -2,7 +2,7 @@ import { LOG_LEVELS, levelRank } from '../helpers/level'
 import type { LogLevel, Transport } from '../interfaces'
 import { describeType } from '../utils/describe'
 import { entryTime } from '../utils/entry-time'
-import { catchRejection, runHook } from '../utils/hook'
+import { catchRejection, isThenable, runHook } from '../utils/hook'
 import { isRecord } from '../utils/is-record'
 import { plainJson, stringifyForLog } from '../utils/json'
 import { REDACTED_TEXT } from '../utils/redact'
@@ -1533,6 +1533,18 @@ export const jsonItems = (records: EncodedRecord[]): string =>
   records.map(record => record.text).join(',')
 
 /**
+ * Whether `fetch` sends the content of a body. The types ask for a string, but
+ * JavaScript can return anything. `fetch` sends the rest as an empty body or as
+ * text such as `[object Object]`, and a vendor that answers 200 hides the loss.
+ */
+const isSendable = (body: unknown): boolean =>
+  typeof body === 'string' ||
+  ArrayBuffer.isView(body) ||
+  [ArrayBuffer, Blob, FormData, ReadableStream, URLSearchParams].some(
+    type => body instanceof type
+  )
+
+/**
  * Builds a transport that POSTs batches of log entries to `url`, with the same
  * batching, retry with backoff, bounded queue, `onDropped`, `flush` and
  * `close` that the built-in adapters have. Invalid options or an invalid URL
@@ -1542,11 +1554,22 @@ export const createHttpTransport = (
   input: HttpTransportInput
 ): AdapterTransport => {
   const { body, ...options } = input
-  // A copy of the list, so that a body which empties it loses nothing.
   return createTransport(
     options,
     entry => entry,
-    entries => body([...entries])
+    entries => {
+      // A copy of the list, so that a body which empties it loses nothing.
+      const text: unknown = body([...entries])
+      catchRejection(text)
+      if (!isSendable(text)) {
+        const got = isThenable(text) ? 'promise' : describeType(text)
+        throw transportError(
+          input.name,
+          `body must return a string, got ${got}`
+        )
+      }
+      return text as string
+    }
   )
 }
 
