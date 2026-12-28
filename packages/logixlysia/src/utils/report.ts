@@ -236,17 +236,11 @@ export const reportLosses = (
 }
 
 /** Runs `call` as what `hooks` led to, and not the line that is logged now. */
-export const runBehind = <A extends unknown[]>(
+export const runBehind = <A extends unknown[], T>(
   hooks: HooksBehind,
-  call: (...args: A) => void,
+  call: (...args: A) => T,
   ...args: A
-): void => {
-  if (hookHasRun) {
-    scopes.run({ hooks }, call, ...args)
-  } else {
-    call(...args)
-  }
-}
+): T => (hookHasRun ? scopes.run({ hooks }, call, ...args) : call(...args))
 
 export const runFailureHook = <T>(
   hook: (failure: T) => void,

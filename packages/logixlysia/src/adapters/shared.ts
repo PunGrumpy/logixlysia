@@ -823,6 +823,8 @@ export const createBatchQueue = (input: {
   let dueBefore = 0
   /** Dropped entries that no report has counted yet. */
   let dropped = 0
+  /** The hooks behind all of them. */
+  let droppedBehind = NO_HOOKS
   /**
    * No waiting entry ranks below this. Entries that leave can only raise the
    * real minimum, so it stays true without being updated for them.
@@ -866,8 +868,8 @@ export const createBatchQueue = (input: {
     }
   }
 
-  const isOwn = (hooks: HooksBehind | undefined): boolean =>
-    onDropped !== undefined && hooks?.includes(onDropped) === true
+  const isOwn = (hooks: HooksBehind): boolean =>
+    onDropped !== undefined && hooks.includes(onDropped)
 
   /** Counts at most `most` entries of a batch, and none that `onDropped` logged. */
   const notifyLost = (
@@ -889,7 +891,8 @@ export const createBatchQueue = (input: {
       input.name,
       `${count} entries dropped while ${maxWaiting} were already waiting`
     )
-    if (!reportDrops(error)) {
+    // Not in the scope of the batch that ended, which can hold none of them.
+    if (!runBehind(droppedBehind, reportDrops, error)) {
       dropped += count
     }
   }
@@ -1249,9 +1252,14 @@ export const createBatchQueue = (input: {
     return findQuieter(level)
   }
 
-  const countDropped = (isHookLine: boolean): void => {
+  const countDropped = (hooks: HooksBehind): void => {
+    if (dropped === 0) {
+      droppedBehind = hooks
+    } else if (hooks !== droppedBehind) {
+      droppedBehind = hooksBehindLines([droppedBehind, hooks])
+    }
     dropped += 1
-    if (isHookLine) {
+    if (isOwn(hooks)) {
       return
     }
     notifyDropped(1, 'queue-full')
@@ -1275,9 +1283,9 @@ export const createBatchQueue = (input: {
       return false
     }
     if (isFull()) {
-      const isHookLine = isLoggedBy(onDropped)
-      if (isHookLine || findQuieter(level) === undefined) {
-        countDropped(isHookLine)
+      const hooks = hooksBehindLine()
+      if (isOwn(hooks) || findQuieter(level) === undefined) {
+        countDropped(hooks)
         return false
       }
     }
@@ -1306,7 +1314,7 @@ export const createBatchQueue = (input: {
       hooksBehind.set(waiting, hooks)
     }
     if (evicted) {
-      countDropped(isOwn(hooksBehind.get(evicted)))
+      countDropped(hooksBehind.get(evicted) ?? NO_HOOKS)
     }
     holdBeforeExit(held)
     if (buffer.length >= maxBatchSize && sendsOnItsOwn()) {

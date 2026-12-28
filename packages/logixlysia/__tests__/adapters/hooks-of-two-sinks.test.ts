@@ -9,7 +9,7 @@ import { createSentryTransport } from '../../src/sentry'
 import { spyConsole } from '../_helpers/console'
 import { sleep } from '../_helpers/sleep'
 import { createTempDir, removeTempDir } from '../_helpers/tmp'
-import { stubFetch } from './helpers'
+import { holdFetch, stubFetch } from './helpers'
 import type { FetchStub } from './helpers'
 
 const request = new Request('http://localhost/')
@@ -280,6 +280,73 @@ test('an onDropped hears of an alert about a lost file line, also when its own l
   expect(failures).toBe(2)
   expect(lost).toBe(2)
 })
+
+/** Who logs the line on the wire, the one that waits, and the one a full queue drops. */
+const DROPS = [
+  {
+    dropped: 'a line of the app',
+    from: ['the hook', 'the app', 'the app'],
+    heard: ['lost first', 'lost the count']
+  },
+  {
+    dropped: 'its own line',
+    from: ['the app', 'the app', 'the hook'],
+    heard: ['lost first']
+  }
+]
+
+test.each(DROPS)(
+  'config.onError hears $heard when the onError of an adapter logs that it dropped $dropped',
+  async ({ from, heard: expected }) => {
+    vendor.restore()
+    const held = holdFetch()
+    try {
+      const heard: string[] = []
+      const queue = adapter({
+        maxBatchSize: 1,
+        maxPendingBatches: 1,
+        // Not to this adapter, which would report the loss of that line too.
+        onError: () => logger.debug(request, 'the count')
+      })
+      const logger: Logger = createLogger({
+        config: {
+          onError: ({ error }) => {
+            heard.push(messageOf(error))
+            if (heard.length === 1) {
+              logger.info(request, 'from config.onError')
+            }
+          },
+          transports: [
+            { ...queue, minLevel: 'INFO' },
+            {
+              log: (_level, message) => {
+                if (message === 'first' || message === 'the count') {
+                  throw new Error(`lost ${message}`)
+                }
+              }
+            }
+          ],
+          useTransportsOnly: true
+        }
+      })
+      for (const who of from) {
+        if (who === 'the hook') {
+          logger.debug(request, 'first')
+        } else {
+          logger.info(request, 'a request')
+        }
+      }
+      await sleep(5)
+      held.requests[0]?.respond(new Response('{}'))
+      await sleep(5)
+      held.requests[1]?.respond(new Response('{}'))
+
+      expect(heard).toEqual(expected)
+    } finally {
+      held.restore()
+    }
+  }
+)
 
 type Later = (log: () => void) => void
 const WHENS: Record<string, Later> = {
