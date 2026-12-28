@@ -1,4 +1,5 @@
 import {
+  promises as fs,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -19,12 +20,28 @@ import { createMemoryTransport } from '../../src/testing'
 import { mount, twins, visit } from './app'
 import { predict, rank, STREAM_MS } from './model'
 import type { Line, Plan, Req } from './model'
-import { ADAPTERS, bare, canon, keyOf, reqOf, runs, SECRET } from './sinks'
+import {
+  ADAPTERS,
+  bare,
+  canon,
+  isVendorLate,
+  keyOf,
+  reqOf,
+  roundTrip,
+  runs,
+  SECRET,
+  timeoutOf
+} from './sinks'
 import type { Adapter, Run } from './sinks'
 
 const HOME = mkdtempSync(nodePath.join(tmpdir(), 'logixlysia-swarm-'))
 process.on('exit', () => rmSync(HOME, { force: true, recursive: true }))
 const MAX_SIZE = 2048
+/** How long a flush handed to `waitUntil` may take. */
+const HANDED_MS = 5000
+const TURN_MS = 10
+/** More turns than a flush needs, and far fewer than fit into `HANDED_MS`. */
+const MOST_TURNS = 100
 /** What the access line of a handler that threw has to say. */
 const THROWN: Partial<Record<Req['out'], string[]>> = {
   genthrow: ['mid-stream'],
@@ -40,29 +57,90 @@ const minus = (all: string[], less: string[]): string[] => {
   const left = Map.groupBy(less, key => key)
   return all.filter(key => !left.get(key)?.pop())
 }
-/** Counts ticks, not time: a process the machine paused for long saw one. */
+/**
+ * Counts turns, not time: a process the machine paused for long saw one. What
+ * also needs the network is given turns that go through it, and one in which
+ * the vendor keeps a request waiting is not counted.
+ */
 const eventually = async (
   done: () => boolean,
-  ticks = 1000
+  trip?: () => Promise<void>,
+  turns = 1000
 ): Promise<boolean> => {
-  if (done() || ticks === 0) {
+  if (done() || turns === 0) {
     return done()
   }
-  await Bun.sleep(2)
-  return eventually(done, ticks - 1)
+  await Promise.all([Bun.sleep(2), trip?.()])
+  return eventually(done, trip, trip && isVendorLate() ? turns : turns - 1)
 }
-const ends = (work: Promise<unknown>): Promise<boolean> => {
-  let done = false
-  const finish = async (): Promise<void> => {
-    await work
-    done = true
+
+const waiting = new Set<() => void>()
+process.on('beforeExit', () => {
+  if (waiting.size > 0) {
+    for (const giveUp of waiting) {
+      giveUp()
+    }
+    // Bun ends the process here unless something is open.
+    setTimeout(() => 0, 1)
   }
-  const wait = async (ticks: number): Promise<boolean> => {
-    await Promise.race([finished, Bun.sleep(50)])
-    return done || (ticks > 0 && wait(ticks - 1))
+})
+/**
+ * Whether `work` ends. A flush without a deadline has no bound, so no clock can
+ * tell a hung one from one on a machine that stalls. But only a hung one leaves
+ * this process with nothing to wait for, or sends one request without end.
+ */
+const ends = async (run: Run, work: Promise<unknown>): Promise<boolean> => {
+  const { promise: idle, resolve } = Promise.withResolvers<boolean>()
+  const giveUp = (): void => resolve(false)
+  waiting.add(giveUp)
+  try {
+    return await Promise.race([
+      work.then(() => true),
+      run.endless.promise.then(() => false),
+      idle
+    ])
+  } finally {
+    waiting.delete(giveUp)
   }
-  const finished = finish()
-  return wait(40)
+}
+const openFile = async (): Promise<void> => {
+  const file = await fs.open(`${HOME}/turn`, 'a')
+  await file.close()
+}
+let turning: Promise<void> | undefined
+const takeTurn = async (): Promise<void> => {
+  await Promise.all([Bun.sleep(TURN_MS), roundTrip(), openFile()])
+  turning = undefined
+}
+/**
+ * Whether `work` ends before so many turns have, less those it is excused. A
+ * turn goes through all a flush can wait for, a timer, the vendor and the disk,
+ * so a stall of any of them holds it up. All that wait at once share it.
+ */
+const endsWithin = (
+  work: Promise<unknown>,
+  turns: number,
+  isExcused = () => false
+): Promise<boolean> => {
+  const ending = work.then(() => true)
+  const wait = async (left: number): Promise<boolean> => {
+    const ended = await Promise.race([ending, (turning ??= takeTurn())])
+    return ended || (left > 0 && wait(isExcused() ? left : left - 1))
+  }
+  return wait(turns)
+}
+/**
+ * Judges a flush that `waitUntil` was given. `cut` tells that it may have run
+ * until its deadline, which began before this clock, and left lines behind.
+ * That is right only if the machine held it up, so one that has had its turns
+ * is `hung`.
+ */
+const judgeHanded = async (
+  work: Promise<void>
+): Promise<{ cut: boolean; hung: boolean }> => {
+  const began = performance.now()
+  const ended = await endsWithin(work, MOST_TURNS, isVendorLate)
+  return { cut: performance.now() - began > HANDED_MS / 2, hung: !ended }
 }
 
 // Another app in this process, whose transport never answers. No flush of the
@@ -85,10 +163,13 @@ const boot = (plan: Plan, id: number) => {
     after: new Map(),
     calls: 0,
     console: [],
+    endless: Promise.withResolvers(),
     mostEntries: 0,
     plan,
     refused: 0,
-    stored: []
+    stored: [],
+    tries: new Map(),
+    unread: 0
   }
   runs.set(id, run)
   const dir = `${HOME}/${id}`
@@ -99,7 +180,7 @@ const boot = (plan: Plan, id: number) => {
   }
   const drops: Record<string, number> = {}
   const reported: Record<string, unknown[]> = { vendor: [] }
-  const waits: Promise<void>[] = []
+  const waits: ReturnType<typeof judgeHanded>[] = []
   const slow: string[] = []
   const gate = { open: Promise.resolve() }
   const [create] = ADAPTERS[config.adapter] as Adapter
@@ -115,7 +196,7 @@ const boot = (plan: Plan, id: number) => {
     },
     onError: error => reported.vendor?.push(error),
     retries: config.retries,
-    timeout: config.replies.includes('hang') ? 20 : 5000
+    timeout: timeoutOf(config)
   })
   // Fails, and spoils the time it was given. That hurts no other transport.
   const broken: Transport = {
@@ -143,6 +224,7 @@ const boot = (plan: Plan, id: number) => {
       autoRedact: config.autoRedact,
       consoleFormat: 'json',
       fileFormat: 'json',
+      flushTimeoutMs: HANDED_MS,
       logFilePath: config.diskFull ? '/dev/full' : `${dir}/app.log`,
       logFilter: {
         ...(config.skip && { exclude: ['/skip/**'] }),
@@ -165,7 +247,9 @@ const boot = (plan: Plan, id: number) => {
       showStartupMessage: false,
       transports: [broken, batching, ...(config.late ? [late] : [])],
       useAsyncLocalStorage: true,
-      waitUntil: config.waitUntil ? work => waits.push(work) : undefined
+      waitUntil: config.waitUntil
+        ? work => waits.push(judgeHanded(work))
+        : undefined
     }
   }
   const plugged = (inner?: AnyElysia): AnyElysia => {
@@ -403,37 +487,55 @@ const mayFail = ({
   return /bad|hang|hold/u.test(plain) || plain.includes(row)
 }
 
+/** Whether the logger had to give up a request that may have been stored. */
+const hasUnread = ({ config, run }: World): boolean =>
+  config.replies.includes('hang') || run.unread > 0
+
 const checkVendor = (world: World): void => {
   const { asked, check, config, dropped, drops, run, vendorHas } = world
-  const { adapter, batch, concurrent, pending, perRequest, replies } = config
+  const { adapter, batch, pending, perRequest, replies, retries } = config
   const {
     closed = 0,
     'queue-full': full = 0,
+    rejected = 0,
     'send-failed': failed = 0
   } = drops
-  const hangs = replies.includes('hang')
+  const unread = hasUnread(world)
   const wanted = asked()
   const lacks = minus(wanted, vendorHas()).length
   // A given-up or unread request may have been stored, so its count may be
-  // both. A batch split by a 413 counts whole when one half fails.
-  const unsure = closed + (hangs || replies.includes('big') ? failed : 0)
+  // both. A batch split by a 413 counts whole when one half fails. An entry
+  // stored twice after an unread request passes for one that has its key.
+  const repeated = wanted.length - new Set(wanted).size
+  const unsure =
+    closed +
+    (unread ? repeated : 0) +
+    (unread || replies.includes('big') ? failed : 0) +
+    (unread ? rejected : 0)
+  // Sent again after an unread refusal, an entry is refused twice.
+  const twice = run.unread > 0 && retries > 0
   const honest =
     lacks >= dropped() - unsure &&
-    run.refused <= failed + closed &&
-    (mayFail(config) || failed === 0) &&
+    (twice || run.refused <= failed + closed) &&
+    (mayFail(config) || run.unread > 0 || failed === 0) &&
     (full === 0 || wanted.length > pending * batch)
   check(honest, 'dropped', adapter, drops, { lacks, refused: run.refused })
   const again = minus(vendorHas(), wanted)
-  const strange = hangs ? again.filter(key => !wanted.includes(key)) : again
+  const strange = unread ? again.filter(key => !wanted.includes(key)) : again
   check(strange.length === 0, 'duplicate', adapter, strange)
   check(run.mostEntries <= perRequest, 'batch', run.mostEntries)
+}
 
+/** The stored entries against the console: their order, and their times. */
+const checkStored = (world: World): void => {
+  const { check, config, run } = world
+  const { adapter, concurrent } = config
   // Only a 404 repeats its key, and then which line it is cannot be told.
   const known = run.stored.filter(entry => !keyOf(entry).endsWith('p'))
   const keys = run.console.map(line => line.key)
   const places = known.map(entry => keys.indexOf(keyOf(entry)))
   const ordered = places.every((place, i) => place >= (places[i - 1] ?? 0))
-  const loose = concurrent > 1 || hangs || adapter === 'loki'
+  const loose = concurrent > 1 || hasUnread(world) || adapter === 'loki'
   check(loose || ordered, 'order', adapter, places)
   for (const [i, entry] of known.entries()) {
     const time = run.console[places[i] as number]?.json.timestamp
@@ -504,7 +606,7 @@ const checkSocket = async (
   check(isDeepStrictEqual(got.toSorted(), want.toSorted()), 'ws', got, want)
   if (config.waitUntil) {
     // A socket's lines belong to no request, so nothing hands them over.
-    world.waits.push(flushLogixlysia(world.options))
+    world.waits.push(judgeHanded(flushLogixlysia(world.options)))
   }
   // Bun 1.3 never settles this stop when a socket has just closed.
   await Promise.race([app.server?.stop(true), Bun.sleep(5)])
@@ -552,6 +654,12 @@ export const execute = async (
     await Promise.all(work)
     work.clear()
   }
+  /** What one of these left at its deadline, a flush without one still sends. */
+  const handedOver = async (when: string): Promise<void> => {
+    const flushes = await Promise.all(world.waits.splice(0))
+    check(!flushes.some(({ hung }) => hung), 'hang', when, 'waitUntil')
+    await (flushes.some(({ cut }) => cut) && flushLogixlysia(options))
+  }
   let deadlines = 0
   const flush = async (close: boolean, timeoutMs?: number): Promise<void> => {
     const when = `${close ? 'close' : 'flush'} ${timeoutMs ?? ''}`
@@ -563,15 +671,16 @@ export const execute = async (
       gate.open = promise
       deadlines += timeoutMs > 0 ? 1 : 0
       const flushed = flushLogixlysia(options, { close, timeoutMs })
-      check(await ends(flushed), 'hang', when)
+      const turns = MOST_TURNS + timeoutMs / TURN_MS
+      check(await endsWithin(flushed, turns), 'hang', when)
       resolve()
       return
     }
     const flushed =
       config.waitUntil && !close
-        ? Promise.all(world.waits)
+        ? handedOver(when)
         : flushLogixlysia(options, { close })
-    check(await ends(flushed), 'hang', when)
+    check(await ends(run, flushed), 'hang', when)
     checkDelivered(world, when, upTo)
     if (work.size === 0) {
       checkFiles(world, when)
@@ -598,13 +707,13 @@ export const execute = async (
         // Nobody flushes: the interval timer alone must send what is waiting.
         const sent = (): boolean =>
           minus(asked(), world.vendorHas()).length <= dropped()
-        check(await eventually(sent), 'timer', config.adapter, drops)
+        check(await eventually(sent, roundTrip), 'timer', config.adapter, drops)
       }
     }
   }
   // A deadline may leave writes running; what is judged is where they end.
   check(
-    await ends(flushLogixlysia(options, { close: true })),
+    await ends(run, flushLogixlysia(options, { close: true })),
     'hang',
     'last close'
   )
@@ -614,6 +723,7 @@ export const execute = async (
   const text = checkFiles(world, 'end')
   checkDelivered(world, 'end')
   checkVendor(world)
+  checkStored(world)
   checkReports(world, deadlines)
   check(world.slow.length <= run.console.length, 'duplicate', 'slow transport')
   const console = run.console.map(line => line.text)

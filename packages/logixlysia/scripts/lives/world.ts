@@ -30,11 +30,15 @@ const twinPorts = [false, true].map(aot => {
   const twin = mount(new Elysia({ aot }), mount(new Elysia({ aot })))
   return twin.listen({ hostname: '127.0.0.1', port: 0 }).server?.port
 })
-/** Polls, and counts turns, not time: a machine that stalled saw one turn. */
-const until = async (done: () => unknown, turns = 500): Promise<void> => {
+/** Polls for as many turns as it is given, however long those take. */
+const until = async (
+  done: () => unknown,
+  turn: () => Promise<unknown>,
+  turns: number
+): Promise<void> => {
   if (!done() && turns > 0) {
-    await Bun.sleep(2)
-    await until(done, turns - 1)
+    await turn()
+    await until(done, turn, turns - 1)
   }
 }
 const HOP = /^(?:x-request-id|date|content-length|transfer-encoding)$/u
@@ -91,6 +95,7 @@ const live = async (era: Era, index: number, runs: Run[]) => {
   let dying = false
   let hung = false
   let quiet = 0
+  let ringing: Promise<void> | undefined
   let skew = 0
   const hear = (row: string): void => {
     quiet = 0
@@ -166,12 +171,26 @@ const live = async (era: Era, index: number, runs: Run[]) => {
     }
     run.answered.push({ verify, want })
   }
-  // Nobody waits for the child while this harness waits for a line.
-  const wait = (run: Run, isDone: () => boolean): Promise<void> =>
-    until(() => {
-      quiet = 0
-      return isDone() || run.failures.length > 0
-    })
+  /** Waits for what the child does by itself, for so many turns of the child. */
+  const wait = (run: Run, isDone: () => boolean): Promise<void> => {
+    const port = tellings(run, 'bell')[0]?.[1]
+    // Those that wait at once share a turn, so that they do not add to a load.
+    const ring = async (): Promise<void> => {
+      await fetch(`http://127.0.0.1:${port}`)
+        .then(answer => answer.text())
+        .catch(() => Bun.sleep(2))
+      ringing = undefined
+    }
+    const turn = (): Promise<void> => (ringing ??= ring())
+    return until(
+      () => {
+        quiet = 0
+        return isDone() || run.failures.length > 0
+      },
+      turn,
+      500
+    )
+  }
   /** What a tenant does once its clients have their answers. */
   const conclude = async (run: Run, { act, timeoutMs }: Life['phases'][0]) => {
     const { answered, heard, lines } = run
@@ -242,7 +261,13 @@ const live = async (era: Era, index: number, runs: Run[]) => {
   }, 100)
   const tenants = runs.map(({ dir, key, life }) => ({ dir, key, life }))
   say({ death, tenants, vendor: vendorUrl })
-  await until(() => runs.at(-1)?.told[0] ?? server.exitCode !== null, 9000)
+  await until(
+    () =>
+      tellings(runs.at(-1) as Run, 'up')[0] ??
+      (server.exitCode !== null || server.signalCode !== null),
+    () => Bun.sleep(2),
+    Infinity
+  )
   await pass(0)
   await pass(1)
   if (death === 'idle') {

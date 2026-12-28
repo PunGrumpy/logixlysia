@@ -47,6 +47,8 @@ const shrink = async (plan: Plan, invariant?: string): Promise<Plan> => {
   return best.ops.length < plan.ops.length ? shrink(best, invariant) : best
 }
 
+// A run that stops before its last line has not passed.
+process.exitCode = 1
 let failed = 0
 const judge = async (seed: number): Promise<void> => {
   const plan = generate(seed, Object.keys(ADAPTERS))
@@ -74,8 +76,13 @@ const lane = async (): Promise<void> => {
     await judge(seed)
   }
 }
-const started = performance.now()
-await Promise.all(Array.from({ length: 6 }, lane))
-const seconds = ((performance.now() - started) / 1000).toFixed(1)
-print(`SUMMARY seeds=${count} failed=${failed} seconds=${seconds}`)
-process.exit(failed > 0 ? 1 : 0)
+// Not awaited here: while a module waits, Bun never says that it is idle, and
+// that is what tells a hung flush.
+const main = async (): Promise<void> => {
+  const started = performance.now()
+  await Promise.all(Array.from({ length: 6 }, lane))
+  const seconds = ((performance.now() - started) / 1000).toFixed(1)
+  print(`SUMMARY seeds=${count} failed=${failed} seconds=${seconds}`)
+  process.exit(failed > 0 ? 1 : 0)
+}
+main()

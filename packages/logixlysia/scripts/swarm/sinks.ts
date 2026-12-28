@@ -33,11 +33,17 @@ export interface Run {
   after: Map<string, () => void>
   calls: number
   console: { json: Json; key: string; seen?: boolean; text: string }[]
+  /** Settles when a request comes more often than `retries` allows. */
+  endless: PromiseWithResolvers<void>
   mostEntries: number
   plan: Plan
   /** Entries of requests that were refused for good. */
   refused: number
   stored: string[]
+  /** How often each body came. */
+  tries: Map<string, number>
+  /** Requests that ran out of time: the logger cannot know what became of them. */
+  unread: number
 }
 export const runs = new Map<number, Run>()
 export const runOf = (text: string): Run | undefined =>
@@ -45,13 +51,19 @@ export const runOf = (text: string): Run | undefined =>
 export const reqOf = (run: Run | undefined, id: number): Req | undefined =>
   run?.plan.ops.find((op): op is Req => op.t === 'req' && op.id === id)
 
+/** How long a request may take. Only a vendor told to hang needs that long. */
+export const timeoutOf = ({ replies }: Plan['config']): number =>
+  replies.includes('hang') ? 20 : 5000
+const textOf = (sent: Uint8Array<ArrayBuffer>, zipped: boolean): string =>
+  new TextDecoder().decode(zipped ? gunzipSync(sent) : sent)
+
 // The vendor: one server for every adapter. The plan scripts its answers, and
 // it stores exactly what it says it stored.
 const vendor = Bun.serve({
   fetch: async request => {
     const sent = await request.bytes()
     const zipped = request.headers.get('content-encoding') === 'gzip'
-    const body = new TextDecoder().decode(zipped ? gunzipSync(sent) : sent)
+    const body = textOf(sent, zipped)
     const run = runOf(body)
     if (!run) {
       return new Response('', { status: 400 })
@@ -61,6 +73,11 @@ const vendor = Bun.serve({
     run.mostEntries = Math.max(run.mostEntries, entries.length)
     const reply = replies[run.calls % replies.length]
     run.calls += 1
+    const tries = (run.tries.get(body) ?? 0) + 1
+    run.tries.set(body, tries)
+    if (tries > run.plan.config.retries + 1) {
+      run.endless.resolve()
+    }
     // A date a few milliseconds away. A zero waits for the backoff, and a flush
     // of many batches would outlast the two seconds it gets here.
     const soon = new Date(Date.now() + 10).toISOString()
@@ -92,13 +109,47 @@ const vendor = Bun.serve({
     return Response.json({ failed: lost, partialSuccess, rejected: lost })
   },
   hostname: '127.0.0.1',
+  // It never hangs up first. A stall would make that a failed request.
+  idleTimeout: 0,
   port: 0
 })
+// So that the process has nothing left to wait for once every flush hangs.
+vendor.unref()
 const url = `http://127.0.0.1:${vendor.port}`
 // Datadog's host cannot be configured, and nothing may leave this machine.
 const realFetch = globalThis.fetch
-globalThis.fetch = ((input: string, init?: RequestInit) =>
-  realFetch(url + new URL(input).pathname, init)) as typeof fetch
+/** When each request that still has no answer was sent. */
+const unanswered = new Set<{ began: number }>()
+/** Whether a request waits for its answer, which the vendor gives at once. */
+export const isVendorLate = (): boolean =>
+  [...unanswered].some(({ began }) => performance.now() - began > 100)
+globalThis.fetch = (async (input: string, init: RequestInit) => {
+  const request = { began: performance.now() }
+  unanswered.add(request)
+  try {
+    return await realFetch(url + new URL(input).pathname, init)
+  } catch (error) {
+    if ((error as Error).name === 'TimeoutError') {
+      const sent = await new Response(init.body).bytes()
+      const zipped = new Headers(init.headers).has('content-encoding')
+      const run = runOf(textOf(sent, zipped))
+      const took = performance.now() - request.began
+      // One that gives up far too early has read its timeout wrong. By a little
+      // it only seems to, when this process was paused after the timeout began.
+      if (run && took > timeoutOf(run.plan.config) / 2) {
+        run.unread += 1
+      }
+    }
+    throw error
+  } finally {
+    unanswered.delete(request)
+  }
+}) as typeof fetch
+/** One trip to the vendor and back, which a stall holds up like any other. */
+export const roundTrip = async (): Promise<void> => {
+  const answer = await realFetch(url, { body: '-', method: 'POST' })
+  await answer.text()
+}
 
 export type Adapter = [
   create: (options: BatchTransportOptions) => Transport,
