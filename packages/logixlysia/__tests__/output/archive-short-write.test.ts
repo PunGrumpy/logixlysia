@@ -8,11 +8,10 @@ const LIMIT_KIB = 200
 const ROTATED = 'app.log.2026-01-02-03-04-05-123-1000'
 
 const script = `
-import { archivesSettled, queueArchive } from ${JSON.stringify(path.resolve(import.meta.dir, '../../src/output/rotation-manager'))}
+import { queueArchive } from ${JSON.stringify(path.resolve(import.meta.dir, '../../src/output/rotation-manager'))}
 process.on('SIGXFSZ', () => {})
 const [live, rotated] = process.argv.slice(2)
-queueArchive(live, rotated, { compress: true }, error => console.log(String(error)))
-await archivesSettled(live)
+await queueArchive(live, rotated, { compress: true }, error => console.log(String(error)))
 `
 
 // Text gzip cannot shrink below the limit, the same bytes in every run.

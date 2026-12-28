@@ -1,11 +1,7 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
-import {
-  archivesSettled,
-  compressFile,
-  queueArchive
-} from '../../src/output/rotation-manager'
+import { compressFile, queueArchive } from '../../src/output/rotation-manager'
 import { seededRandom } from '../_helpers/seeded'
 import { createTempDir, removeTempDir } from '../_helpers/tmp'
 
@@ -44,8 +40,7 @@ const keptOf = async (
       await compressFile(nameOf(order))
     }
   }
-  queueArchive(live, nameOf(rotated.at(-1)?.order ?? 0), { maxFiles })
-  await archivesSettled(live)
+  await queueArchive(live, nameOf(rotated.at(-1)?.order ?? 0), { maxFiles })
   const names = await fs.readdir(dir)
   await Promise.all(names.map(name => fs.rm(path.join(dir, name))))
   return names

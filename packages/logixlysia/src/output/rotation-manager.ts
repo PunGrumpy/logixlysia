@@ -6,12 +6,7 @@ import type * as Streams from 'node:stream/promises'
 import type * as Zlib from 'node:zlib'
 import type { LogRotationConfig } from '../interfaces'
 import { describeFailure, printFailure } from '../utils/report'
-import {
-  getRotatedFiles,
-  ifThere,
-  parseRetention,
-  parseSize
-} from '../utils/rotation'
+import { getRotatedFiles, ifThere, parseRetention } from '../utils/rotation'
 import { writeWhole } from './fs'
 import { createKeyedMutex } from './keyed-mutex'
 
@@ -131,22 +126,6 @@ export const compressFile = async (
   }
 }
 
-export const shouldRotate = async (
-  filePath: string,
-  config: LogRotationConfig
-): Promise<boolean> => {
-  if (config.maxSize === undefined) {
-    return false
-  }
-  const maxSize = parseSize(config.maxSize)
-  try {
-    const { size } = await fs.stat(filePath)
-    return size > maxSize
-  } catch {
-    return false
-  }
-}
-
 interface FileStat {
   path: string
   stat: Stats
@@ -262,22 +241,5 @@ export const queueArchive = async (
     reportRotationError(error, onError)
   } finally {
     release()
-  }
-}
-
-export const archivesSettled = async (filePath: string): Promise<void> => {
-  const release = await archiveLock.acquire(filePath)
-  release()
-}
-
-export const performRotation = async (
-  filePath: string,
-  config: LogRotationConfig,
-  onError?: RotationErrorReporter,
-  fileMode?: number
-): Promise<void> => {
-  const rotated = await rotateFile(filePath)
-  if (rotated) {
-    await queueArchive(filePath, rotated, config, onError, fileMode)
   }
 }

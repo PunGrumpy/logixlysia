@@ -4,16 +4,29 @@ import type { FileHandle } from 'node:fs/promises'
 import path from 'node:path'
 import { Readable } from 'node:stream'
 import { gunzipSync } from 'node:zlib'
+import type { LogRotationConfig } from '../../src/interfaces'
 import {
   compressFile,
   getRotatedFileName,
-  performRotation,
-  shouldRotate
+  queueArchive,
+  rotateFile
 } from '../../src/output/rotation-manager'
 import { permBits } from '../_helpers/perm-bits'
 import { createTempDir, removeTempDir } from '../_helpers/tmp'
 
 const DAY_MS = 86_400_000
+
+const performRotation = async (
+  filePath: string,
+  config: LogRotationConfig,
+  onError?: (error: unknown) => void,
+  fileMode?: number
+): Promise<void> => {
+  const rotated = await rotateFile(filePath)
+  if (rotated) {
+    await queueArchive(filePath, rotated, config, onError, fileMode)
+  }
+}
 
 // A read that gives one chunk and then fails, as a disk error mid-file would.
 const brokenRead = async function* brokenRead(): AsyncGenerator<Buffer> {
@@ -28,36 +41,6 @@ describe('getRotatedFileName', () => {
     expect(getRotatedFileName('/tmp/app.log', date)).toBe(
       '/tmp/app.log.2026-01-02-03-04-05-123'
     )
-  })
-})
-
-describe('shouldRotate', () => {
-  let dir: string
-
-  beforeEach(async () => {
-    dir = await createTempDir()
-  })
-
-  afterEach(async () => {
-    await removeTempDir(dir)
-  })
-
-  test('returns false when maxSize is undefined', async () => {
-    const filePath = path.join(dir, 'app.log')
-    await fs.writeFile(filePath, 'x'.repeat(100))
-    expect(await shouldRotate(filePath, {})).toBe(false)
-  })
-
-  test('returns true when the file exceeds maxSize', async () => {
-    const filePath = path.join(dir, 'app.log')
-    await fs.writeFile(filePath, 'x'.repeat(100))
-    expect(await shouldRotate(filePath, { maxSize: 10 })).toBe(true)
-  })
-
-  test('returns false when the file is smaller than maxSize', async () => {
-    const filePath = path.join(dir, 'app.log')
-    await fs.writeFile(filePath, 'x'.repeat(10))
-    expect(await shouldRotate(filePath, { maxSize: 1000 })).toBe(false)
   })
 })
 
