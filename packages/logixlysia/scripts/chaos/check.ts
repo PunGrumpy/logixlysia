@@ -9,6 +9,7 @@ import { secrets, tokensOf } from './payload'
 import { now } from './sim'
 import { STREAM_STEP_MS } from './traffic'
 import { keyOf } from './vendor'
+import type { Seen } from './vendor'
 
 const KEY = /vt\d+k/u
 
@@ -28,7 +29,11 @@ export const checkText = (
 }
 
 /** Whether an `onDropped` logged it. */
-const isEcho = ({ text }: Got): boolean => text.includes('lost some')
+const isEcho = ({ text }: Seen): boolean => text.includes('lost some')
+
+/** How many lines that an `onDropped` logged may be lost without a call. */
+export const lostEchoes = ({ riskyEchoes, vendor }: Feed): number =>
+  Math.max(0, riskyEchoes - vendor.stored.filter(isEcho).length)
 
 const visible = (line: Line): boolean => !line.held || line.scope.rescued
 
@@ -214,7 +219,7 @@ export const checkDelivery = (fail: Fail, feed: Feed): void => {
   const unsure =
     vendor.sawSplit && dropReasons.has('closed') ? got.length : vendor.ambiguous
   const total = delivered + dropped + unheard
-  if (total < got.length || total > got.length + unsure) {
+  if (total + lostEchoes(feed) < got.length || total > got.length + unsure) {
     fail(
       'delivery',
       `${name}: ${got.length} logged, ${delivered} delivered and ${dropped} counted as dropped (${[...dropReasons].join(', ')})`

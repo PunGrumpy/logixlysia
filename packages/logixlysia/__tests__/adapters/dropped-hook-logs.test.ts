@@ -73,9 +73,7 @@ test.each(Array.from({ length: 40 }, (_, seed) => seed))(
 
     expect(lost.length).toBeGreaterThan(1)
     expect(lost.length).toBeLessThanOrEqual(requests)
-    expect(kept + counted).toBeGreaterThanOrEqual(requests)
-    // The hook's own lines are counted too when a louder one takes their place.
-    expect(kept + counted).toBeLessThanOrEqual(requests + lost.length)
+    expect(kept + counted).toBe(requests)
   }
 )
 

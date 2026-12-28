@@ -1353,9 +1353,8 @@ describe('a process that ends on its own', () => {
       })
       const proc = await runScript(script, { cwd: packageRoot })
 
-      // Three rounds as a rule; under load a socket slow to close can start
-      // the budget over, and the exit window still bounds it.
-      expect(proc.stdout).toMatch(/^sent:[3-9]\n$/u)
+      // The line, then the one the hook logs. No call follows the second loss.
+      expect(proc.stdout).toBe('sent:2\n')
       expect(proc.exitCode).toBe(0)
       expect(proc.elapsedMs).toBeLessThan(MAX_EXIT_MS)
     },

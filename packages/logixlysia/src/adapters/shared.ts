@@ -7,7 +7,13 @@ import { isRecord } from '../utils/is-record'
 import { plainJson, stringifyForLog, stringifyRest } from '../utils/json'
 import { LineBudget } from '../utils/line-budget'
 import { REDACTED_TEXT } from '../utils/redact'
-import { createPrinter, createThrottle } from '../utils/report'
+import {
+  createPrinter,
+  createThrottle,
+  isLoggedBy,
+  runFailureHook,
+  runOutsideHook
+} from '../utils/report'
 import { sanitizeLogText } from '../utils/sanitize'
 import { settle } from '../utils/settle'
 import { onlyReads, writeOnce } from '../utils/shared-text'
@@ -584,6 +590,8 @@ interface Batch {
   count: number
   /** Set once: an answer that lands after a close gave it up is not counted. */
   ended: boolean
+  /** How many of them `onDropped` did not log itself. */
+  fromOthers: number
   /** `holdsBegun` when its latest request started. */
   holdsSeen: number
   /** How many entries had left the buffer before it. */
@@ -786,7 +794,8 @@ export const createBatchQueue = (input: {
     flushIntervalMs,
     maxBatchSize,
     maxConcurrentRequests = 1,
-    maxPendingBatches = DEFAULT_MAX_PENDING_BATCHES
+    maxPendingBatches = DEFAULT_MAX_PENDING_BATCHES,
+    onDropped
   } = input
   const maxWaiting = maxPendingBatches * maxBatchSize
   const maxPerRequest = input.maxEntriesPerRequest ?? maxWaiting
@@ -818,8 +827,14 @@ export const createBatchQueue = (input: {
   let holdsBegun = 0
   /** Whether the last batch to end was lost. */
   let failing = false
-  /** `onDropped` calls under way: what the hook logs must not call it again. */
-  let notifying = 0
+  /**
+   * Whether entries were lost since a request last delivered what others than
+   * `onDropped` logged. Only then does `push` look for lines of the hook, so
+   * that a queue that loses nothing does not pay for it.
+   */
+  let losing = false
+  /** Entries that `onDropped` logged. Losing one must not call it again. */
+  const hookLines = new WeakSet<LogEntry>()
 
   const onHold = (): boolean => performance.now() < heldUntil
   const hasSlot = (): boolean => inFlight.size < maxConcurrentRequests
@@ -829,18 +844,23 @@ export const createBatchQueue = (input: {
   const isDue = (): boolean =>
     taken < dueBefore || buffer.length >= maxBatchSize
 
-  const report = createQueueReporter(input.name, input.onError)
-  const reportDrops = createQueueReporter(input.name, input.onError)
+  // A line of `onDropped` can start the timer or the request that ends here.
+  // What `onError` then logs is not a line of `onDropped`.
+  const onError =
+    input.onError &&
+    ((error: unknown) =>
+      runOutsideHook(onDropped, () => input.onError?.(error)))
+  const report = createQueueReporter(input.name, onError)
+  const reportDrops = createQueueReporter(input.name, onError)
   const dropReportIsDue = createThrottle()
 
   const notifyDropped = (
     count: number,
     reason: 'closed' | 'queue-full' | 'rejected' | 'send-failed'
   ): void => {
-    if (count > 0) {
-      notifying += 1
-      runHook(() => input.onDropped?.({ count, reason }))
-      notifying -= 1
+    losing = true
+    if (count > 0 && onDropped) {
+      runFailureHook(onDropped, { count, reason })
     }
   }
 
@@ -861,7 +881,7 @@ export const createBatchQueue = (input: {
 
   const reportRejected = (batch: Batch, rejected: RejectedEntries): void => {
     const count = Math.min(rejected.count, batch.count)
-    notifyDropped(count, 'rejected')
+    notifyDropped(Math.min(count, batch.fromOthers), 'rejected')
     report(
       transportError(
         input.name,
@@ -958,6 +978,9 @@ export const createBatchQueue = (input: {
       }
       batch.ended = true
       failing = false
+      // A request with only the hook's own lines leaves it as it is: the hook
+      // may have more to log, and a loop needs no line of anyone else.
+      losing &&= batch.fromOthers === 0
       // A request already on the wire when the hold began says nothing
       // about the backend's answer to a request sent after it.
       if (batch.holdsSeen === holdsBegun && onHold()) {
@@ -983,7 +1006,7 @@ export const createBatchQueue = (input: {
       }
       batch.ended = true
       failing = true
-      notifyDropped(batch.count, 'send-failed')
+      notifyDropped(batch.fromOthers, 'send-failed')
       if (cause && waiters.has(cause)) {
         cause.failure ??= { error }
       } else {
@@ -1018,6 +1041,7 @@ export const createBatchQueue = (input: {
       controller: new AbortController(),
       count: entries.length,
       ended: false,
+      fromOthers: entries.filter(entry => !hookLines.has(entry)).length,
       holdsSeen: holdsBegun,
       start: taken
     }
@@ -1199,8 +1223,11 @@ export const createBatchQueue = (input: {
     return findQuieter(level)
   }
 
-  const countDropped = (): void => {
+  const countDropped = (isHookLine: boolean): void => {
     dropped += 1
+    if (isHookLine) {
+      return
+    }
     notifyDropped(1, 'queue-full')
     // With nothing in flight no send ends to report this, during a
     // `Retry-After` wait or once the exit budget is spent.
@@ -1212,7 +1239,7 @@ export const createBatchQueue = (input: {
   /** Whether an entry gets a place; one that does not is counted here. */
   const admits = (level: LogLevel): boolean => {
     if (closed) {
-      if (notifying === 0) {
+      if (!isLoggedBy(onDropped)) {
         notifyDropped(1, 'closed')
       }
       return false
@@ -1221,13 +1248,12 @@ export const createBatchQueue = (input: {
       lateEntries.set(held, (lateEntries.get(held) ?? 0) + 1)
       return false
     }
-    if (isFull() && notifying > 0) {
-      dropped += 1
-      return false
-    }
-    if (isFull() && findQuieter(level) === undefined) {
-      countDropped()
-      return false
+    if (isFull()) {
+      const isHookLine = isLoggedBy(onDropped)
+      if (isHookLine || findQuieter(level) === undefined) {
+        countDropped(isHookLine)
+        return false
+      }
     }
     return true
   }
@@ -1244,14 +1270,16 @@ export const createBatchQueue = (input: {
     if (!admits(entry.level)) {
       return
     }
-    const evicted = isFull() ? findQuieter(entry.level) : undefined
-    if (evicted !== undefined) {
-      buffer.splice(evicted, 1)
-    }
+    const index = isFull() ? findQuieter(entry.level) : undefined
+    const [evicted] = index === undefined ? [] : buffer.splice(index, 1)
     quietest = Math.min(quietest, levelRank(entry.level))
-    buffer.push(new HeldEntry(entry, text))
-    if (evicted !== undefined) {
-      countDropped()
+    const waiting = new HeldEntry(entry, text)
+    buffer.push(waiting)
+    if (losing && isLoggedBy(onDropped)) {
+      hookLines.add(waiting)
+    }
+    if (evicted) {
+      countDropped(hookLines.has(evicted))
     }
     holdBeforeExit(held)
     if (buffer.length >= maxBatchSize && sendsOnItsOwn()) {

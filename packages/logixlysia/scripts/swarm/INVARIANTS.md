@@ -20,7 +20,7 @@ A **layout** is one of the eight ways to mount the plugin in `__tests__/_helpers
 | Each entry handed to a batching transport is delivered, or counted in `onDropped` | `src/adapters/shared.ts` (`admits`, `runSend`, `release`, `countDropped`, `notifyDropped`) | HOLDS FOR 10,000 seeds of `swarm` and 2,000 of `gauntlet`, with the exceptions below |
 | Context from one request never appears on another | `src/logger/emit.ts` (`recordKey`), `src/index.ts` (`recordIn`, `currentRecord`), `src/context/request-context.ts` (`createRequestContextStore`) | HOLDS FOR 10,000 seeds of `swarm` and 2,000 of `gauntlet`. **BROKEN** for `useLogger()` around an inner app on the hook path |
 | With `autoRedact`, no planted secret reaches a sink | `src/logger/emit.ts` (`writeRecord`, `loggedRequest`, `loggedRoute`), `src/utils/redact.ts` (`redact`, `redactRequest`, `redactString`) | HOLDS FOR 10,000 seeds of `swarm`, 2,000 of `gauntlet` and 1,000 of `swarm:hostile`; that sinks get only the masked copy is PROVEN |
-| No logger failure changes the app's response | `src/logger/emit.ts` (`emit`, `withoutHook`), `src/utils/hook.ts` (`runHook`), `src/utils/report.ts` (`createErrorReporter`, `isLoggedBy`), `src/output/index.ts` (`logToTransports`) | HOLDS FOR 10,000 seeds of `swarm` and 2,000 of `gauntlet`. **BROKEN** for an `onDropped` that logs after an `await`, and in one case with `withRedaction`: the response never comes |
+| No logger failure changes the app's response | `src/logger/emit.ts` (`emit`, `withoutHook`), `src/utils/hook.ts` (`runHook`), `src/utils/report.ts` (`createErrorReporter`, `isLoggedBy`), `src/output/index.ts` (`logToTransports`) | HOLDS FOR 10,000 seeds of `swarm` and 2,000 of `gauntlet`, and for an `onDropped` that logs (`dropped-hook-logs-later.test.ts`) |
 | `flushLogixlysia({ timeoutMs })` and shutdown end within their deadline | `src/output/shutdown.ts` (`shutdownWithin`, `startDeadline`, `flushAll`) | PROVEN |
 | Rotation never loses a line, and a count in `maxFiles` never deletes the newest archive | `src/output/file-sink.ts` (`flushAfter`, `maybeRotate`, `getFileSink`), `src/output/rotation-manager.ts` (`queueArchive`, `cleanupRotated`) | No loss: HOLDS FOR 10,000 seeds of `swarm` and 2,000 of `gauntlet`. Newest archive: PROVEN |
 
@@ -51,7 +51,7 @@ Fixed before: a `HEAD` answered by a stream had no line (`head-stream-line.test.
 
 Two kinds of entry are left out of `onDropped`:
 
-- A line that `onDropped` itself logs to a queue that is full or closed. Counting it would call the hook again, without end (`dropped-hook-logs.test.ts`).
+- A line that `onDropped` itself logs, when the queue is full or closed, or when its request fails or is rejected. Counting it would call the hook again, without end (`dropped-hook-logs-later.test.ts`). A close at its deadline and the report at exit count it.
 - A line logged so late in `exit` that the adapters' last report is over, as in an `exit` listener that was added after the first entry.
 
 BROKEN in one place: when a batch is split on a 413 and one half then fails, `send-failed` counts the whole batch, so it says more than was lost (plan 209, deferred). It never says less.
@@ -86,12 +86,12 @@ BROKEN with `useAsyncLocalStorage` when a handler calls `inner.handle(...)` and 
 A hook that logs with the plugin's own logger can cause the next failure, when the sink that failed gets its line too. Two guards end that loop:
 
 - `config.onError`: `createErrorReporter` runs the hook in a scope of its own, and `emit` asks `isLoggedBy` whether a line comes from that scope. A sink that fails for such a line goes to stderr and not to the hook. This also covers what the hook logs after an `await` or from a timer (`on-error-that-logs.test.ts`).
-- `onDropped` of an adapter and of `withRedaction`: a line that the hook logs before it returns is dropped without another call when the queue is full or closed (`dropped-hook-logs.test.ts`).
+- `onDropped` of an adapter, and both hooks of `withRedaction`: `runFailureHook` runs them in the same kind of scope, and a line from that scope is lost without another call. The scope follows a line through the model of `withRedaction` to the adapter inside. An adapter asks for the scope when its queue is full or closed. For an entry that has a place it asks only from a loss until a request delivers a line of anyone else, and marks the entry, so that a failed or rejected batch counts the other entries only (`dropped-hook-logs.test.ts`, `dropped-hook-logs-later.test.ts`). The adapter's `onError` runs outside that scope, so what it logs is counted.
 
-BROKEN for what the guards do not see. Each case had five requests and then one second:
+A line that `onDropped` logs after such a delivery is not marked, and calls the hook once more if its batch fails. One line of the app cannot start a loop that way: with a vendor that takes every second request, a hook that logged two lines from timers ran once in three seconds.
 
-- An `onDropped` that logs after an `await` that waits for nothing, while the queue is full. The microtask queue never empties, and the process answers nothing more. `withRedaction` does the same with its own `onDropped`. So does the `onDropped` of an adapter inside `withRedaction`, even when it logs at once, if the model answers without waiting.
-- An `onDropped` of an adapter that logs from a timer ran 2,400 more times. Inside `withRedaction` with a model that waits for a timer, one that logs at once ran 24,000 more times. The app still answered.
+BROKEN for what the guards do not see. The first case had five requests and then one second:
+
 - The `onError` option of an adapter, when it logs to that adapter. Each failed send calls it again: about 50 times with `flushIntervalMs: 20` and 800 with `0`. The answers were not late. `configuration.mdx` says that this option is not covered.
 - A `config.onError` that hands the failure to a loop that was running before, which then logs it. The scope does not follow it there, and the hook ran 82,000 more times.
 

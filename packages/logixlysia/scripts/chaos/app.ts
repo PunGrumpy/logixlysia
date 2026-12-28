@@ -70,6 +70,8 @@ export interface Feed extends Sink {
   full: { at: number; handed: number }[]
   /** The model in front has a queue of its own, which drops what comes last. */
   redactsFirst: boolean
+  /** Lines its own `onDropped` logged after a failed send. No call counts one that is lost. */
+  riskyEchoes: number
   /** Lines its own `onDropped` logged to a full or closed queue, which no call counts. */
   unheard: number
   vendor: Vendor
@@ -329,6 +331,7 @@ const addFeed = (
     got: [],
     minLevel: options.minLevel,
     name,
+    riskyEchoes: 0,
     unheard: 0,
     vendor
   }
@@ -353,7 +356,7 @@ const addFeed = (
     const room = options.maxBatchSize * options.maxPendingBatches
     if (feed.echoes && (refuses || held < room)) {
       feed.echoes = false
-      feed.unheard += refuses ? 1 : 0
+      feed[refuses ? 'unheard' : 'riskyEchoes'] += 1
       echo(own.tapped)
     }
     if (rng.chance(0.2)) {

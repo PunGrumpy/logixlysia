@@ -12,7 +12,8 @@ import {
   checkDelivery,
   checkFile,
   checkSinks,
-  checkText
+  checkText,
+  lostEchoes
 } from './check'
 import type { LogFile } from './check'
 import { describe, resetTokens, revoked, throwing } from './payload'
@@ -85,8 +86,11 @@ interface StopHook {
   fn: (app: Elysia) => unknown
 }
 
-const owed = ({ dropped, got, unheard, vendor }: Feed): number =>
-  got.length - vendor.stored.length - dropped - unheard
+const owed = (feed: Feed): number => {
+  const { dropped, got, unheard, vendor } = feed
+  const missing = got.length - vendor.stored.length - dropped - unheard
+  return missing > 0 ? Math.max(0, missing - lostEchoes(feed)) : missing
+}
 
 type FlushKind = 'close' | 'flush' | 'stop'
 

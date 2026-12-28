@@ -117,15 +117,37 @@ export const createPrinter = (label: string): ((error: unknown) => boolean) => {
 
 type ErrorHook = (context: SinkErrorContext) => void
 
-/** The `onError` hooks that this code runs in, or that started it. */
-const runningHooks = new AsyncLocalStorage<readonly ErrorHook[]>()
+/** The failure hooks that this code runs in, or that started it. */
+const runningHooks = new AsyncLocalStorage<readonly object[]>()
 
 /**
- * Whether `onError` itself logs this. When a sink fails such a line too, a
- * report to the hook would make it log again, and so on without end.
+ * Whether `hook` itself logs this. When such a line is lost too, a call of the
+ * hook would make it log again, and so on without end.
  */
-export const isLoggedBy = (onError: ErrorHook): boolean =>
-  runningHooks.getStore()?.includes(onError) === true
+export const isLoggedBy = (hook: object | undefined): boolean =>
+  hook !== undefined && runningHooks.getStore()?.includes(hook) === true
+
+/** Runs a failure hook so that `isLoggedBy` knows the lines it logs, now or later. */
+export const runFailureHook = <T>(
+  hook: (failure: T) => void,
+  failure: T
+): void => {
+  const hooks = runningHooks.getStore() ?? []
+  const running = hooks.includes(hook) ? hooks : [...hooks, hook]
+  runHook(() => runningHooks.run(running, hook, failure))
+}
+
+/** Runs `call`, which a line of `hook` led to, as no longer a part of `hook`. */
+export const runOutsideHook = <T>(
+  hook: object | undefined,
+  call: () => T
+): T => {
+  const hooks = runningHooks.getStore() ?? []
+  return runningHooks.run(
+    hooks.filter(running => running !== hook),
+    call
+  )
+}
 
 /** `source` is what failed, such as one transport of several. */
 export type ErrorReporter = (
@@ -143,9 +165,7 @@ export const createErrorReporter = (
   const printers = new WeakMap<object, (error: unknown) => boolean>()
   return (error, onError, source = printers) => {
     if (onError) {
-      const hooks = runningHooks.getStore() ?? []
-      const running = hooks.includes(onError) ? hooks : [...hooks, onError]
-      runHook(() => runningHooks.run(running, onError, { error, sink }))
+      runFailureHook(onError, { error, sink })
       return
     }
     const print = printers.get(source) ?? createPrinter(label)

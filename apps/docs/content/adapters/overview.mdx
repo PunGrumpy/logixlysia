@@ -106,7 +106,7 @@ const transport = createDatadogTransport({
 
 `onDropped` adds to `onError` and does not replace it. A hook that throws is ignored.
 
-The hook may log to the same adapter. When the queue is full, or after `close()`, the line it logs is dropped too, and the hook is not called again for it. This covers only what the hook logs before its first `await`, and not a line that reaches the adapter through `withRedaction`. Any other line it logs counts like a line of your app, so with a full queue the hook would be called for its own lines without end.
+The hook may log to the same adapter, at once, after an `await` or from a timer, and also through `withRedaction`. When the adapter loses a line that the hook logged, it does not call the hook again for it, and `count` leaves it out. The same holds for lines from work that the hook started. Two cases still count such a line: a `close()` that reaches its deadline and a process that exits count all they held, and a line logged after the backend has taken lines of your app again counts like one of them. Do not log to the adapter from its own `onError`, which is called again after each send that fails.
 
 Every built-in adapter transport has `close()`, which stops accepting entries and flushes the ones it already has; [`flushLogixlysia(options, { close: true })`](#graceful-shutdown) calls it (a transport wrapped in [`withRedaction`](/docs/integrations/desertant) drains its own queue first, then closes the transport it wraps).
 

@@ -1,8 +1,13 @@
 import type { LogLevel, Transport } from './interfaces'
 import { entryTime } from './utils/entry-time'
-import { catchRejection, runHook } from './utils/hook'
+import { catchRejection } from './utils/hook'
 import { unboxPrimitive } from './utils/json'
-import { createThrottle, printFailure } from './utils/report'
+import {
+  createThrottle,
+  isLoggedBy,
+  printFailure,
+  runFailureHook
+} from './utils/report'
 import { settlesBefore } from './utils/settles-before'
 import { canReadStack } from './utils/stack'
 import {
@@ -126,8 +131,6 @@ export interface RedactingTransport extends Transport {
 }
 
 interface QueuedRecord {
-  /** Logged by a hook of this wrapper, so losing it calls none. */
-  fromHook: boolean
   level: LogLevel
   message: string
   meta?: Record<string, unknown>
@@ -410,13 +413,12 @@ export const withRedaction = (
   let tail: Promise<void> = Promise.resolve()
   const deliveries = new Set<Promise<void>>()
 
-  /** Hook calls under way. What a hook logs here must not call one again. */
-  let hooksRunning = 0
-  const callHook = (call: () => unknown): void => {
-    hooksRunning += 1
-    runHook(call)
-    hooksRunning -= 1
-  }
+  /**
+   * Whether a hook of this wrapper logged the record at hand. Losing it calls
+   * none of them again. It holds after the model too, because the work on a
+   * record runs in the async context of its `log()`.
+   */
+  const isHookLine = (): boolean => isLoggedBy(onDropped) || isLoggedBy(onError)
 
   /** Each kind of failure is printed at most once every five seconds. */
   const createReport = (
@@ -425,7 +427,7 @@ export const withRedaction = (
     const isDue = createThrottle()
     return error => {
       if (onError) {
-        callHook(() => onError(error))
+        runFailureHook(onError, error)
       } else if (isDue()) {
         printFailure(describe(error))
       }
@@ -449,12 +451,16 @@ export const withRedaction = (
   const notifyDropped = (
     reason: 'closed' | 'queue-full' | 'redaction-failed',
     count = 1
-  ): void => callHook(() => onDropped?.({ count, reason }))
+  ): void => {
+    if (onDropped) {
+      runFailureHook(onDropped, { count, reason })
+    }
+  }
 
   // Its callers do not await it: a batching transport returns its whole send
   // from log(), and every later record would wait for that network round trip.
   const deliver = async (record: QueuedRecord): Promise<void> => {
-    const { fromHook, level, message, meta, time } = record
+    const { level, message, meta, time } = record
     const { promise: delivery, resolve }: PromiseWithResolvers<void> =
       Promise.withResolvers()
     try {
@@ -465,7 +471,7 @@ export const withRedaction = (
         await sent
       }
     } catch (error) {
-      if (!fromHook) {
+      if (!isHookLine()) {
         reportDelivery(error)
       }
     }
@@ -523,12 +529,13 @@ export const withRedaction = (
       if (abandoned) {
         return
       }
-      if (!record.fromHook) {
+      const fromHook = isHookLine()
+      if (!fromHook) {
         report(error)
       }
       if (onFailure === 'forward') {
         deliver(record)
-      } else if (!record.fromHook) {
+      } else if (!fromHook) {
         notifyDropped('redaction-failed')
       }
     } finally {
@@ -561,25 +568,22 @@ export const withRedaction = (
       }
     },
     log: (level, message, meta, details) => {
-      const fromHook = hooksRunning > 0
       if (closed) {
-        if (!fromHook) {
+        if (!isHookLine()) {
           notifyDropped('closed')
         }
         return
       }
       const time = entryTime(details?.time)
       if (pending >= maxQueue) {
-        if (!fromHook) {
+        if (!isHookLine()) {
           reportQueueFull(new Error(queueFull))
           notifyDropped('queue-full')
         }
         return
       }
       pending += 1
-      tail = tail.then(() =>
-        redactAndDeliver({ fromHook, level, message, meta, time })
-      )
+      tail = tail.then(() => redactAndDeliver({ level, message, meta, time }))
     },
     minLevel: transport.minLevel
   }
