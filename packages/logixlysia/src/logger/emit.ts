@@ -18,7 +18,7 @@ import { streamOf } from '../utils/color'
 import { elapsedMs } from '../utils/duration'
 import { redact, redactRequest, redactString } from '../utils/redact'
 import type { LoggedRequest, RedactRules } from '../utils/redact'
-import { reportFormatError } from '../utils/report'
+import { isLoggedBy, reportFormatError } from '../utils/report'
 import { parseRequestUrlOnce } from '../utils/request-url'
 import { formatLogOutput } from './create-logger'
 import type { FormatContexts } from './create-logger'
@@ -231,7 +231,20 @@ const writeRecord = (input: EmitInput): void => {
   }
 }
 
-export const emit = (input: EmitInput): EmitOutcome => {
+/** For a line that the `onError` hook logs: stderr gets the failures of its sinks. */
+const withoutHook = (input: EmitInput): EmitInput => {
+  const config = { ...input.options.config, onError: undefined }
+  const file = input.sinks.file && fileOptions(config)
+  return {
+    ...input,
+    options: { ...input.options, config },
+    sinks: { ...input.sinks, file }
+  }
+}
+
+export const emit = (given: EmitInput): EmitOutcome => {
+  const onError = given.options.config?.onError
+  const input = onError && isLoggedBy(onError) ? withoutHook(given) : given
   const { contextStore, level, request, sampling, sinks, store } = input
   const { config } = input.options
 

@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { inspect } from 'node:util'
 import type { SinkErrorContext } from '../interfaces'
 import { runHook } from './hook'
@@ -114,10 +115,19 @@ export const createPrinter = (label: string): ((error: unknown) => boolean) => {
   }
 }
 
-export type ErrorReporter = (
-  error: unknown,
-  onError?: (context: SinkErrorContext) => void
-) => void
+type ErrorHook = (context: SinkErrorContext) => void
+
+/** The `onError` hooks that this code runs in, or that started it. */
+const runningHooks = new AsyncLocalStorage<readonly ErrorHook[]>()
+
+/**
+ * Whether `onError` itself logs this. When a sink fails such a line too, a
+ * report to the hook would make it log again, and so on without end.
+ */
+export const isLoggedBy = (onError: ErrorHook): boolean =>
+  runningHooks.getStore()?.includes(onError) === true
+
+export type ErrorReporter = (error: unknown, onError?: ErrorHook) => void
 
 export const createErrorReporter = (
   sink: SinkErrorContext['sink'],
@@ -126,7 +136,9 @@ export const createErrorReporter = (
   const print = createPrinter(label)
   return (error, onError) => {
     if (onError) {
-      runHook(() => onError({ error, sink }))
+      const hooks = runningHooks.getStore() ?? []
+      const running = hooks.includes(onError) ? hooks : [...hooks, onError]
+      runHook(() => runningHooks.run(running, onError, { error, sink }))
     } else {
       print(error)
     }
