@@ -993,10 +993,13 @@ export const createBatchQueue = (input: {
       }
       batch.ended = true
       failing = true
+      // Before the hook: a line it logs here can end the wait of the cause.
+      const waiting = cause && waiters.has(cause) ? cause : undefined
+      if (waiting) {
+        waiting.failure ??= { error }
+      }
       notifyDropped(batch.notByOnDropped, 'send-failed')
-      if (cause && waiters.has(cause)) {
-        cause.failure ??= { error }
-      } else {
+      if (!waiting) {
         report(error)
       }
     } finally {
