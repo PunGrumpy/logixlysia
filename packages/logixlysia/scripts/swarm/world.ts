@@ -474,7 +474,15 @@ const checkSocket = async (
 ): Promise<void> => {
   const { app, check, config, id, run } = world
   const key = `q${id}r${op.id}p`
+  const before = process.listeners('beforeExit')
   app.listen({ hostname: '127.0.0.1', port: 0 })
+  // Elysia stops a server from here when the process ends, and never takes the
+  // listener back, so it would keep this app for the rest of the run.
+  for (const listener of process.listeners('beforeExit')) {
+    if (!before.includes(listener)) {
+      process.off('beforeExit', listener)
+    }
+  }
   const socket = new WebSocket(`ws://127.0.0.1:${app.server?.port}/ws/${key}`)
   socket.addEventListener('open', () => socket.send('ping'))
   socket.addEventListener('message', () => socket.close(1000), { once: true })

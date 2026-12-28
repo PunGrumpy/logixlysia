@@ -7,7 +7,6 @@ import type { Req } from './model'
 import { reqOf, runOf, SECRET } from './sinks'
 import type { Json, Run } from './sinks'
 
-const never = Promise.withResolvers<never>().promise
 const PLANTS: ((secret: string) => unknown)[] = [
   s => ({ deep: [{ apiKey: s }], password: s }),
   s => ({ PGPASSWORD: s, accesstoken: s, password2: s }),
@@ -105,8 +104,11 @@ export const mount = (app: AnyElysia, inner?: AnyElysia): AnyElysia => {
         write()
       }
       yield 'data: 1\n\n'
-      // A client that leaves gets its line though this source never ends.
-      await (out === 'cut' ? never : Bun.sleep(STREAM_MS))
+      // A client that leaves gets its line though this source never ends. One
+      // promise for all of them would keep every app that ever waited on it.
+      await (out === 'cut'
+        ? Promise.withResolvers<never>().promise
+        : Bun.sleep(STREAM_MS))
       if (out === 'genthrow') {
         throw new Error('mid-stream')
       }
