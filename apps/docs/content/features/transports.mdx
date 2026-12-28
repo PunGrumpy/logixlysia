@@ -101,6 +101,8 @@ const elasticsearchTransport = createHttpTransport({
 
 Elasticsearch answers `200` when single documents in a `_bulk` request failed, so the example adds a `rejected` hook. It receives the parsed JSON body of a successful response and returns how many entries the backend did not store. Those entries reach `onDropped` with the reason `'rejected'` and are not retried. A response body that is not JSON, or is larger than 1 MiB, is not parsed, and nothing is counted from it.
 
+`body` must return the request body synchronously, as a string, bytes, a `Blob`, a `URLSearchParams`, a `FormData` or a `ReadableStream`. Anything else, such as an object you forgot to pass to `JSON.stringify()`, a promise from an `async` function or `undefined`, fails the batch before it is sent. The entries reach `onDropped` as `send-failed`, and the error reads `[logixlysia] elasticsearch transport: body must return a string, got array`, with the type that `body` returned.
+
 ### MongoDB
 
 ```ts
