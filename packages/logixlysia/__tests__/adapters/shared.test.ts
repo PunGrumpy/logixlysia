@@ -18,7 +18,8 @@ import {
 import type {
   BatchTransportOptions,
   HttpTransportInput,
-  LogEntry
+  LogEntry,
+  PostWithRetryInput
 } from '../../src/adapters/shared'
 import { createDatadogTransport } from '../../src/datadog'
 import type { LogDetails } from '../../src/interfaces'
@@ -800,11 +801,16 @@ describe('an endpoint that answers with a redirect', () => {
   )
 })
 
+const post = (
+  input: Omit<PostWithRetryInput, 'sleep'>
+): ReturnType<typeof postWithRetry> =>
+  postWithRetry({ ...input, sleep: ms => Bun.sleep(ms) })
+
 describe('postWithRetry', () => {
   test('retries a 408 response and succeeds', async () => {
     const stub = stubFetch([{ status: 408 }, { status: 200 }])
     try {
-      await postWithRetry({
+      await post({
         body: '{}',
         headers: {},
         name: 'Test',
@@ -821,7 +827,7 @@ describe('postWithRetry', () => {
   test('retries 5xx responses and succeeds', async () => {
     const stub = stubFetch([{ status: 500 }, { status: 200 }])
     try {
-      await postWithRetry({
+      await post({
         body: '{}',
         headers: {},
         name: 'Test',
@@ -839,7 +845,7 @@ describe('postWithRetry', () => {
     const stub = stubFetch([{ body: 'bad key', status: 401 }])
     try {
       await expect(
-        postWithRetry({
+        post({
           body: '{}',
           headers: {},
           name: 'Test',
@@ -858,7 +864,7 @@ describe('postWithRetry', () => {
     const echoed = 'scheme or token does not match: Bearer test-token-123'
     const stub = stubFetch([{ body: echoed, status: 401 }])
     try {
-      const rejection = await postWithRetry({
+      const rejection = await post({
         body: '{}',
         headers: {},
         name: 'Test',
@@ -884,7 +890,7 @@ describe('postWithRetry', () => {
       const stub = stubFetch([{ body: 'bad key', status: 401 }])
       process.env.LOGIXLYSIA_DEBUG_TRANSPORT_ERRORS = value
       try {
-        const rejection = await postWithRetry({
+        const rejection = await post({
           body: '{}',
           headers: {},
           name: 'Test',
@@ -909,7 +915,7 @@ describe('postWithRetry', () => {
     ])
     const startedAt = performance.now()
     try {
-      await postWithRetry({
+      await post({
         body: '{}',
         headers: {},
         name: 'Test',
@@ -928,7 +934,7 @@ describe('postWithRetry', () => {
     const stub = stubFetch([{ reject: 'boom' }])
     try {
       await expect(
-        postWithRetry({
+        post({
           body: '{}',
           headers: {},
           name: 'Test',
@@ -949,7 +955,7 @@ describe('postWithRetry', () => {
       { status: 200 }
     ])
     try {
-      await postWithRetry({
+      await post({
         body: '{}',
         headers: {},
         name: 'Test',
@@ -967,7 +973,7 @@ describe('postWithRetry', () => {
     const stub = stubFetch([{ status: 503 }])
     try {
       await expect(
-        postWithRetry({
+        post({
           body: '{}',
           headers: {},
           name: 'Test',
@@ -986,7 +992,7 @@ describe('postWithRetry', () => {
     const stub = stubFetch([{ body: 'x\u001B[31my', status: 500 }])
     process.env.LOGIXLYSIA_DEBUG_TRANSPORT_ERRORS = '1'
     try {
-      const rejection = await postWithRetry({
+      const rejection = await post({
         body: '{}',
         headers: {},
         name: 'Test',
@@ -1029,7 +1035,7 @@ describe('postWithRetry', () => {
     ) as unknown as typeof fetch
     process.env.LOGIXLYSIA_DEBUG_TRANSPORT_ERRORS = '1'
     try {
-      const rejection = await postWithRetry({
+      const rejection = await post({
         body: '{}',
         headers: {},
         name: 'Test',
@@ -1067,7 +1073,7 @@ describe('postWithRetry', () => {
       )
     ) as unknown as typeof fetch
     try {
-      await postWithRetry({
+      await post({
         body: '{}',
         headers: {},
         name: 'Test',
@@ -1102,7 +1108,7 @@ describe('postWithRetry', () => {
       )
     ) as unknown as typeof fetch
     try {
-      const rejection = await postWithRetry({
+      const rejection = await post({
         body: '{}',
         headers: {},
         name: 'Test',
@@ -1140,7 +1146,7 @@ describe('postWithRetry', () => {
       Promise.resolve(failingResponse)
     ) as unknown as typeof fetch
     try {
-      const rejection = await postWithRetry({
+      const rejection = await post({
         body: '{}',
         headers: {},
         name: 'Test',
@@ -1155,33 +1161,6 @@ describe('postWithRetry', () => {
       globalThis.fetch = original
     }
   })
-
-  test.concurrent(
-    'a process whose only pending work is a retry backoff exits promptly',
-    async () => {
-      const script = `
-      import { postWithRetry } from './src/adapters/shared'
-      globalThis.fetch = () =>
-        Promise.resolve(
-          new Response('', { status: 429, headers: { 'retry-after': '30' } })
-        )
-      postWithRetry({
-        body: '{}',
-        headers: {},
-        name: 'test',
-        retries: 2,
-        timeout: 1000,
-        url: 'https://example.invalid/v1'
-      }).catch(() => {})
-    `
-      const proc = await runScript(script, { cwd: packageRoot })
-
-      expect(proc.stderr).toBe('')
-      expect(proc.exitCode).toBe(0)
-      expect(proc.elapsedMs).toBeLessThan(MAX_EXIT_MS)
-    },
-    CHILD_PROCESS_TIMEOUT_MS
-  )
 
   test.concurrent(
     'an awaited flush survives a retry backoff when nothing else keeps the process alive',

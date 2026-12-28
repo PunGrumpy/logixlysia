@@ -300,20 +300,10 @@ export interface PostWithRetryInput extends BackendAnswers {
   retries: number
   /** Aborts the request in flight and ends the retries; an abort is not retried. */
   signal?: AbortSignal
-  /**
-   * Waits out the delay before a retry. Without it the wait does not hold
-   * the process open.
-   */
-  sleep?: (ms: number) => Promise<void>
+  /** Waits out the delay before a retry. */
+  sleep: (ms: number) => Promise<void>
   timeout: number
   url: string
-}
-
-const sleepWithoutHolding = (ms: number): Promise<void> => {
-  const { promise, resolve }: PromiseWithResolvers<void> =
-    Promise.withResolvers()
-  setTimeout(resolve, ms).unref?.()
-  return promise
 }
 
 /** The delay a `Retry-After` header asks for, uncapped; `undefined` without one. */
@@ -503,9 +493,7 @@ export const postWithRetry = async (
   if (!retryable || attempt >= input.retries || input.signal?.aborted) {
     throw error
   }
-  await (input.sleep ?? sleepWithoutHolding)(
-    resolveRetryDelay(response, attempt)
-  )
+  await input.sleep(resolveRetryDelay(response, attempt))
   return postWithRetry(input, attempt + 1)
 }
 
