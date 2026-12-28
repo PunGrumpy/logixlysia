@@ -1249,7 +1249,11 @@ export const createBatchQueue = (input: {
     }
     holdBeforeExit(held)
     if (buffer.length >= maxBatchSize && sendsOnItsOwn()) {
-      return settleFor(false)
+      const sent = settleFor(false)
+      // A transport may return nothing, so one that wraps this adapter can drop
+      // the promise by mistake. `onDropped` has counted the batch by then.
+      catchRejection(sent)
+      return sent
     }
     if (!timer) {
       startInterval(flushIntervalMs)

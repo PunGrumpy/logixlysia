@@ -126,12 +126,17 @@ const posthogWithLocation: Transport = {
   ...posthog,
   log: (level, message, meta, details) => {
     const context = meta?.context as { clientIp?: string } | undefined
-    posthog.log(level, message, { ...meta, $ip: context?.clientIp }, details)
+    return posthog.log(
+      level,
+      message,
+      { ...meta, $ip: context?.clientIp },
+      details
+    )
   }
 }
 ```
 
-`Transport` is a type exported by `logixlysia`, and `clientIp` is a field you set with `log.mergeContext({ clientIp })`. `autoRedact` masks IP addresses, and an event with a masked `$ip` keeps `$geoip_disable: true`.
+Return what `posthog.log()` returns, so that a failed send reaches [`config.onError`](/docs/configuration#onerror). `Transport` is a type exported by `logixlysia`, and `clientIp` is a field you set with `log.mergeContext({ clientIp })`. `autoRedact` masks IP addresses, and an event with a masked `$ip` keeps `$geoip_disable: true`.
 
 PostHog processes events asynchronously — expect them to appear within about a minute.
 
