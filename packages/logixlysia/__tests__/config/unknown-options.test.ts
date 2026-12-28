@@ -244,7 +244,14 @@ describe('options that are not an object', () => {
     }
   })
 
-  test.each([undefined, null, false])(
+  // What `process.env.LOGS && { … }` or `Number(process.env.LOGS) && { … }` gives.
+  const unset = [undefined, false, 0, Number.NaN, '']
+
+  test.each(unset)('starts with options %p as without them', async options => {
+    expect(await warningsFrom(options)).toEqual([])
+  })
+
+  test.each([...unset, null])(
     'starts with config %p as without one',
     async config => {
       expect(await warningsFrom({ config })).toEqual([])
