@@ -122,6 +122,7 @@
     "chaos": "bun scripts/chaos/run.ts",
     "clean": "git clean -fdx .turbo dist node_modules coverage",
     "dev": "bunup --watch",
+    "gauntlet": "bun scripts/gauntlet/run.ts",
     "swarm": "bun scripts/swarm/run.ts",
     "swarm:hostile": "bun scripts/swarm/hostile.ts",
     "swarm:lives": "bun scripts/lives/run.ts",
