@@ -77,6 +77,8 @@ export const users = new Elysia().use(logging).get('/users', () => [])
 
 On a compiled app (Elysia's default, `aot: true`) with the plugin mounted through `.use()`, the request boundary is app-wide: every request of the application gets an access line, routes on parent apps included. With `aot: false`, or with the plugin mounted inside `group()` or `guard()`, only the routes its hooks reach get an access line, so mount it on the root app. The `log` context is app-wide too, for routes declared after the plugin. A route on a module that mounts its own instance gets that instance's `log`, unless the app used the plugin before it mounted the module; any other route gets the `log` of the first instance mounted.
 
+With `aot: false` on Elysia 1.4, a route's `response` schema is not applied once any `afterHandle` hook is registered, and Logixlysia registers one. A field that the schema leaves out reaches the client, and an answer that does not match the schema is sent with 200 where it got 422. Elysia does the same for an `afterHandle` hook of your own. Keep the default `aot: true` when a `response` schema decides what a route may send.
+
 ### Through a setup plugin
 
 An app can also mount the plugin inside a setup plugin that it shares between its modules:
