@@ -84,7 +84,7 @@ BROKEN with `useAsyncLocalStorage` when a handler calls `inner.handle(...)` and 
 
 ### Failure hooks
 
-A hook that logs with the plugin's own logger can cause the next failure, when the sink that failed gets its line too. The hooks behind a line are kept with it: the hook that logged it, and each hook whose own line that hook was called for. A hook is not called for a line it is behind, and four rules follow from that:
+A hook that logs with the plugin's own logger can cause the next failure, when the sink that failed gets its line too. The hooks behind a line are kept with it: the hook that logged it, and each hook whose own line that hook was called for. A line that tail sampling holds has them in its record (`BufferedRecord`). A hook is not called for a line it is behind, and four rules follow from that:
 
 - `config.onError`: `createErrorReporter` runs the hook in an async scope of its own, and `hooksBehindLine` reads that scope when a line is logged. A sink that fails for a line of the hook goes to stderr and not to the hook. This also covers what the hook logs after an `await` or from a timer (`on-error-that-logs.test.ts`).
 - `onDropped` of an adapter, and both hooks of `withRedaction`: `runFailureHook` runs them in the same kind of scope, and a line from that scope is lost without another call. The scope follows a line through the model of `withRedaction` to the adapter inside. An adapter asks for the scope of each line once a failure hook has run in the process, and keeps the hooks behind each entry, so that a failed or rejected batch counts the other entries only (`dropped-hook-logs.test.ts`, `dropped-hook-logs-later.test.ts`). The adapter's `onError` runs outside that scope, so what it logs is counted.

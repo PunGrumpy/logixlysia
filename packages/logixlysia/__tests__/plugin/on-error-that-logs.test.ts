@@ -157,3 +157,37 @@ test.each(Object.entries(broken))(
     expect(console.spies.error).toHaveBeenCalledTimes(1)
   }
 )
+
+test('an onError is not called for its own line when tail sampling held that line until the request ended', async () => {
+  const heard: string[] = []
+  const plugin = logixlysia({
+    config: {
+      onError: ({ error }) => {
+        heard.push((error as Error).message)
+        if (heard.length < ENOUGH) {
+          logger.info(served, 'from config.onError')
+        }
+      },
+      sampling: { head: { INFO: 0 }, tail: { status: 200 } },
+      showStartupMessage: false,
+      transports: [
+        {
+          log: (_level, message) => {
+            throw new Error(message || 'the access line')
+          }
+        }
+      ],
+      useTransportsOnly: true
+    }
+  })
+  const { logger } = plugin.store
+  const served = new Request('http://localhost/')
+  const app = new Elysia().use(plugin).get('/', ({ request }) => {
+    logger.warn(request, 'a warning')
+    return 'ok'
+  })
+  await app.handle(served)
+  await sleep(5)
+
+  expect(heard).toEqual(['a warning', 'the access line'])
+})

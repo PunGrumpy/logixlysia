@@ -7,6 +7,7 @@ import type {
 import type { RequestOutcome } from '../types/config'
 import { catchRejection, isThenable } from '../utils/hook'
 import { createErrorReporter } from '../utils/report'
+import type { HooksBehind } from '../utils/report'
 import { compileGlob, isMatchablePath, matchesAnyGlob } from './glob'
 import type { PathGlob } from './glob'
 
@@ -30,6 +31,8 @@ export interface BufferedRecord {
   data: Record<string, unknown>
   /** Elapsed time at capture, so a replayed record keeps its original duration. */
   durationMs: number
+  /** The failure hooks behind the line, so that none hears of it as another's. */
+  hooksBehind?: HooksBehind
   level: LogLevel
   /** Epoch milliseconds at capture, so a replayed record keeps the time it was logged. */
   loggedAt: number

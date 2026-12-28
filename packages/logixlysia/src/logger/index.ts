@@ -18,6 +18,7 @@ import { wantsColor } from '../utils/color'
 import { elapsedMs } from '../utils/duration'
 import { isObject } from '../utils/is-record'
 import { buildPinoRedactPaths } from '../utils/redact'
+import { NO_HOOKS, runBehind } from '../utils/report'
 import { parseRequestUrlOnce } from '../utils/request-url'
 import {
   createFormatContexts,
@@ -286,7 +287,7 @@ const buildLogger = (
 
     const replayed = sampling.finalize(key, outcome)
     for (const record of replayed) {
-      emit({
+      runBehind(record.hooksBehind ?? NO_HOOKS, emit, {
         contextStore,
         data: record.data,
         durationOverride: record.durationMs,

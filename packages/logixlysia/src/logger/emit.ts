@@ -255,6 +255,7 @@ export const emit = (input: EmitInput): EmitOutcome => {
       sampling.buffer(key, {
         data: captured,
         durationMs: input.durationOverride ?? elapsedMs(store.beforeTime),
+        hooksBehind: hooksBehindLine(),
         level,
         loggedAt: input.loggedAt ?? Date.now()
       })
