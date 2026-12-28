@@ -19,6 +19,8 @@ const reportRotationError = createErrorReporter(
 
 interface LogToFileInput extends LogToTransportsInput {
   filePath: string
+  /** The JSON line of the record, when the console prints it too. */
+  jsonLine?: string
 }
 
 const statusText = (status: unknown): string =>
@@ -31,6 +33,7 @@ const contextText = (context: unknown): string =>
 
 const formatLine = ({
   data,
+  jsonLine,
   level,
   options: { config },
   options,
@@ -38,7 +41,7 @@ const formatLine = ({
   request
 }: LogToFileInput): string => {
   if (config?.fileFormat === 'json') {
-    return `${formatJsonLine(level, data, request, precomputed, options)}\n`
+    return `${jsonLine ?? formatJsonLine(level, data, request, precomputed, options)}\n`
   }
   const message = typeof data.message === 'string' ? data.message : ''
   const { durationMs, pathname, search, time = new Date() } = precomputed

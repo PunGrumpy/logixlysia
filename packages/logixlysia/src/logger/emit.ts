@@ -3,6 +3,7 @@ import type { RequestContextStore } from '../context/request-context'
 import type { InstanceRecord } from '../context/shared-request'
 import type {
   LogFilter,
+  LogixlysiaConfig,
   LogLevel,
   Options,
   RequestInfo,
@@ -38,17 +39,19 @@ export interface Sinks {
   needsUrlParts: boolean
   pathFilter?: PathFilter
   redaction?: Redaction
+  /** The console and the file both write the JSON line of a record. */
+  sharesJsonLine: boolean
 }
 
-export const resolveSinks = (config: Options['config']): Sinks => {
-  const writesOwnLines = config?.useTransportsOnly !== true
+export const resolveSinks = (config: LogixlysiaConfig = {}): Sinks => {
+  const writesOwnLines = config.useTransportsOnly !== true
   const hasFileLogging =
-    writesOwnLines &&
-    config?.disableFileLogging !== true &&
-    !!config?.logFilePath
+    writesOwnLines && config.disableFileLogging !== true && !!config.logFilePath
   const hasInternalLogger =
-    writesOwnLines && config?.disableInternalLogger !== true
-  const hasTransports = (config?.transports?.length ?? 0) > 0
+    writesOwnLines && config.disableInternalLogger !== true
+  const hasJsonFile = hasFileLogging && config.fileFormat === 'json'
+  const hasJsonConsole = hasInternalLogger && config.consoleFormat === 'json'
+  const hasTransports = (config.transports?.length ?? 0) > 0
 
   return {
     file: hasFileLogging ? fileOptions(config) : undefined,
@@ -61,15 +64,17 @@ export const resolveSinks = (config: Options['config']): Sinks => {
     ),
     // Only a text line shows the path, and parsing the URL takes a while.
     needsUrlParts:
-      hasFileLogging || (hasInternalLogger && config?.consoleFormat !== 'json'),
-    pathFilter: resolvePathFilter(config?.logFilter),
+      (hasFileLogging && !hasJsonFile) ||
+      (hasInternalLogger && !hasJsonConsole),
+    pathFilter: resolvePathFilter(config.logFilter),
     redaction:
-      config?.autoRedact === true
+      config.autoRedact === true
         ? {
             requests: new WeakMap(),
             rules: { keys: config.redactKeys, patterns: config.redactPatterns }
           }
-        : undefined
+        : undefined,
+    sharesJsonLine: hasJsonConsole && hasJsonFile
   }
 }
 
@@ -198,17 +203,21 @@ const writeRecord = (input: EmitInput): void => {
   if (sinks.hasTransports) {
     logToTransports({ data, level, options, precomputed, request, store })
   }
+  // Made once, because a value can read differently the next time.
+  const jsonLine = sinks.sharesJsonLine
+    ? formatJsonLine(level, data, request, precomputed, options)
+    : undefined
   const filePath = options.config?.logFilePath
   if (sinks.file && filePath) {
     addToFile(
-      { data, filePath, level, options, precomputed, request, store },
+      { data, filePath, jsonLine, level, options, precomputed, request, store },
       sinks.file
     )
   }
   if (sinks.hasInternalLogger) {
     const formatContext = input.formatContexts[streamOf(level)]
     const line = formatContext.isJson
-      ? formatJsonLine(level, data, request, precomputed, options)
+      ? (jsonLine ?? formatJsonLine(level, data, request, precomputed, options))
       : formatTextLine({
           data,
           formatContext,
