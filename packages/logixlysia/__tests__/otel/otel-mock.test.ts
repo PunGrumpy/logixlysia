@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, mock, test } from 'bun:test'
 import { createRequire } from 'node:module'
+import { isSpanContextValid } from '@opentelemetry/api'
 import { Elysia } from 'elysia'
 import { logixlysia } from '../../src'
 import { resetOtelApi } from '../../src/helpers/otel-api'
@@ -30,6 +31,7 @@ mock.module(
   createRequire(import.meta.url).resolve('@opentelemetry/api'),
   () => ({
     context: { active: () => ({}) },
+    isSpanContextValid,
     trace: { getSpan: getSpanMock }
   })
 )
