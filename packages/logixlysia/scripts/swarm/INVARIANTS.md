@@ -36,10 +36,9 @@ Fixed before: a `HEAD` answered by a stream had no line (`head-stream-line.test.
 
 `admits` counts an entry it refuses. `runSend` ends each batch once, by setting `batch.ended`, and ignores whatever arrives later. `release` counts what a deadline leaves behind. **This is at-least-once delivery, not exactly-once.** The vendor may hold a duplicate after an answer that does not say whether it stored the batch: a timeout, a connection that fails after the body was sent, a 408, or a 5xx (for OTLP a 408, 502, 503 or 504). A 429 and a refused connection are clear refusals. PostHog events (`uuid`) and Sentry Issues events (`event_id`) carry an id the vendor can use to drop a repeat, and a retry sends the same one. The other adapters send none.
 
-BROKEN in two places:
+One entry is left out of `onDropped`: a line that `onDropped` itself logs to a queue that is full or closed. Counting it would call the hook again, without end (`dropped-hook-logs.test.ts`).
 
-- When a batch is split on a 413 and one half then fails, `send-failed` counts the whole batch, so it says more than was lost (plan 209, deferred). It never says less.
-- An `onDropped` hook that logs with the logger that owns the queue feeds itself. `countDropped` runs the hook inside `push`, so while the queue is full each lost line logs another, which evicts one more. With the default queue and a vendor that answers 503 with a `Retry-After`, 700 requests led to about 93,000 hook calls and held one request for 120 ms. The queue ended up holding 640 lines that say lines were lost, and no request's line.
+BROKEN in one place: when a batch is split on a 413 and one half then fails, `send-failed` counts the whole batch, so it says more than was lost (plan 209, deferred). It never says less.
 
 ### Context
 

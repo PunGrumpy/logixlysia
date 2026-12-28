@@ -126,6 +126,8 @@ export interface RedactingTransport extends Transport {
 }
 
 interface QueuedRecord {
+  /** Logged by a hook of this wrapper, so losing it calls none. */
+  fromHook: boolean
   level: LogLevel
   message: string
   meta?: Record<string, unknown>
@@ -408,6 +410,14 @@ export const withRedaction = (
   let tail: Promise<void> = Promise.resolve()
   const deliveries = new Set<Promise<void>>()
 
+  /** Hook calls under way. What a hook logs here must not call one again. */
+  let hooksRunning = 0
+  const callHook = (call: () => unknown): void => {
+    hooksRunning += 1
+    runHook(call)
+    hooksRunning -= 1
+  }
+
   /** Each kind of failure is printed at most once every five seconds. */
   const createReport = (
     describe: (error: unknown) => string
@@ -415,7 +425,7 @@ export const withRedaction = (
     const isDue = createThrottle()
     return error => {
       if (onError) {
-        runHook(() => onError(error))
+        callHook(() => onError(error))
       } else if (isDue()) {
         printFailure(describe(error))
       }
@@ -439,12 +449,12 @@ export const withRedaction = (
   const notifyDropped = (
     reason: 'closed' | 'queue-full' | 'redaction-failed',
     count = 1
-  ): void => runHook(() => onDropped?.({ count, reason }))
+  ): void => callHook(() => onDropped?.({ count, reason }))
 
   // Its callers do not await it: a batching transport returns its whole send
   // from log(), and every later record would wait for that network round trip.
   const deliver = async (record: QueuedRecord): Promise<void> => {
-    const { level, message, meta, time } = record
+    const { fromHook, level, message, meta, time } = record
     const { promise: delivery, resolve }: PromiseWithResolvers<void> =
       Promise.withResolvers()
     try {
@@ -455,7 +465,9 @@ export const withRedaction = (
         await sent
       }
     } catch (error) {
-      reportDelivery(error)
+      if (!fromHook) {
+        reportDelivery(error)
+      }
     }
     deliveries.delete(delivery)
     resolve()
@@ -511,10 +523,12 @@ export const withRedaction = (
       if (abandoned) {
         return
       }
-      report(error)
+      if (!record.fromHook) {
+        report(error)
+      }
       if (onFailure === 'forward') {
         deliver(record)
-      } else {
+      } else if (!record.fromHook) {
         notifyDropped('redaction-failed')
       }
     } finally {
@@ -547,18 +561,25 @@ export const withRedaction = (
       }
     },
     log: (level, message, meta, details) => {
+      const fromHook = hooksRunning > 0
       if (closed) {
-        notifyDropped('closed')
+        if (!fromHook) {
+          notifyDropped('closed')
+        }
         return
       }
       const time = entryTime(details?.time)
       if (pending >= maxQueue) {
-        reportQueueFull(new Error(queueFull))
-        notifyDropped('queue-full')
+        if (!fromHook) {
+          reportQueueFull(new Error(queueFull))
+          notifyDropped('queue-full')
+        }
         return
       }
       pending += 1
-      tail = tail.then(() => redactAndDeliver({ level, message, meta, time }))
+      tail = tail.then(() =>
+        redactAndDeliver({ fromHook, level, message, meta, time })
+      )
     },
     minLevel: transport.minLevel
   }

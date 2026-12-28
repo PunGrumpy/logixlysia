@@ -812,6 +812,8 @@ export const createBatchQueue = (input: {
   let holdsBegun = 0
   /** Whether the last batch to end was lost. */
   let failing = false
+  /** `onDropped` calls under way: what the hook logs must not call it again. */
+  let notifying = 0
 
   const onHold = (): boolean => performance.now() < heldUntil
   const hasSlot = (): boolean => inFlight.size < maxConcurrentRequests
@@ -830,7 +832,9 @@ export const createBatchQueue = (input: {
     reason: 'closed' | 'queue-full' | 'rejected' | 'send-failed'
   ): void => {
     if (count > 0) {
+      notifying += 1
       runHook(() => input.onDropped?.({ count, reason }))
+      notifying -= 1
     }
   }
 
@@ -1202,11 +1206,17 @@ export const createBatchQueue = (input: {
   /** Whether an entry gets a place; one that does not is counted here. */
   const admits = (level: LogLevel): boolean => {
     if (closed) {
-      notifyDropped(1, 'closed')
+      if (notifying === 0) {
+        notifyDropped(1, 'closed')
+      }
       return false
     }
     if (processExited) {
       lateEntries.set(held, (lateEntries.get(held) ?? 0) + 1)
+      return false
+    }
+    if (isFull() && notifying > 0) {
+      dropped += 1
       return false
     }
     if (isFull() && findQuieter(level) === undefined) {

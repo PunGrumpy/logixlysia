@@ -27,6 +27,9 @@ export const checkText = (
   }
 }
 
+/** Whether an `onDropped` logged it. */
+const isEcho = ({ text }: Got): boolean => text.includes('lost some')
+
 const visible = (line: Line): boolean => !line.held || line.scope.rescued
 
 const shownLine = (line: Line | (Got & { tokens: string[] })): string => {
@@ -128,9 +131,7 @@ export const checkSinks = (
     : [{ got: printed as Got[], minLevel: undefined, name: 'console' }]
   for (const sink of [...sinks, ...written]) {
     const where = `${name} ${sink.name}`
-    const got = sink.got.filter(
-      item => !item.issue && !item.text.includes('lost some')
-    )
+    const got = sink.got.filter(item => !item.issue && !isEcho(item))
     reportMissing(
       fail,
       where,
@@ -170,6 +171,7 @@ const checkEviction = (
     const first = full.find(({ handed }) => handed > index)
     const passed =
       first &&
+      !isEcho(item) &&
       (left.get(keyOf(item)) ?? 0) > 0 &&
       waited.find(
         other => other.index < first.handed && rank(other.item) < rank(item)
@@ -184,9 +186,9 @@ const checkEviction = (
   }
 }
 
-/** Every entry is stored once or counted by `onDropped` once. */
+/** Every entry is stored once or counted by `onDropped` once, but for the lines it logs itself. */
 export const checkDelivery = (fail: Fail, feed: Feed): void => {
-  const { dropReasons, dropped, full, got, name, vendor } = feed
+  const { dropReasons, dropped, full, got, name, unheard, vendor } = feed
   const left = new Map<string, number>()
   for (const item of got) {
     const key = keyOf(item)
@@ -211,7 +213,7 @@ export const checkDelivery = (fail: Fail, feed: Feed): void => {
   // A part of a split batch can be delivered before a later part is given up.
   const unsure =
     vendor.sawSplit && dropReasons.has('closed') ? got.length : vendor.ambiguous
-  const total = delivered + dropped
+  const total = delivered + dropped + unheard
   if (total < got.length || total > got.length + unsure) {
     fail(
       'delivery',

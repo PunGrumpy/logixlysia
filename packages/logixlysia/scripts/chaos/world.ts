@@ -85,8 +85,8 @@ interface StopHook {
   fn: (app: Elysia) => unknown
 }
 
-const owed = ({ dropped, got, vendor }: Feed): number =>
-  got.length - vendor.stored.length - dropped
+const owed = ({ dropped, got, unheard, vendor }: Feed): number =>
+  got.length - vendor.stored.length - dropped - unheard
 
 type FlushKind = 'close' | 'flush' | 'stop'
 
