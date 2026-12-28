@@ -80,6 +80,18 @@ const validateLogRotation = ({ logRotation }: LogixlysiaConfig): void => {
       cause: error
     })
   }
+
+  // A warning, not an error: an app with such a config starts today.
+  const { compress, interval, maxFiles, maxSize } = logRotation
+  if (
+    maxSize === undefined &&
+    interval === undefined &&
+    (maxFiles !== undefined || compress === true)
+  ) {
+    console.warn(
+      'logixlysia: logRotation never rotates the file without maxSize or interval, so maxFiles and compress have no effect'
+    )
+  }
 }
 
 const isGlobList = (value: unknown): value is string[] =>

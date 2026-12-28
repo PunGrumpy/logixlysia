@@ -643,13 +643,14 @@ Rotate when the live log file's age reaches the given interval. Evaluated on wri
 
 #### `logRotation.maxFiles`
 
-Maximum number of files or retention period. A number must be a positive integer; `0` or a negative value is rejected at startup.
+Maximum number of files or retention period. A number must be a positive integer; `0` or a negative value is rejected at startup. It applies to rotated files, so set `maxSize` or `interval` too: without either, the file never rotates and startup prints a warning.
 
 - **Type:** `number | string`
 - **Format:** Positive integer or `'7d'`, `'30d'`
 
 ```ts
 logRotation: {
+  interval: '1d',
   maxFiles: '7d' // or 10
 }
 ```
@@ -663,6 +664,7 @@ Enable compression for rotated logs.
 
 ```ts
 logRotation: {
+  maxSize: '10m',
   compress: true
 }
 ```

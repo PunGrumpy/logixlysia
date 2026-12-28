@@ -50,7 +50,8 @@ Supported formats: a number plus a unit — `'1h'` (hours), `'1d'` (days), `'1w'
 
 ```ts
 logRotation: {
-  maxFiles: '7d' // Keep logs for 7 days
+  interval: '1d',
+  maxFiles: '7d' // Keep rotated files for 7 days
 }
 ```
 
@@ -58,14 +59,18 @@ Or keep a specific number of files:
 
 ```ts
 logRotation: {
-  maxFiles: 10 // Keep last 10 files
+  maxSize: '10m',
+  maxFiles: 10 // Keep the last 10 rotated files
 }
 ```
+
+`maxFiles` counts rotated files, never the live one. Without `maxSize` or `interval` nothing is rotated, the live file grows without a limit, and a warning at startup says so.
 
 ### Compression
 
 ```ts
 logRotation: {
+  maxSize: '10m',
   compress: true // Enable compression (gzip)
 }
 ```
