@@ -46,6 +46,7 @@ import {
   asStatusResponse,
   errorStatus,
   levelForStatus,
+  sendableStatus,
   unwrapStatus
 } from './helpers/status'
 import type {
@@ -126,7 +127,9 @@ const keepOwnAnswer = async (error: Error, answer: unknown): Promise<void> => {
   const given = types.isPromise(answer) ? await answer : answer
   ownAnswers.set(
     error,
-    isResponse(given) ? given.status : asStatusResponse(given)?.code
+    isResponse(given)
+      ? sendableStatus(given.status)
+      : asStatusResponse(given)?.code
   )
 }
 
@@ -175,7 +178,7 @@ const resolveHandledStatus = (
   }
 
   if (isResponse(response) && response.status !== DEFAULT_STATUS) {
-    return response.status
+    return sendableStatus(response.status)
   }
 
   const status = getStatusCode(
@@ -222,7 +225,8 @@ const answerSeen = (
     if (isSent && isResponse(answered)) {
       return {
         headers: answered.headers,
-        status: status === DEFAULT_STATUS ? answered.status : status
+        status:
+          status === DEFAULT_STATUS ? sendableStatus(answered.status) : status
       }
     }
   } catch {
@@ -822,7 +826,7 @@ const isSocketRequest = ({ headers }: Request): boolean =>
 
 /** `missing` is the status the server sends when it gets no `Response`. */
 const responseStatus = (response: unknown, missing: number): number =>
-  isResponse(response) ? response.status : missing
+  isResponse(response) ? sendableStatus(response.status) : missing
 
 /**
  * What `set.headers` has under a name, given in lower case. An app can assign a
