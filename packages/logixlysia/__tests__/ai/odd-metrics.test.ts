@@ -106,3 +106,28 @@ describe('a token count that is not a number of tokens', () => {
     }
   )
 })
+
+// What `result.usage` gives when an SDK answers without one.
+test.each([undefined, null])(
+  'mergeAIMetrics with %p for its metrics records nothing',
+  async metrics => {
+    const memory = createMemoryTransport()
+    const app = new Elysia()
+      .use(
+        logixlysia({
+          config: { transports: [memory], useTransportsOnly: true }
+        })
+      )
+      .get('/', ({ log, request, store }) => {
+        mergeAIMetrics(log, { inputTokens: 5 })
+        mergeAIMetrics(log, metrics as never)
+        mergeAIMetrics(store.logger, request, metrics as never)
+        return 'ok'
+      })
+
+    const response = await app.handle(new Request('http://localhost/'))
+
+    expect([response.status, await response.text()]).toEqual([200, 'ok'])
+    expect(memory.last()?.context?.ai).toEqual({ calls: 1, inputTokens: 5 })
+  }
+)

@@ -102,7 +102,7 @@ const foldInto = (
   scope: object,
   metrics: AIMetrics
 ): Record<string, unknown> | undefined => {
-  if (Object.keys(metrics).length === 0) {
+  if (!isObject(metrics) || Object.keys(metrics).length === 0) {
     return
   }
   const total = totals.get(scope) ?? new Map<string, unknown>()
