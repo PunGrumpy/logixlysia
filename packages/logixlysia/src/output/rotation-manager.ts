@@ -5,7 +5,6 @@ import { createRequire } from 'node:module'
 import type * as Streams from 'node:stream/promises'
 import type * as Zlib from 'node:zlib'
 import type { LogRotationConfig } from '../interfaces'
-import { describeFailure, printFailure } from '../utils/report'
 import { getRotatedFiles, ifThere, parseRetention } from '../utils/rotation'
 import { writeWhole } from './fs'
 import { createKeyedMutex } from './keyed-mutex'
@@ -70,21 +69,6 @@ const archiveLock = createKeyedMutex()
 
 type RotationErrorReporter = (error: unknown) => void
 
-const printRotationError: RotationErrorReporter = error =>
-  printFailure(`[logixlysia] log rotation failed: ${describeFailure(error)}`)
-
-export const reportRotationError = (
-  error: unknown,
-  onError = printRotationError
-): void => {
-  try {
-    onError(error)
-  } catch {
-    // A reporter that throws must not stop the archive queue behind it.
-    printRotationError(error)
-  }
-}
-
 export const getRotatedFileName = (filePath: string, date: Date): string => {
   // toISOString() writes UTC, so the local time is shifted there first.
   const local = new Date(date.getTime() - date.getTimezoneOffset() * 60_000)
@@ -122,7 +106,7 @@ export const compressFile = async (
     await fs.utimes(archivePath, source.atime, source.mtime)
     await fs.rm(filePath, { force: true })
   } catch (error) {
-    reportRotationError(error, onError)
+    onError?.(error)
   }
 }
 
@@ -162,7 +146,7 @@ const forEachPath = async <T>(
     if (result.status === 'fulfilled') {
       return [result.value]
     }
-    reportRotationError(result.reason, onError)
+    onError?.(result.reason)
     return []
   })
 }
@@ -238,7 +222,7 @@ export const queueArchive = async (
       await cleanupRotated(filePath, rotated, retention, onError)
     }
   } catch (error) {
-    reportRotationError(error, onError)
+    onError?.(error)
   } finally {
     release()
   }

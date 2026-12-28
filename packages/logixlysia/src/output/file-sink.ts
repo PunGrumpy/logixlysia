@@ -5,11 +5,7 @@ import type { LogRotationConfig } from '../interfaces'
 import { failedWith, parseInterval, parseSize } from '../utils/rotation'
 import { settle } from '../utils/settle'
 import { writeWhole } from './fs'
-import {
-  queueArchive,
-  reportRotationError,
-  rotateFile
-} from './rotation-manager'
+import { queueArchive, rotateFile } from './rotation-manager'
 
 /**
  * The live file's creation time when the filesystem reports one. Some
@@ -358,7 +354,7 @@ export class FileSink {
       }
     } catch (error) {
       this.rotationFailed = true
-      reportRotationError(error, options.onRotationError)
+      options.onRotationError?.(error)
     }
   }
 
