@@ -99,6 +99,8 @@ BROKEN for what the guards do not see. The first case had five requests and then
 - A `config.onError` that hands the failure to a loop that was running before, which then logs it. The scope does not follow it there, and the hook ran 82,000 more times.
 - A transport of your own that hands its lines to an adapter from a loop or a timer of its own. The adapter then tells nobody what a send lost. When a line of `config.onError` filled the failed batch, stderr gets the failure, and the hook does not hear of the lines of the app in it.
 - A transport of your own that keeps its lines and rejects its `flush()`. Nothing tells whose lines it lost, so each flush of the app calls `config.onError` again for the line that the hook logged at the flush before: five calls for five flushes. `configuration.mdx` says so.
+- A `config.onError` that logs and then calls `flushLogixlysia` with a `timeoutMs` while a transport hangs. The deadline calls the hook with `sink: 'shutdown'`, outside the guards, and the hook flushes again: 20 calls at a cap of 20. The same on `main`.
+- Two adapters, where the `onDropped` of one logs a line that the other sends in a request of its own, next to a request that loses only a line of `config.onError`. `config.onError` is called once for that line of its own. It ends there.
 
 Without a hook, each failing transport, enricher hook and plugin's log file prints one line in five seconds (`report-each-source.test.ts`).
 
