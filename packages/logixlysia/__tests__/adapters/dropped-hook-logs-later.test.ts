@@ -153,3 +153,57 @@ test('an onDropped that logs two lines apart is called once when every second re
     stub.restore()
   }
 })
+
+const REFUSALS = {
+  'fails its request': { status: 400 },
+  'rejects the entry': { body: '{"rejected":1}', status: 200 }
+}
+
+test.each(Object.entries(REFUSALS))(
+  'an onDropped that logs after the vendor took another line is not called when the vendor then %s',
+  async (_how, refusal) => {
+    const stub = stubFetch([refusal, { status: 200 }, refusal])
+    try {
+      const { promise: isBack, resolve: comeBack }: PromiseWithResolvers<void> =
+        Promise.withResolvers()
+      const lost: number[] = []
+      const transport = createHttpTransport({
+        body: () => '',
+        headers: {},
+        name: 'Test',
+        options: {
+          onDropped: async ({ count }) => {
+            lost.push(count)
+            await isBack
+            transport.log('WARNING', 'lost')
+          },
+          onError: () => {}
+        },
+        rejected: response =>
+          (response as { rejected?: number }).rejected
+            ? { count: 1 }
+            : undefined,
+        url: 'https://ingest.example/v1'
+      })
+      const send = async (): Promise<void> => {
+        try {
+          await transport.flush()
+        } catch {
+          // The vendor refused it.
+        }
+      }
+      transport.log('INFO', 'first')
+      await send()
+      transport.log('INFO', 'second')
+      await send()
+      comeBack()
+      await sleep(1)
+      await send()
+
+      expect(stub.calls).toHaveLength(3)
+      expect(lost).toEqual([1])
+    } finally {
+      stub.restore()
+    }
+  }
+)

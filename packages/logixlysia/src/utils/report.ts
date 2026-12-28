@@ -118,18 +118,23 @@ export const createPrinter = (label: string): ((error: unknown) => boolean) => {
 type ErrorHook = (context: SinkErrorContext) => void
 
 const runningHooks = new AsyncLocalStorage<readonly object[]>()
+/** Until a failure hook runs, no line has to ask which one logged it. */
+let hookHasRun = false
 
 /**
  * A caller's hook can log. When that line is lost too, a call of the hook would
  * make it log again, and so on without end.
  */
 export const isLoggedBy = (hook: object | undefined): boolean =>
-  hook !== undefined && runningHooks.getStore()?.includes(hook) === true
+  hook !== undefined &&
+  hookHasRun &&
+  runningHooks.getStore()?.includes(hook) === true
 
 export const runFailureHook = <T>(
   hook: (failure: T) => void,
   failure: T
 ): void => {
+  hookHasRun = true
   const hooks = runningHooks.getStore() ?? []
   const running = hooks.includes(hook) ? hooks : [...hooks, hook]
   runHook(() => runningHooks.run(running, hook, failure))

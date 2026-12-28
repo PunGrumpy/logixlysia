@@ -824,7 +824,6 @@ export const createBatchQueue = (input: {
   let holdsBegun = 0
   /** Whether the last batch to end was lost. */
   let failing = false
-  let onDroppedMayLog = false
   const loggedByOnDropped = new WeakSet<LogEntry>()
 
   const onHold = (): boolean => performance.now() < heldUntil
@@ -847,7 +846,6 @@ export const createBatchQueue = (input: {
     count: number,
     reason: 'closed' | 'queue-full' | 'rejected' | 'send-failed'
   ): void => {
-    onDroppedMayLog = true
     if (count > 0 && onDropped) {
       runFailureHook(onDropped, { count, reason })
     }
@@ -967,7 +965,6 @@ export const createBatchQueue = (input: {
       }
       batch.ended = true
       failing = false
-      onDroppedMayLog &&= batch.notByOnDropped === 0
       // A request already on the wire when the hold began says nothing
       // about the backend's answer to a request sent after it.
       if (batch.holdsSeen === holdsBegun && onHold()) {
@@ -1266,7 +1263,7 @@ export const createBatchQueue = (input: {
     quietest = Math.min(quietest, levelRank(entry.level))
     const waiting = new HeldEntry(entry, text)
     buffer.push(waiting)
-    if (onDroppedMayLog && isLoggedBy(onDropped)) {
+    if (isLoggedBy(onDropped)) {
       loggedByOnDropped.add(waiting)
     }
     if (evicted) {
