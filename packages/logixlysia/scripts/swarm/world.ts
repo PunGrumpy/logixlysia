@@ -179,6 +179,8 @@ const boot = (plan: Plan, id: number) => {
     writeFileSync(`${dir}/app.log`, old)
   }
   const drops: Record<string, number> = {}
+  /** How many lines there were each time a full queue gave one up. */
+  const fulls: number[] = []
   const reported: Record<string, unknown[]> = { vendor: [] }
   const waits: ReturnType<typeof judgeHanded>[] = []
   const slow: string[] = []
@@ -193,6 +195,9 @@ const boot = (plan: Plan, id: number) => {
     minLevel: config.minLevel,
     onDropped: ({ count, reason }) => {
       drops[reason] = (drops[reason] ?? 0) + count
+      if (reason === 'queue-full') {
+        fulls.push(run.console.length)
+      }
     },
     onError: error => reported.vendor?.push(error),
     retries: config.retries,
@@ -285,20 +290,26 @@ const boot = (plan: Plan, id: number) => {
     }
   }
   const exact = config.adapter === 'http'
+  /** The first `upTo` lines that the vendor should get. */
+  const due = (upTo?: number): { key: string; level: number }[] =>
+    run.console
+      .slice(0, upTo)
+      .map(({ json, key }) => ({
+        key: exact ? bare(json) : key,
+        level: rank(json.level)
+      }))
+      .filter(({ level }) => level >= rank(config.minLevel))
   return {
     app: plugged(plugged()),
-    /** What the vendor should get of the first `upTo` lines. */
-    asked: (upTo?: number): string[] =>
-      run.console
-        .slice(0, upTo)
-        .filter(({ json }) => rank(json.level) >= rank(config.minLevel))
-        .map(({ json, key }) => (exact ? bare(json) : key)),
+    asked: (upTo?: number): string[] => due(upTo).map(({ key }) => key),
     check,
     config,
     dir,
     dropped: () => Object.values(drops).reduce((a, b) => a + b, 0),
     drops,
+    due,
     failures,
+    fulls,
     gate,
     id,
     old,
@@ -485,6 +496,54 @@ const mayFail = ({
   // With one request at a time the scripted answers come in their order.
   const row = concurrent > 1 ? 'retry' : 'retry,'.repeat(retries + 1)
   return /bad|hang|hold/u.test(plain) || plain.includes(row)
+}
+
+/**
+ * Plays each drop of a full queue again: the oldest of the quietest goes, or
+ * the new line when none is quieter. Lines leave a queue from its front, so a
+ * full one holds the last lines that have not been given up.
+ */
+const checkEviction = ({
+  check,
+  config,
+  drops,
+  due,
+  fulls,
+  run,
+  vendorHas
+}: World): void => {
+  // A closed queue takes no line, so its lines are not the last ones.
+  if (drops.closed) {
+    return
+  }
+  const all = due()
+  const gone = new Set<(typeof all)[number]>()
+  for (const lines of fulls) {
+    // A transport gets a line just before the console does.
+    const before = due(lines).length
+    const added = all[before]
+    const held = all
+      .slice(0, before)
+      .filter(line => !gone.has(line))
+      .slice(-config.pending * config.batch)
+    const quietest = Math.min(...held.map(({ level }) => level))
+    const victim =
+      added && added.level > quietest
+        ? held.find(({ level }) => level === quietest)
+        : added
+    if (victim) {
+      gone.add(victim)
+    }
+  }
+  const kept = all.filter(line => !gone.has(line)).map(({ key }) => key)
+  const given = new Set([...gone].map(({ key }) => key))
+  // Stored twice after an unread request, a kept line passes for one given up
+  // that has its key.
+  const isKept = (key: string): boolean => run.unread > 0 && kept.includes(key)
+  const wrong = minus(vendorHas(), kept).filter(
+    key => given.has(key) && !isKept(key)
+  )
+  check(wrong.length === 0, 'eviction', config.adapter, 'was sent', wrong)
 }
 
 /** Whether the logger had to give up a request that may have been stored. */
@@ -723,6 +782,7 @@ export const execute = async (
   const text = checkFiles(world, 'end')
   checkDelivered(world, 'end')
   checkVendor(world)
+  checkEviction(world)
   checkStored(world)
   checkReports(world, deadlines)
   check(world.slow.length <= run.console.length, 'duplicate', 'slow transport')
