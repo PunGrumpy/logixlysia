@@ -4,7 +4,7 @@ import { logixlysia } from '../../src'
 import type { Options } from '../../src'
 import { createMemoryTransport } from '../../src/testing'
 import { awaitOpen } from '../_helpers/await-open'
-import { isElysia2 } from '../_helpers/elysia'
+import { isElysia2, websocketCapability } from '../_helpers/elysia'
 import { layouts } from '../_helpers/layouts'
 import { sleep } from '../_helpers/sleep'
 
@@ -139,5 +139,99 @@ test.skipIf(isElysia2)(
     const app = new Elysia().use(plugin).ws('/chat', hooks)
     await talk(app as unknown as Elysia, ['{"text":"one"}'])
     expect(memory.records).toEqual([])
+  }
+)
+
+const fail = (): never => {
+  throw new Error('boom')
+}
+const failingOpens: Record<string, { open: () => unknown }> = {
+  '/throws': { open: fail },
+  // Elysia 2 hands these to the error hook as if a request of its own failed.
+  ...(!isElysia2 && {
+    '/generator': {
+      *open() {
+        yield fail()
+      }
+    },
+    '/rejects': {
+      open: async () => {
+        await Promise.reject(new Error('boom'))
+      }
+    }
+  })
+}
+
+const openEach = async (app: Elysia, paths: string[]): Promise<void> => {
+  app.listen(0)
+  const sockets = paths.map(
+    path => new WebSocket(`ws://localhost:${app.server?.port}${path}`)
+  )
+  try {
+    await Promise.allSettled(sockets.map(awaitOpen))
+    await sleep(30)
+  } finally {
+    for (const socket of sockets) {
+      socket.close()
+    }
+    // Bun 1.3 never settles this stop when a socket has just closed.
+    await Promise.race([app.stop(true), sleep(50)])
+  }
+}
+
+const linesOf = ({ memory }: ReturnType<typeof memoryPlugin>): string[] =>
+  memory.records
+    .map(({ level, message, method, path }) =>
+      [path, method, level, message].join(' ').trim()
+    )
+    .toSorted()
+
+const openFailures = Object.keys(failingOpens)
+  .toSorted()
+  .flatMap(path => [`${path} GET INFO`, `${path} WS ERROR boom`])
+
+test.each(layouts.filter(([layout]) => layout !== 'setup plugin'))(
+  'an open hook that fails gets a line of the socket, and a refused upgrade keeps its own (%s)',
+  async (_layout, build) => {
+    const logged = memoryPlugin()
+    const app = build({
+      before: root => root.use(websocketCapability()),
+      plugin: () => logged.plugin,
+      routes: module => {
+        module.use(websocketCapability())
+        for (const [path, open] of Object.entries(failingOpens)) {
+          module.ws(path, open)
+        }
+        return module.ws('/refused', { beforeHandle: fail })
+      }
+    })
+    await openEach(app as unknown as Elysia, [
+      ...Object.keys(failingOpens),
+      '/refused'
+    ])
+
+    expect(linesOf(logged)).toEqual(
+      ['/refused GET ERROR boom', ...openFailures].toSorted()
+    )
+    const sockets = logged.memory.records.filter(
+      ({ method }) => method === 'WS'
+    )
+    expect(sockets.filter(({ status }) => status !== undefined)).toEqual([])
+  }
+)
+
+test.each([false, true])(
+  'an open hook gets that line whatever `code` the app has, and with wrapWs too (aot: %p)',
+  async aot => {
+    const logged = memoryPlugin({ disableWebSocketLogging: true })
+    const app = new Elysia({ aot })
+      .use(websocketCapability())
+      .use(logged.plugin)
+      .derive(() => ({ code: 'ROOM1' }))
+    for (const [path, open] of Object.entries(failingOpens)) {
+      app.ws(path, logged.plugin.wrapWs(path, open))
+    }
+    await openEach(app as unknown as Elysia, Object.keys(failingOpens))
+    expect(linesOf(logged)).toEqual(openFailures)
   }
 )

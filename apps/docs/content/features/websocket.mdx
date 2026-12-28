@@ -50,9 +50,9 @@ A hook that throws or rejects gets an `ERROR` line in place of its usual line. I
 
 ## Errors without `wrapWs`
 
-A socket hook that fails gets a line without `wrapWs` too, and so does a message that does not match the route's `body` schema, which no hook ever sees. The line has the method `WS`, the path of the upgrade request, the error and no status. It is an `ERROR`, or a `WARNING` for a message that does not match. An `open` hook that throws before it waits for anything puts its error on the line of the upgrade instead. `disableWebSocketLogging` does not turn these lines off, and [`logFilter`](/docs/configuration#logfilter) does.
+A socket hook that fails gets a line without `wrapWs` too, and so does a message that does not match the route's `body` schema, which no hook ever sees. The line has the method `WS`, the path of the upgrade request, the error and no status. It is an `ERROR`, or a `WARNING` for a message that does not match. The upgrade keeps its own line when the `open` hook fails. `disableWebSocketLogging` does not turn these lines off, and [`logFilter`](/docs/configuration#logfilter) does.
 
-There is no such line for a route that gets the plugin through a [setup plugin](/docs/usage#through-a-setup-plugin). On Elysia 2 the line has the method `GET` and the status `200`. Inside `group()` or `guard()` it has `GET` and the status of the error when the app has a `code` of its own in its context, as with `.derive(() => ({ code }))`.
+There is no such line for a route that gets the plugin through a [setup plugin](/docs/usage#through-a-setup-plugin). On Elysia 2 the line has the method `GET` and the status `200`, unless an `open` hook threw at once. Inside `group()` or `guard()` it has `GET` and the status of the error when the app has a `code` of its own in its context, as with `.derive(() => ({ code }))`, and the error of an `open` hook that throws at once is on the line of the upgrade.
 
 ## Request context on WebSockets
 

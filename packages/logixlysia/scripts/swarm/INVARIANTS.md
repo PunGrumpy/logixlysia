@@ -38,7 +38,7 @@ That every request reaches `finishRequest` is not proven, because Elysia decides
 - A handler that throws `null` or `undefined` answers 500. `group()` and `guard()` write no line, `aot: false` writes `INFO 200`, and modules that each mount the plugin write `ERROR 500` with an empty message. The other layouts write `ERROR 500` with the message of a `TypeError`.
 - A handler that returns an `Error` can still be `INFO 200` on the hook path, while the client gets a 500 or the status of the error's `toResponse()`. It happens when a later hook or `toResponse()` waits for a timer or for I/O. A later `afterHandle` that returns an `Error` in place of another answer does it too, without a wait. `log-levels.mdx` says so.
 - `set.status = 0` answers 500. On the hook path the line is `INFO 0`, and all but `aot: false` write an `ERROR 500` as well.
-- In `group()` and `guard()`, a socket hook that fails is logged as `ERROR GET /chat 500` and not as `ERROR WS /chat` when the app has a `code` of its own in its context. `websocket.mdx` says so.
+- In `group()` and `guard()`, a socket hook that fails is logged as `ERROR GET /chat 500` and not as `ERROR WS /chat` when the app has a `code` of its own in its context. An `open` hook that throws at once then makes the line of the upgrade an `ERROR 200`. `websocket.mdx` says so.
 - Behind a setup plugin, a socket hook that fails has no line, and a returned `Error` has its status alone. The docs say so.
 
 One `Request` object in two requests at once gives two lines, each with its own status: 1,200 pairs, 150 in each layout, with random statuses, waits and errors.

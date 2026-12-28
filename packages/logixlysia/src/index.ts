@@ -260,6 +260,9 @@ const isContested = ({
 }: RequestRecord): boolean =>
   seenByWrap && set !== undefined && Object.keys(instances).length > 1
 
+/** The request in a call of `server.upgrade`, which runs the `open` hook of the socket. */
+let upgrading: unknown
+
 /**
  * Records each request the server upgrades to a WebSocket. After an upgrade
  * Elysia hands Bun a placeholder response that carries 200, while the client
@@ -274,12 +277,17 @@ const trackUpgrades = (server: unknown): void => {
     server,
     'upgrade',
     function upgrade(this: unknown, ...args: unknown[]): unknown {
-      const upgraded: unknown = Reflect.apply(original, this, args)
       const [request] = args
-      if (upgraded === true && request instanceof Request) {
-        markUpgraded(request)
+      upgrading = request
+      try {
+        const upgraded: unknown = Reflect.apply(original, this, args)
+        if (upgraded === true && request instanceof Request) {
+          markUpgraded(request)
+        }
+        return upgraded
+      } finally {
+        upgrading = undefined
       }
-      return upgraded
     }
   )
 }
@@ -2443,17 +2451,26 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       }
       const isKnown = isSeenAgain(record, error)
       rememberRoute(record, route)
+      const owner = ownerOf(record)
+      const isOver = owner.phase === 'closed'
+      // Inside `group()` and `guard()` no hook of ours sees the upgrade. A
+      // request that fails has a `code`, but not with `aot: false` or Elysia 2.
+      const failsWithCode = scope === 'scoped' && !shared.isDynamic
+      const isOfSocket =
+        shared.isUpgraded ||
+        upgrading === request ||
+        (isSocketRequest(request) &&
+          code === undefined &&
+          (isOver || failsWithCode))
+      if (isOfSocket && !isOver) {
+        logSocketFailure(request, record, error)
+        return
+      }
       keepError(record, error)
       keepRequestIdHeader(record, set)
-      const owner = ownerOf(record)
-      if (owner.phase === 'closed') {
+      if (isOver) {
         openRequestScope(request, record, set, true)
-        if (
-          shared.isUpgraded ||
-          (isSocketRequest(request) && code === undefined)
-        ) {
-          // Inside `group()` and `guard()` no hook of ours sees the upgrade, and
-          // Elysia 1.x sets a `code` for that alone.
+        if (isOfSocket) {
           logSocketFailure(request, record, error)
         } else if (!isKnown) {
           // Thrown after the line was written (a route afterHandle, a response
