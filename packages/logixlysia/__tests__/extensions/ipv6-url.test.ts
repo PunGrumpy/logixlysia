@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test'
 import { Elysia } from 'elysia'
 import { logixlysia } from '../../src'
 import { spyConsole } from '../_helpers/console'
+import { waitFor } from '../_helpers/wait-for'
 
 test.each([
   ['banner', '::1'],
@@ -17,6 +18,8 @@ test.each([
       .use(logixlysia({ config: { startupMessageFormat } }))
       .listen({ hostname, port: 0 })
     try {
+      // Elysia 2 prints it a turn after `listen` returns.
+      await waitFor(() => spies.log.mock.calls.length > 0)
       const shown = String(spies.log.mock.calls[0]?.[0])
       const [url] = /http:\S+/u.exec(shown) ?? []
 
