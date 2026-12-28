@@ -75,6 +75,7 @@ const spanFinder = (
 const DEFAULT_REDACT_KEYS = [
   'authorization',
   'proxy-authorization',
+  'bearer',
   'cookie',
   'set-cookie',
   'cookies',
@@ -132,14 +133,14 @@ const KEY_QUALIFIERS =
  * word, or in its last word when that is two written as one, such as
  * `pgpassword`, `accesstoken` or `privatekey`. A bare `key` ends `monkey` and
  * `idempotencykey`, so what qualifies it is listed. A phrase with a space in
- * it is not a word.
+ * it is not a word. The plural of a token is a count, as in `inputTokens`.
  */
 const SENSITIVE_NAME_REGEX = new RegExp(
   [
     `^(?:${DEFAULT_REDACT_KEYS.join('|')})$`,
     '(?:^|-)(?:authorization|jwt|passphrase|passwd|password|secret)(?:-|$)',
-    `(?:^|-)(?:signature|token|(?:${KEY_QUALIFIERS})-key)$`,
-    String.raw`(?:^|-)[a-z\d]*(?:password|passwd|secret|(?:access|api|auth|bearer|csrf|id|refresh|session|xsrf)token|(?:secret|${KEY_QUALIFIERS})key)$`
+    `(?:^|-)(?:cookie|signature|token|(?:${KEY_QUALIFIERS})-keys?)$`,
+    String.raw`(?:^|-)[a-z\d]*(?:(?:password|passwd|secret|(?:secret|${KEY_QUALIFIERS})key)s?|(?:access|api|auth|bearer|csrf|id|refresh|session|xsrf)token)$`
   ].join('|'),
   'u'
 )
