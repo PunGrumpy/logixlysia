@@ -179,6 +179,64 @@ describe('option types checked when the plugin is created', () => {
     expect(() => logixlysia(optionsWith(path, null))).not.toThrow()
   })
 
+  test.each([
+    'logFilter.accessLine.exclude',
+    'logFilter.include',
+    'logFilter.level',
+    'logRotation.interval',
+    'logRotation.maxFiles',
+    'logRotation.maxSize',
+    'requestId.enabled',
+    'requestId.generator',
+    'requestId.header',
+    'sampling.head.INFO',
+    'sampling.maxBufferedPerRequest',
+    'sampling.tail.durationMs',
+    'sampling.tail.keep',
+    'sampling.tail.paths',
+    'sampling.tail.status',
+    'timestamp.translateTime'
+  ])('names the option for %s: null', path => {
+    const name = path.slice(path.indexOf('.') + 1)
+    expect(() => logixlysia(optionsWith(path, null))).toThrow(
+      new RegExp(`^logixlysia: invalid .* — .*${name} must be `, 'u')
+    )
+  })
+
+  test.each(['DEBUG', 'INFO', 'WARNING', 'ERROR'] as const)(
+    'logs every line with sampling.head.%s left undefined',
+    async unset => {
+      const levels: string[] = []
+      const app = new Elysia()
+        .use(
+          logixlysia({
+            config: {
+              sampling: { head: { [unset]: undefined } },
+              showStartupMessage: false,
+              transports: [
+                {
+                  log: level => {
+                    levels.push(level)
+                  }
+                }
+              ],
+              useTransportsOnly: true
+            }
+          })
+        )
+        .get('/', ({ log }) => {
+          log.debug('one')
+          log.info('two')
+          log.warn('three')
+          log.error('four')
+          return 'ok'
+        })
+      await app.handle(new Request('http://localhost/'))
+
+      expect(levels).toEqual(['DEBUG', 'INFO', 'WARNING', 'ERROR', 'INFO'])
+    }
+  )
+
   // What `isProd && { … }` gives outside production.
   test.each(OFF_WHEN_FALSE)('treats %s: false as off', async path => {
     const { restore, spies } = spyConsole(['info'])

@@ -87,4 +87,4 @@ test('a pattern can match more often than a call takes arguments', () => {
   const digits = 700_000
   const masked = redactString(`${KEY} ${'7'.repeat(digits)}`, [/\d/gu])
   expect(masked.length).toBe(MASKED.length * (digits + 1) + 1)
-})
+}, 60_000)

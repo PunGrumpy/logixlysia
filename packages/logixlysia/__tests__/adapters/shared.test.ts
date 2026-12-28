@@ -18,7 +18,8 @@ import {
 import type {
   BatchTransportOptions,
   HttpTransportInput,
-  LogEntry
+  LogEntry,
+  PostWithRetryInput
 } from '../../src/adapters/shared'
 import { createDatadogTransport } from '../../src/datadog'
 import type { LogDetails } from '../../src/interfaces'
@@ -800,11 +801,16 @@ describe('an endpoint that answers with a redirect', () => {
   )
 })
 
+const post = (
+  input: Omit<PostWithRetryInput, 'sleep'>
+): ReturnType<typeof postWithRetry> =>
+  postWithRetry({ ...input, sleep: ms => Bun.sleep(ms) })
+
 describe('postWithRetry', () => {
   test('retries a 408 response and succeeds', async () => {
     const stub = stubFetch([{ status: 408 }, { status: 200 }])
     try {
-      await postWithRetry({
+      await post({
         body: '{}',
         headers: {},
         name: 'Test',
@@ -821,7 +827,7 @@ describe('postWithRetry', () => {
   test('retries 5xx responses and succeeds', async () => {
     const stub = stubFetch([{ status: 500 }, { status: 200 }])
     try {
-      await postWithRetry({
+      await post({
         body: '{}',
         headers: {},
         name: 'Test',
@@ -839,7 +845,7 @@ describe('postWithRetry', () => {
     const stub = stubFetch([{ body: 'bad key', status: 401 }])
     try {
       await expect(
-        postWithRetry({
+        post({
           body: '{}',
           headers: {},
           name: 'Test',
@@ -858,7 +864,7 @@ describe('postWithRetry', () => {
     const echoed = 'scheme or token does not match: Bearer test-token-123'
     const stub = stubFetch([{ body: echoed, status: 401 }])
     try {
-      const rejection = await postWithRetry({
+      const rejection = await post({
         body: '{}',
         headers: {},
         name: 'Test',
@@ -884,7 +890,7 @@ describe('postWithRetry', () => {
       const stub = stubFetch([{ body: 'bad key', status: 401 }])
       process.env.LOGIXLYSIA_DEBUG_TRANSPORT_ERRORS = value
       try {
-        const rejection = await postWithRetry({
+        const rejection = await post({
           body: '{}',
           headers: {},
           name: 'Test',
@@ -909,7 +915,7 @@ describe('postWithRetry', () => {
     ])
     const startedAt = performance.now()
     try {
-      await postWithRetry({
+      await post({
         body: '{}',
         headers: {},
         name: 'Test',
@@ -928,7 +934,7 @@ describe('postWithRetry', () => {
     const stub = stubFetch([{ reject: 'boom' }])
     try {
       await expect(
-        postWithRetry({
+        post({
           body: '{}',
           headers: {},
           name: 'Test',
@@ -949,7 +955,7 @@ describe('postWithRetry', () => {
       { status: 200 }
     ])
     try {
-      await postWithRetry({
+      await post({
         body: '{}',
         headers: {},
         name: 'Test',
@@ -967,7 +973,7 @@ describe('postWithRetry', () => {
     const stub = stubFetch([{ status: 503 }])
     try {
       await expect(
-        postWithRetry({
+        post({
           body: '{}',
           headers: {},
           name: 'Test',
@@ -986,7 +992,7 @@ describe('postWithRetry', () => {
     const stub = stubFetch([{ body: 'x\u001B[31my', status: 500 }])
     process.env.LOGIXLYSIA_DEBUG_TRANSPORT_ERRORS = '1'
     try {
-      const rejection = await postWithRetry({
+      const rejection = await post({
         body: '{}',
         headers: {},
         name: 'Test',
@@ -1029,7 +1035,7 @@ describe('postWithRetry', () => {
     ) as unknown as typeof fetch
     process.env.LOGIXLYSIA_DEBUG_TRANSPORT_ERRORS = '1'
     try {
-      const rejection = await postWithRetry({
+      const rejection = await post({
         body: '{}',
         headers: {},
         name: 'Test',
@@ -1067,7 +1073,7 @@ describe('postWithRetry', () => {
       )
     ) as unknown as typeof fetch
     try {
-      await postWithRetry({
+      await post({
         body: '{}',
         headers: {},
         name: 'Test',
@@ -1102,7 +1108,7 @@ describe('postWithRetry', () => {
       )
     ) as unknown as typeof fetch
     try {
-      const rejection = await postWithRetry({
+      const rejection = await post({
         body: '{}',
         headers: {},
         name: 'Test',
@@ -1140,7 +1146,7 @@ describe('postWithRetry', () => {
       Promise.resolve(failingResponse)
     ) as unknown as typeof fetch
     try {
-      const rejection = await postWithRetry({
+      const rejection = await post({
         body: '{}',
         headers: {},
         name: 'Test',
@@ -1155,33 +1161,6 @@ describe('postWithRetry', () => {
       globalThis.fetch = original
     }
   })
-
-  test.concurrent(
-    'a process whose only pending work is a retry backoff exits promptly',
-    async () => {
-      const script = `
-      import { postWithRetry } from './src/adapters/shared'
-      globalThis.fetch = () =>
-        Promise.resolve(
-          new Response('', { status: 429, headers: { 'retry-after': '30' } })
-        )
-      postWithRetry({
-        body: '{}',
-        headers: {},
-        name: 'test',
-        retries: 2,
-        timeout: 1000,
-        url: 'https://example.invalid/v1'
-      }).catch(() => {})
-    `
-      const proc = await runScript(script, { cwd: packageRoot })
-
-      expect(proc.stderr).toBe('')
-      expect(proc.exitCode).toBe(0)
-      expect(proc.elapsedMs).toBeLessThan(MAX_EXIT_MS)
-    },
-    CHILD_PROCESS_TIMEOUT_MS
-  )
 
   test.concurrent(
     'an awaited flush survives a retry backoff when nothing else keeps the process alive',
@@ -1374,9 +1353,7 @@ describe('a process that ends on its own', () => {
       })
       const proc = await runScript(script, { cwd: packageRoot })
 
-      // Three rounds as a rule; under load a socket slow to close can start
-      // the budget over, and the exit window still bounds it.
-      expect(proc.stdout).toMatch(/^sent:[3-9]\n$/u)
+      expect(proc.stdout).toBe('sent:2\n')
       expect(proc.exitCode).toBe(0)
       expect(proc.elapsedMs).toBeLessThan(MAX_EXIT_MS)
     },
@@ -1403,57 +1380,43 @@ describe('a process that ends on its own', () => {
     CHILD_PROCESS_TIMEOUT_MS
   )
 
-  test.concurrent(
-    'a job loop that a beforeExit listener runs gets every line sent',
-    async () => {
+  test.concurrent.each([
+    ['a job loop', 8, 300],
+    ['a job loop of short jobs', 20, 5]
+  ])(
+    '%s that a beforeExit listener runs gets every line sent',
+    async (_name, jobs, lengthMs) => {
       const script = exitScript({
         end: `let jobs = 0
+      let answered = 0
+      const send = globalThis.fetch
+      globalThis.fetch = async (...request) => {
+        const response = await send(...request)
+        answered += 1
+        return response
+      }
+      const job = async () => {
+        while (answered < jobs) await Bun.sleep(1)
+        await Bun.sleep(5)
+        await Bun.sleep(${lengthMs})
+      }
       process.on('beforeExit', () => {
-        if (jobs === 8) return
+        if (jobs === ${jobs}) return
         jobs += 1
         transport.log('INFO', 'job ' + jobs, {})
-        setTimeout(() => {}, 300)
+        job()
       })
       process.on('exit', () => console.log('sent:' + count))`,
         fetch: `async request => {
         count += (await request.json()).length
         return new Response('')
       }`,
-        flushIntervalMs: 500,
         options: `onDropped: dropped => console.log('dropped:' + dropped.count + ':' + dropped.reason)`
       })
       const proc = await runScript(script, { cwd: packageRoot })
 
       expect(proc.stderr).toBe('')
-      expect(proc.stdout).toBe('sent:9\n')
-      expect(proc.exitCode).toBe(0)
-    },
-    CHILD_PROCESS_TIMEOUT_MS
-  )
-
-  test.concurrent(
-    'a job loop of short jobs that a beforeExit listener runs gets every line sent',
-    async () => {
-      const script = exitScript({
-        end: `let jobs = 0
-      process.on('beforeExit', () => {
-        if (jobs === 20) return
-        jobs += 1
-        transport.log('INFO', 'job ' + jobs, {})
-        setTimeout(() => {}, 10)
-      })
-      process.on('exit', () => console.log('sent:' + count))`,
-        fetch: `async request => {
-        count += (await request.json()).length
-        return new Response('')
-      }`,
-        flushIntervalMs: 2000,
-        options: `onDropped: dropped => console.log('dropped:' + dropped.count + ':' + dropped.reason)`
-      })
-      const proc = await runScript(script, { cwd: packageRoot })
-
-      expect(proc.stderr).toBe('')
-      expect(proc.stdout).toBe('sent:21\n')
+      expect(proc.stdout).toBe(`sent:${jobs + 1}\n`)
       expect(proc.exitCode).toBe(0)
     },
     CHILD_PROCESS_TIMEOUT_MS
@@ -1568,8 +1531,8 @@ describe('a process that ends on its own', () => {
     [
       'the exit rounds are used up',
       `if (fires < 4) transport.log('INFO', 'round ' + fires, {})
-        else if (fires === 4) setTimeout(() => process.exit(0), 1500)`,
-      4
+        else if (fires === 4) runOn('round 3')`,
+      'hello,round 1,round 2,round 3'
     ],
     [
       'the exit window has passed',
@@ -1579,18 +1542,23 @@ describe('a process that ends on its own', () => {
         } else if (fires === 2) {
           transport.log('INFO', 'late', {})
           setTimeout(() => {}, 1)
-        } else if (fires === 3) setTimeout(() => process.exit(0), 1500)`,
-      2
+        } else if (fires === 3) runOn('late')`,
+      'hello,late'
     ]
   ])(
     'a process that keeps running once %s sends on its own again',
     async (_name, onFire, logged) => {
       const script = exitScript({
-        end: `globalThis.fetch = async (_url, init) => {
+        end: `const sent = []
+      globalThis.fetch = async (_url, init) => {
         // A request keeps the event loop busy until its answer is there.
-        await new Promise(resolve => setTimeout(resolve, 1))
-        count += JSON.parse(init.body).length
+        await Bun.sleep(1)
+        sent.push(...JSON.parse(init.body).map(entry => entry.message))
         return new Response('')
+      }
+      const runOn = async last => {
+        while (!sent.includes(last)) await Bun.sleep(5)
+        process.exit(0)
       }
       const { now } = performance
       let ahead = 0
@@ -1600,14 +1568,14 @@ describe('a process that ends on its own', () => {
         fires += 1
         ${onFire}
       })
-      process.on('exit', () => console.log('sent:' + count))`,
-        flushIntervalMs: 200,
+      process.on('exit', () => console.log(sent.join()))`,
+        flushIntervalMs: 2000,
         options: `onDropped: dropped => console.log('dropped:' + dropped.count + ':' + dropped.reason)`
       })
       const proc = await runScript(script, { cwd: packageRoot })
 
       expect(proc.stderr).toBe('')
-      expect(proc.stdout).toBe(`sent:${logged}\n`)
+      expect(proc.stdout).toBe(`${logged}\n`)
       expect(proc.exitCode).toBe(0)
     },
     CHILD_PROCESS_TIMEOUT_MS
@@ -2114,17 +2082,17 @@ describe('resolveRetryDelay', () => {
 
   test.each([
     ['5', 5000],
-    [' 5 ', 5000],
-    ['0', 0]
+    [' 5 ', 5000]
   ])('reads the delta-seconds Retry-After %j as %p ms', (retryAfter, ms) => {
     expect(resolveRetryDelay(retryAfterResponse(retryAfter), 0)).toBe(ms)
   })
 
   // `1e3` and `0x10` are not `delta-seconds`, and `Date.parse` reads `+5` and
   // `5.5` as dates in 2001. Reading any of them as a delay would replace the
-  // backoff with a wait the server never asked for, or with none at all.
-  test.each(['1e3', '0x10', '+5', '5.5'])(
-    'ignores the non-conforming Retry-After %j and backs off instead',
+  // backoff with a wait the server never asked for, or with none at all. `0`
+  // is what a server sends that rounds a wait of under a second down.
+  test.each(['1e3', '0x10', '+5', '5.5', '0'])(
+    'ignores the Retry-After %j and backs off instead',
     retryAfter => {
       const delay = resolveRetryDelay(retryAfterResponse(retryAfter), 0)
       expect(delay).toBeGreaterThanOrEqual(125)

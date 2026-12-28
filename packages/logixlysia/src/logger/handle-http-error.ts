@@ -8,7 +8,7 @@ import type { Options, RequestInfo, StoreData } from '../interfaces'
 import type { SamplingRuntime } from '../sampling'
 import { normalizeLoggedError } from '../utils/error'
 import { reportFormatError } from '../utils/report'
-import type { FormatContext } from './create-logger'
+import type { FormatContexts } from './create-logger'
 import { emit, isSuppressed } from './emit'
 import type { Sinks } from './emit'
 
@@ -19,7 +19,7 @@ export const handleHttpError = (
   options: Options,
   contextStore: RequestContextStore,
   sinks: Sinks,
-  formatContext: FormatContext,
+  formatContexts: FormatContexts,
   sampling?: SamplingRuntime
 ): void => {
   const { config } = options
@@ -42,7 +42,7 @@ export const handleHttpError = (
     emit({
       contextStore,
       data: { error: safeError, message, status },
-      formatContext,
+      formatContexts,
       level,
       options,
       request,

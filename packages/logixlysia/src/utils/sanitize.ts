@@ -27,11 +27,13 @@ const escapeUnsafe = (characters: string): string => {
   return out
 }
 
-export const toText = (value: unknown): string => {
+export const toText = (value: unknown, freeLength?: number): string => {
   if (value === null || value === undefined) {
     return ''
   }
-  return typeof value === 'object' ? stringifyForLog(value) : String(value)
+  return typeof value === 'object'
+    ? stringifyForLog(value, freeLength)
+    : String(value)
 }
 
 /** The first `length` units of `text`, or one less if that splits a pair. */
@@ -42,7 +44,7 @@ export const cutTo = (text: string, length: number): string => {
 }
 
 export const sanitizeLogText = (value: unknown, maxLength = 2048): string => {
-  const text = toText(value)
+  const text = toText(value, maxLength)
   // One unit past the limit lets `cutTo` see a surrogate pair at the cut.
   let out = text.slice(0, maxLength + 1)
   if (out.search(UNSAFE) !== -1 || out.includes(BYTE_ORDER_MARK)) {

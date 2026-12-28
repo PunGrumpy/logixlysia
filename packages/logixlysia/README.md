@@ -31,6 +31,8 @@ new Elysia()
   .listen(3000)
 ```
 
+On Node.js, install `@elysiajs/node` and create the app with `new Elysia({ adapter: node() })`.
+
 `GET /users/42` prints this when the output is piped or colors are off:
 
 ```

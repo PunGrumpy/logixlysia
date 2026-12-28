@@ -15,12 +15,14 @@ const MAX_TRACE_FLAGS = 0xff
 
 const activeSpanFields = () => {
   const api = getOtelApi()
-  const span = api?.trace.getSpan(api.context.active())
-  if (!span) {
+  const spanContext = api?.trace.getSpan(api.context.active())?.spanContext()
+  // Without a tracer provider, or where tracing is suppressed, the active span
+  // has ids that are all zeros.
+  if (!(spanContext && api?.isSpanContextValid(spanContext))) {
     return
   }
 
-  const { traceId, spanId, traceFlags } = span.spanContext()
+  const { traceId, spanId, traceFlags } = spanContext
   const hasFlags =
     Number.isInteger(traceFlags) &&
     traceFlags >= 0 &&
@@ -37,8 +39,8 @@ const activeSpanFields = () => {
 
 /**
  * Injects the active OpenTelemetry span's ids and trace flags into the
- * request context bag when `@opentelemetry/api` is installed and a span is
- * active.
+ * request context bag when `@opentelemetry/api` is installed and a span with
+ * valid ids is active.
  */
 export const injectTraceContext = (
   logger: Pick<Logger, 'mergeContext'>,

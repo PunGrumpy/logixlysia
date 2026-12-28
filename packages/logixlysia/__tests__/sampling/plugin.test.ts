@@ -4,6 +4,7 @@ import { logixlysia } from '../../src'
 import { HttpError } from '../../src/interfaces'
 import type { Options, SinkErrorContext } from '../../src/interfaces'
 import type { RequestOutcome } from '../../src/sampling'
+import { sleep } from '../_helpers/sleep'
 import { waitFor } from '../_helpers/wait-for'
 
 interface CapturedEvent {
@@ -642,6 +643,41 @@ describe('tail keep predicate through the plugin', () => {
       'sampling'
     ])
   })
+
+  test.each<[string, () => Promise<boolean>]>([
+    ['resolves true', () => Promise.resolve(true)],
+    ['resolves false', () => Promise.resolve(false)],
+    ['rejects', () => Promise.reject(new Error('bad rule'))]
+  ])(
+    'a predicate whose promise %s keeps nothing and is reported once',
+    async (_name, keep) => {
+      const { events, transport } = createCaptureTransport()
+      const onError = mock((_context: SinkErrorContext) => {})
+      const app = buildApp(
+        {
+          onError,
+          sampling: { head: { INFO: 0 }, tail: { keep: keep as never } }
+        },
+        transport
+      )
+
+      const response = await get(app, '/plan/free')
+
+      expect(await response.text()).toBe('ok')
+      await sleep(5)
+      expect(events).toHaveLength(0)
+      expect(onError.mock.calls).toEqual([
+        [
+          {
+            error: new TypeError(
+              'sampling.tail.keep must be synchronous; this one returned a promise, so the request was not kept by it'
+            ),
+            sink: 'sampling'
+          }
+        ]
+      ])
+    }
+  )
 })
 
 const HEAD_RATE_ERROR = /head\.INFO must be a number between 0 and 100/u

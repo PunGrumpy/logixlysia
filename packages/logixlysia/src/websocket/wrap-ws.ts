@@ -100,17 +100,6 @@ export const isLoggedFailure = (upgrade: Request, error: unknown): boolean => {
     : logged.primitives.has(error)
 }
 
-const wsRequestCache = new Map<string, Request>()
-
-const wsSyntheticRequest = (path: string): Request => {
-  let request = wsRequestCache.get(path)
-  if (!request) {
-    request = syntheticRequest('WS', path)
-    wsRequestCache.set(path, request)
-  }
-  return request
-}
-
 const payloadTypeOf = (message: unknown): string => {
   try {
     if (message instanceof ArrayBuffer || ArrayBuffer.isView(message)) {
@@ -226,6 +215,16 @@ export const createWsHandlerWrapper = (
     ContextKey,
     Readonly<Record<string, unknown>>
   >()
+  const requests = new Map<string, Request>()
+
+  const requestFor = (path: string): Request => {
+    let request = requests.get(path)
+    if (!request) {
+      request = syntheticRequest('WS', path)
+      requests.set(path, request)
+    }
+    return request
+  }
 
   /** Whether the path filter let the line through. */
   const logWs = (
@@ -236,7 +235,7 @@ export const createWsHandlerWrapper = (
     extra: Record<string, unknown> | undefined,
     failure: IterationFailure | undefined
   ): boolean => {
-    const request = wsSyntheticRequest(path)
+    const request = requestFor(path)
     if (pathFilter?.excludes(request)) {
       return false
     }

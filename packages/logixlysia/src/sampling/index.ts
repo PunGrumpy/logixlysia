@@ -5,8 +5,9 @@ import type {
   TailSamplingConfig
 } from '../interfaces'
 import type { RequestOutcome } from '../types/config'
-import { catchRejection } from '../utils/hook'
+import { catchRejection, isThenable } from '../utils/hook'
 import { createErrorReporter } from '../utils/report'
+import type { HooksBehind } from '../utils/report'
 import { compileGlob, isMatchablePath, matchesAnyGlob } from './glob'
 import type { PathGlob } from './glob'
 
@@ -30,6 +31,8 @@ export interface BufferedRecord {
   data: Record<string, unknown>
   /** Elapsed time at capture, so a replayed record keeps its original duration. */
   durationMs: number
+  /** The failure hooks behind the line, so that none hears of it as another's. */
+  hooksBehind?: HooksBehind
   level: LogLevel
   /** Epoch milliseconds at capture, so a replayed record keeps the time it was logged. */
   loggedAt: number
@@ -46,6 +49,7 @@ export interface SamplingRuntime {
   begin: (key: object) => void
   /** Holds a head-dropped record, up to `maxBufferedPerRequest`. */
   buffer: (key: object, record: BufferedRecord) => void
+  bufferBeforeBegin: (key: object) => void
   decide: (level: LogLevel, key: object) => SamplingDecision
   /**
    * Resolves the tail verdict for a finished request. Returns the records to
@@ -76,7 +80,7 @@ const resolveTail = (
 
   return {
     durationMs: tail.durationMs,
-    keep: tail.keep,
+    keep: tail.keep?.bind(tail),
     paths,
     status: tail.status
   }
@@ -86,6 +90,9 @@ const reportKeepError = createErrorReporter(
   'sampling',
   'tail keep predicate failed'
 )
+
+const ASYNC_KEEP_MESSAGE =
+  'sampling.tail.keep must be synchronous; this one returned a promise, so the request was not kept by it'
 
 // A thrown error the client got below 400 for (a stream that failed after its
 // first chunk, an error answered with a redirect) is still logged at ERROR, so
@@ -110,13 +117,15 @@ const matchesTail = (
   if (keep === undefined) {
     return false
   }
-  const report = (error: unknown): void => reportKeepError(error, onError)
   try {
     const kept: unknown = keep(outcome)
-    catchRejection(kept, report)
+    if (isThenable(kept)) {
+      catchRejection(kept)
+      throw new TypeError(ASYNC_KEEP_MESSAGE)
+    }
     return kept === true
   } catch (error) {
-    report(error)
+    reportKeepError(error, onError)
     return false
   }
 }
@@ -161,10 +170,17 @@ export const resolveSampling = (
   // WebSocket request) have no roll and are rolled per record instead, since a
   // sticky roll would fix the fate of that key for the life of the process.
   const rolls = new WeakMap<object, number>()
+  const lastRolls = new WeakMap<object, number>()
+  const rollOnce = (key: object): number => {
+    const roll = random() * FULL_RATE
+    lastRolls.set(key, roll)
+    return roll
+  }
 
   return {
     begin(key) {
-      rolls.set(key, random() * FULL_RATE)
+      rolls.set(key, lastRolls.get(key) ?? random() * FULL_RATE)
+      lastRolls.delete(key)
       if (tail) {
         inFlight.add(key)
       }
@@ -179,13 +195,19 @@ export const resolveSampling = (
       bucket.push(record)
     },
 
+    bufferBeforeBegin(key) {
+      if (tail) {
+        inFlight.add(key)
+      }
+    },
+
     decide(level, key) {
       if (rescued.has(key)) {
         return 'keep'
       }
 
       const rate = rates[level] ?? FULL_RATE
-      const roll = rolls.get(key) ?? random() * FULL_RATE
+      const roll = rolls.get(key) ?? rollOnce(key)
       if (rate >= FULL_RATE || roll < rate) {
         return 'keep'
       }

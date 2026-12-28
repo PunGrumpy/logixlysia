@@ -120,6 +120,7 @@ const throwing = (): never => {
 /** What Elysia tells some layouts too late for a line before the answer. */
 const lateEndings: [string, (app: AnyElysia) => AnyElysia, RequestInit?][] = [
   ['an error', app => app.get('/', throwing)],
+  ['a returned error', app => app.get('/', () => new Error('boom'))],
   [
     'a body that does not parse',
     app => app.post('/', ({ body }) => body),

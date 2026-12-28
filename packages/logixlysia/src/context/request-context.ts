@@ -1,6 +1,6 @@
 import { copyPlain } from '../utils/copy-plain'
 import { defineField } from '../utils/define-field'
-import { isObject, isRecord } from '../utils/is-record'
+import { isObject, isPlainObject, isRecord } from '../utils/is-record'
 import { copyFields } from '../utils/stack'
 import { readKey } from '../utils/unserializable'
 
@@ -32,14 +32,6 @@ export interface PinnableContextStore extends RequestContextStore {
 
 const MAX_MERGE_DEPTH = 8
 
-const isPlainObject = (value: unknown): boolean => {
-  if (!isObject(value)) {
-    return false
-  }
-  const proto = Object.getPrototypeOf(value)
-  return proto === Object.prototype || proto === null
-}
-
 /** The keys of `value` if `accepts` takes it and it can be read. A revoked Proxy cannot. */
 const keysIf = (
   accepts: (value: unknown) => boolean,
@@ -52,18 +44,33 @@ const keysIf = (
   }
 }
 
+interface Entry {
+  bag: Record<string, unknown>
+  unshared?: WeakSet<object>
+  pins?: Set<string>
+}
+
 /**
  * Plain objects on both sides merge into a fresh object, up to {@link MAX_MERGE_DEPTH}
- * levels deep; anything else replaces. Neither input is mutated, so the live bag is never
- * edited in place.
+ * levels deep; anything else replaces.
  */
 const mergeValue = (
   previous: unknown,
   next: unknown,
-  depth: number
+  depth: number,
+  entry?: Entry
 ): unknown => {
   if (depth >= MAX_MERGE_DEPTH) {
     return next
+  }
+  if (entry?.unshared?.has(previous as object)) {
+    const fields = keysIf(isPlainObject, next)
+    if (!fields) {
+      return next
+    }
+    const target = previous as Record<string, unknown>
+    mergeFields(target, next, fields, depth + 1, entry)
+    return target
   }
   const previousFields = keysIf(isPlainObject, previous)
   // Most fields are new, so `next` is listed only when there is a merge.
@@ -72,8 +79,12 @@ const mergeValue = (
     return next
   }
   const merged: Record<string, unknown> = {}
-  mergeFields(merged, previous, previousFields, depth + 1)
-  mergeFields(merged, next, nextFields, depth + 1)
+  mergeFields(merged, previous, previousFields, depth + 1, entry)
+  mergeFields(merged, next, nextFields, depth + 1, entry)
+  if (entry) {
+    entry.unshared ??= new WeakSet()
+    entry.unshared.add(merged)
+  }
   return merged
 }
 
@@ -82,6 +93,7 @@ const mergeFields = (
   source: unknown,
   fields: string[],
   depth: number,
+  entry?: Entry,
   pins?: Set<string>
 ): void => {
   for (const field of fields) {
@@ -90,7 +102,7 @@ const mergeFields = (
     }
     const previous = Object.hasOwn(target, field) ? target[field] : undefined
     const next = readKey(source as object, field)
-    defineField(target, field, mergeValue(previous, next, depth))
+    defineField(target, field, mergeValue(previous, next, depth, entry))
   }
 }
 
@@ -104,11 +116,6 @@ const EMPTY_CONTEXT: Readonly<Record<string, unknown>> = Object.freeze({})
 export const keyOf = (key: ContextKey): ContextKey => {
   const raw = 'raw' in key ? key.raw : undefined
   return isObject(raw) ? raw : key
-}
-
-interface Entry {
-  bag: Record<string, unknown>
-  pins?: Set<string>
 }
 
 export const createRequestContextStore = (
@@ -126,13 +133,21 @@ export const createRequestContextStore = (
     return entry
   }
 
+  const shareBag = (key: ContextKey): Entry['bag'] | undefined => {
+    const entry = entries.get(dispatchKey(key))
+    if (entry) {
+      entry.unshared = undefined
+    }
+    return entry?.bag
+  }
+
   return {
     clearContext(key) {
       entries.delete(dispatchKey(key))
     },
     dispatchKey,
     getContext(key) {
-      return { ...entries.get(dispatchKey(key))?.bag }
+      return { ...shareBag(key) }
     },
     mergeContext(key, partial) {
       // Typed as a record, but callers pass runtime data such as a parsed body.
@@ -140,11 +155,11 @@ export const createRequestContextStore = (
       if (!fields?.length) {
         return
       }
-      const { bag, pins } = entryOf(key)
-      mergeFields(bag, partial, fields, 0, pins)
+      const entry = entryOf(key)
+      mergeFields(entry.bag, partial, fields, 0, entry, entry.pins)
     },
     peekContext(key) {
-      return entries.get(dispatchKey(key))?.bag ?? EMPTY_CONTEXT
+      return shareBag(key) ?? EMPTY_CONTEXT
     },
     pinContext(key, fields) {
       const entry = entryOf(key)

@@ -66,9 +66,6 @@ export const asStatusResponse = (
 export const unwrapStatus = (value: unknown): unknown =>
   asStatusResponse(value)?.response ?? value
 
-export const isStatusResponse = (value: unknown): boolean =>
-  asStatusResponse(value) !== undefined
-
 export const getStatusCode = (value: unknown): number => {
   if (typeof value === 'number' && Number.isFinite(value)) {
     return value
@@ -83,6 +80,9 @@ export const getStatusCode = (value: unknown): number => {
   return STATUS_BY_NORMALIZED_NAME.get(normalizeStatusName(value)) ?? 500
 }
 
+/** `Response.error()` has the status 0. A server cannot send it and answers 500. */
+export const sendableStatus = (status: number): number => status || 500
+
 /** What Elysia answers an error with that no hook answers. */
 export const errorStatus = (error: unknown): number => {
   const response = asStatusResponse(error)
@@ -91,7 +91,7 @@ export const errorStatus = (error: unknown): number => {
   }
   try {
     const status = isObject(error) ? error.status : undefined
-    return typeof status === 'number' ? status : 500
+    return typeof status === 'number' ? sendableStatus(status) : 500
   } catch {
     // A thrown value that cannot be read has no status of its own.
     return 500

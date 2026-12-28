@@ -2,11 +2,24 @@ import { LOG_LEVELS, levelRank } from '../helpers/level'
 import type { LogLevel, Transport } from '../interfaces'
 import { describeType } from '../utils/describe'
 import { entryTime } from '../utils/entry-time'
-import { catchRejection, runHook } from '../utils/hook'
+import { catchRejection, isThenable, runHook } from '../utils/hook'
 import { isRecord } from '../utils/is-record'
-import { plainJson, stringifyForLog } from '../utils/json'
+import { plainJson, stringifyForLog, stringifyPart } from '../utils/json'
+import { LineBudget } from '../utils/line-budget'
 import { REDACTED_TEXT } from '../utils/redact'
-import { createPrinter, createThrottle } from '../utils/report'
+import {
+  createPrinter,
+  createThrottle,
+  hooksBehindLine,
+  hooksBehindLines,
+  isLoggedBy,
+  NO_HOOKS,
+  runBehind,
+  runFailureHook,
+  runOutsideHook,
+  tellLosses
+} from '../utils/report'
+import type { HooksBehind } from '../utils/report'
 import { sanitizeLogText } from '../utils/sanitize'
 import { settle } from '../utils/settle'
 import { onlyReads, writeOnce } from '../utils/shared-text'
@@ -170,10 +183,14 @@ const fieldsText = (meta: Record<string, unknown>): string => {
     return withoutHalves(plain)
   }
   const fields: string[] = []
+  const budget = new LineBudget()
   // Each field is written on its own, so one that fails costs no other.
   for (const [key, value] of Object.entries(meta)) {
-    const text = stringifyForLog(value)
+    const text = stringifyPart(value, budget)
     if (text !== '') {
+      // The budget has counted what is inside an object or a list.
+      const isCounted = text.startsWith('{') || text.startsWith('[')
+      budget.spend(isCounted ? value : text, key)
       fields.push(`${JSON.stringify(key)}:${text}`)
     }
   }
@@ -300,20 +317,9 @@ export interface PostWithRetryInput extends BackendAnswers {
   retries: number
   /** Aborts the request in flight and ends the retries; an abort is not retried. */
   signal?: AbortSignal
-  /**
-   * Waits out the delay before a retry. Without it the wait does not hold
-   * the process open.
-   */
-  sleep?: (ms: number) => Promise<void>
+  sleep: (ms: number) => Promise<void>
   timeout: number
   url: string
-}
-
-const sleepWithoutHolding = (ms: number): Promise<void> => {
-  const { promise, resolve }: PromiseWithResolvers<void> =
-    Promise.withResolvers()
-  setTimeout(resolve, ms).unref?.()
-  return promise
 }
 
 /** The delay a `Retry-After` header asks for, uncapped; `undefined` without one. */
@@ -322,13 +328,13 @@ const retryAfterOf = (response: Response | undefined): number | undefined => {
   if (!value) {
     return
   }
-  if (/^\d+$/u.test(value)) {
-    return Number(value) * 1000
-  }
-  // `Date.parse` is lenient enough to read `"+5"` and `"5.5"` as dates in
-  // 2001, so a date already in the past is no hint at all rather than a delay
-  // of zero, which would retry with no backoff.
-  const delta = Date.parse(value) - Date.now()
+  // `Date.parse` is lenient enough to read `"+5"` and `"5.5"` as dates in 2001.
+  const delta = /^\d+$/u.test(value)
+    ? Number(value) * 1000
+    : Date.parse(value) - Date.now()
+  // A date already in the past is no hint at all, and neither is a zero, which
+  // is what a wait under a second rounds down to: either would retry with no
+  // backoff.
   return delta > 0 ? delta : undefined
 }
 
@@ -503,9 +509,7 @@ export const postWithRetry = async (
   if (!retryable || attempt >= input.retries || input.signal?.aborted) {
     throw error
   }
-  await (input.sleep ?? sleepWithoutHolding)(
-    resolveRetryDelay(response, attempt)
-  )
+  await input.sleep(resolveRetryDelay(response, attempt))
   return postWithRetry(input, attempt + 1)
 }
 
@@ -592,8 +596,17 @@ interface Batch {
   ended: boolean
   /** `holdsBegun` when its latest request started. */
   holdsSeen: number
+  /** For each of its entries. */
+  hooksBehind: HooksBehind[]
   /** How many entries had left the buffer before it. */
   start: number
+}
+
+interface WaitFailure {
+  /** Of the first send it caused that failed. */
+  error: unknown
+  /** The hooks behind the lines that all of them lost. */
+  lines: Set<HooksBehind>
 }
 
 /** A `flush()`, `close()` or `log()` that waits for all the queue held when it was called. */
@@ -603,8 +616,7 @@ interface Waiter {
    * exit budget; a `log()` stops waiting at either.
    */
   explicit: boolean
-  /** The first failure of a send it caused. */
-  failure?: { error: unknown }
+  failure?: WaitFailure
   resolve: () => void
   /** It is done once this many entries have left the buffer and ended. */
   target: number
@@ -792,7 +804,8 @@ export const createBatchQueue = (input: {
     flushIntervalMs,
     maxBatchSize,
     maxConcurrentRequests = 1,
-    maxPendingBatches = DEFAULT_MAX_PENDING_BATCHES
+    maxPendingBatches = DEFAULT_MAX_PENDING_BATCHES,
+    onDropped
   } = input
   const maxWaiting = maxPendingBatches * maxBatchSize
   const maxPerRequest = input.maxEntriesPerRequest ?? maxWaiting
@@ -810,6 +823,8 @@ export const createBatchQueue = (input: {
   let dueBefore = 0
   /** Dropped entries that no report has counted yet. */
   let dropped = 0
+  /** The hooks behind all of them. */
+  let droppedBehind = NO_HOOKS
   /**
    * No waiting entry ranks below this. Entries that leave can only raise the
    * real minimum, so it stays true without being updated for them.
@@ -824,6 +839,10 @@ export const createBatchQueue = (input: {
   let holdsBegun = 0
   /** Whether the last batch to end was lost. */
   let failing = false
+  /** Only for the entries that a hook logged. */
+  const hooksBehind = new WeakMap<LogEntry, HooksBehind>()
+  const hooksOf = (entry: LogEntry): HooksBehind =>
+    hooksBehind.get(entry) ?? NO_HOOKS
 
   const onHold = (): boolean => performance.now() < heldUntil
   const hasSlot = (): boolean => inFlight.size < maxConcurrentRequests
@@ -833,17 +852,35 @@ export const createBatchQueue = (input: {
   const isDue = (): boolean =>
     taken < dueBefore || buffer.length >= maxBatchSize
 
-  const report = createQueueReporter(input.name, input.onError)
-  const reportDrops = createQueueReporter(input.name, input.onError)
+  const onError =
+    input.onError &&
+    ((error: unknown) =>
+      runOutsideHook(onDropped, () => input.onError?.(error)))
+  const report = createQueueReporter(input.name, onError)
+  const reportDrops = createQueueReporter(input.name, onError)
   const dropReportIsDue = createThrottle()
 
   const notifyDropped = (
     count: number,
-    reason: 'closed' | 'queue-full' | 'rejected' | 'send-failed'
+    reason: 'closed' | 'queue-full' | 'rejected' | 'send-failed',
+    hooks?: HooksBehind
   ): void => {
-    if (count > 0) {
-      runHook(() => input.onDropped?.({ count, reason }))
+    if (count > 0 && onDropped) {
+      runFailureHook(onDropped, { count, reason }, hooks)
     }
+  }
+
+  const isOwn = (hooks: HooksBehind): boolean =>
+    onDropped !== undefined && hooks.includes(onDropped)
+
+  /** Counts at most `most` entries of a batch, and none that `onDropped` logged. */
+  const notifyLost = (
+    batch: Batch,
+    reason: 'rejected' | 'send-failed',
+    most = batch.count
+  ): void => {
+    const lines = batch.hooksBehind.filter(hooks => !isOwn(hooks))
+    notifyDropped(Math.min(most, lines.length), reason, hooksBehindLines(lines))
   }
 
   const reportDropped = (): void => {
@@ -856,14 +893,15 @@ export const createBatchQueue = (input: {
       input.name,
       `${count} entries dropped while ${maxWaiting} were already waiting`
     )
-    if (!reportDrops(error)) {
+    // Not in the scope of the batch that ended, which can hold none of them.
+    if (!runBehind(droppedBehind, reportDrops, error)) {
       dropped += count
     }
   }
 
   const reportRejected = (batch: Batch, rejected: RejectedEntries): void => {
     const count = Math.min(rejected.count, batch.count)
-    notifyDropped(count, 'rejected')
+    notifyLost(batch, 'rejected', count)
     report(
       transportError(
         input.name,
@@ -985,10 +1023,16 @@ export const createBatchQueue = (input: {
       }
       batch.ended = true
       failing = true
-      notifyDropped(batch.count, 'send-failed')
-      if (cause && waiters.has(cause)) {
-        cause.failure ??= { error }
-      } else {
+      // Before the hook: a line it logs here can end the wait of the cause.
+      const waiting = cause && waiters.has(cause) ? cause : undefined
+      if (waiting) {
+        waiting.failure ??= { error, lines: new Set() }
+        for (const hooks of batch.hooksBehind) {
+          waiting.failure.lines.add(hooks)
+        }
+      }
+      notifyLost(batch, 'send-failed')
+      if (!waiting) {
         report(error)
       }
     } finally {
@@ -1021,11 +1065,19 @@ export const createBatchQueue = (input: {
       count: entries.length,
       ended: false,
       holdsSeen: holdsBegun,
+      hooksBehind: entries.map(hooksOf),
       start: taken
     }
     taken += entries.length
     inFlight.add(batch)
-    runSend(batch, entries, cause)
+    // Not in the scope of the line that started it, which can be another's.
+    runBehind(
+      hooksBehindLines(batch.hooksBehind),
+      runSend,
+      batch,
+      entries,
+      cause
+    )
   }
 
   const nextWaiter = (): Waiter | undefined =>
@@ -1068,8 +1120,8 @@ export const createBatchQueue = (input: {
   }
 
   /**
-   * Waits until every entry held now has ended, and returns the first failure
-   * of a send it caused. When `signal` aborts first it stops waiting, after
+   * Waits until every entry held now has ended, and returns the failure of the
+   * sends it caused. When `signal` aborts first it stops waiting, after
    * `giveUp`.
    */
   const settleHeld = async (
@@ -1101,22 +1153,25 @@ export const createBatchQueue = (input: {
 
   /**
    * Ends the batches in flight and aborts their requests and sleeps, and with
-   * `all` drops what is buffered too. Returns how many entries that lost.
+   * `all` drops what is buffered too. Returns the hooks behind each entry it
+   * lost.
    */
-  const release = (all: boolean): number => {
-    let count = 0
+  const release = (all: boolean): HooksBehind[] => {
+    const lost: HooksBehind[][] = []
     if (all) {
-      count = buffer.length
-      taken += count
+      lost.push(buffer.map(hooksOf))
+      taken += buffer.length
       buffer = []
       heldQueues.delete(held)
     }
     for (const batch of inFlight) {
-      count += batch.ended ? 0 : batch.count
+      if (!batch.ended) {
+        lost.push(batch.hooksBehind)
+      }
       batch.ended = true
       batch.controller.abort()
     }
-    return count
+    return lost.flat()
   }
 
   /** Settles all that is held now for a caller, who gets the failure. */
@@ -1126,24 +1181,29 @@ export const createBatchQueue = (input: {
   ): Promise<void> => {
     const failure = await settleHeld(explicit, signal)
     if (failure) {
+      tellLosses(failure.error, failure.lines)
       throw failure.error
     }
   }
 
   const close = async (options?: { signal?: AbortSignal }): Promise<void> => {
     closed = true
-    let lost = 0
+    let lost: HooksBehind[] = []
     const giveUp = (): void => {
-      const count = release(true)
-      lost += count
-      notifyDropped(count, 'closed')
+      lost = release(true)
+      notifyDropped(lost.length, 'closed')
     }
     const failure = await settleHeld(true, options?.signal, giveUp)
-    if (lost > 0) {
-      throw transportError(
+    if (failure) {
+      tellLosses(failure.error, failure.lines)
+    }
+    if (lost.length > 0) {
+      const error = transportError(
         input.name,
-        `close gave up on ${lost} entries at its deadline`
+        `close gave up on ${lost.length} entries at its deadline`
       )
+      tellLosses(error, lost)
+      throw error
     }
     if (failure) {
       throw failure.error
@@ -1151,7 +1211,7 @@ export const createBatchQueue = (input: {
   }
 
   const held: HeldQueue = {
-    giveUp: () => held.lose(release(true)),
+    giveUp: () => held.lose(release(true).length),
     lose: count => {
       if (count > 0) {
         notifyDropped(count, 'send-failed')
@@ -1168,7 +1228,7 @@ export const createBatchQueue = (input: {
     send: async signal => {
       let lost = 0
       const failure = await settleHeld(true, signal, () => {
-        lost = release(false)
+        lost = release(false).length
         notifyDropped(lost, 'send-failed')
       })
       if (lost > 0) {
@@ -1201,8 +1261,16 @@ export const createBatchQueue = (input: {
     return findQuieter(level)
   }
 
-  const countDropped = (): void => {
+  const countDropped = (hooks: HooksBehind): void => {
+    if (dropped === 0) {
+      droppedBehind = hooks
+    } else if (hooks !== droppedBehind) {
+      droppedBehind = hooksBehindLines([droppedBehind, hooks])
+    }
     dropped += 1
+    if (isOwn(hooks)) {
+      return
+    }
     notifyDropped(1, 'queue-full')
     // With nothing in flight no send ends to report this, during a
     // `Retry-After` wait or once the exit budget is spent.
@@ -1214,16 +1282,21 @@ export const createBatchQueue = (input: {
   /** Whether an entry gets a place; one that does not is counted here. */
   const admits = (level: LogLevel): boolean => {
     if (closed) {
-      notifyDropped(1, 'closed')
+      if (!isLoggedBy(onDropped)) {
+        notifyDropped(1, 'closed')
+      }
       return false
     }
     if (processExited) {
       lateEntries.set(held, (lateEntries.get(held) ?? 0) + 1)
       return false
     }
-    if (isFull() && findQuieter(level) === undefined) {
-      countDropped()
-      return false
+    if (isFull()) {
+      const hooks = hooksBehindLine()
+      if (isOwn(hooks) || findQuieter(level) === undefined) {
+        countDropped(hooks)
+        return false
+      }
     }
     return true
   }
@@ -1240,18 +1313,25 @@ export const createBatchQueue = (input: {
     if (!admits(entry.level)) {
       return
     }
-    const evicted = isFull() ? findQuieter(entry.level) : undefined
-    if (evicted !== undefined) {
-      buffer.splice(evicted, 1)
-    }
+    const index = isFull() ? findQuieter(entry.level) : undefined
+    const [evicted] = index === undefined ? [] : buffer.splice(index, 1)
     quietest = Math.min(quietest, levelRank(entry.level))
-    buffer.push(new HeldEntry(entry, text))
-    if (evicted !== undefined) {
-      countDropped()
+    const waiting = new HeldEntry(entry, text)
+    buffer.push(waiting)
+    const hooks = hooksBehindLine()
+    if (hooks.length > 0) {
+      hooksBehind.set(waiting, hooks)
+    }
+    if (evicted) {
+      countDropped(hooksOf(evicted))
     }
     holdBeforeExit(held)
     if (buffer.length >= maxBatchSize && sendsOnItsOwn()) {
-      return settleFor(false)
+      const sent = settleFor(false)
+      // A transport may return nothing, so one that wraps this adapter can drop
+      // the promise by mistake. `onDropped` has counted the batch by then.
+      catchRejection(sent)
+      return sent
     }
     if (!timer) {
       startInterval(flushIntervalMs)
@@ -1535,6 +1615,18 @@ export const jsonItems = (records: EncodedRecord[]): string =>
   records.map(record => record.text).join(',')
 
 /**
+ * Whether `fetch` sends the content of a body. The types ask for a string, but
+ * JavaScript can return anything. `fetch` sends the rest as an empty body or as
+ * text such as `[object Object]`, and a vendor that answers 200 hides the loss.
+ */
+const isSendable = (body: unknown): boolean =>
+  typeof body === 'string' ||
+  ArrayBuffer.isView(body) ||
+  [ArrayBuffer, Blob, FormData, ReadableStream, URLSearchParams].some(
+    type => body instanceof type
+  )
+
+/**
  * Builds a transport that POSTs batches of log entries to `url`, with the same
  * batching, retry with backoff, bounded queue, `onDropped`, `flush` and
  * `close` that the built-in adapters have. Invalid options or an invalid URL
@@ -1544,11 +1636,22 @@ export const createHttpTransport = (
   input: HttpTransportInput
 ): AdapterTransport => {
   const { body, ...options } = input
-  // A copy of the list, so that a body which empties it loses nothing.
   return createTransport(
     options,
     entry => entry,
-    entries => body([...entries])
+    entries => {
+      // A copy of the list, so that a body which empties it loses nothing.
+      const text: unknown = body([...entries])
+      catchRejection(text)
+      if (!isSendable(text)) {
+        const got = isThenable(text) ? 'promise' : describeType(text)
+        throw transportError(
+          input.name,
+          `body must return a string, got ${got}`
+        )
+      }
+      return text as string
+    }
   )
 }
 

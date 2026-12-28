@@ -25,11 +25,11 @@ describe('a bare pair is masked in the text of an error only', () => {
     )
   })
 
-  test('a field of an error keeps it, and its message and cause lose it', () => {
+  test('another field of an error keeps it, and its message and cause lose it', () => {
     const error = redact(
-      failure({ cause: PAIR, detail: PAIR, message: PAIR })
-    ) as Error & { detail: string }
-    expect(error.detail).toBe(PAIR)
+      failure({ cause: PAIR, hint: PAIR, message: PAIR })
+    ) as Error & { hint: string }
+    expect(error.hint).toBe(PAIR)
     expect(error.message).toBe('password=[REDACTED]')
     expect(error.cause).toBe('password=[REDACTED]')
   })

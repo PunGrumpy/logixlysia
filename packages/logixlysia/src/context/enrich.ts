@@ -15,6 +15,9 @@ const reportEnricherError = createErrorReporter('enricher', 'enricher failed')
 const ASYNC_ENRICHER_MESSAGE =
   'enrichers must be synchronous; this one returned a promise, so its fields were not merged'
 
+const UNCALLED_ENRICHER_MESSAGE =
+  'an enricher returned another enricher, not fields; call the function you passed, as in geoEnricher()'
+
 type RequestPhase = (request: Request) => EnricherFields
 type ResponsePhase = (input: EnricherResponseInput) => EnricherFields
 
@@ -35,10 +38,10 @@ export const resolveEnrichers = (
       continue
     }
     if (enricher.request) {
-      request.push(enricher.request)
+      request.push(enricher.request.bind(enricher))
     }
     if (enricher.response) {
-      response.push(enricher.response)
+      response.push(enricher.response.bind(enricher))
     }
   }
 
@@ -64,11 +67,17 @@ const runPhase = <TInput>(
         catchRejection(fields)
         throw new TypeError(ASYNC_ENRICHER_MESSAGE)
       }
+      if (
+        typeof fields.request === 'function' ||
+        typeof fields.response === 'function'
+      ) {
+        throw new TypeError(UNCALLED_ENRICHER_MESSAGE)
+      }
       // Copied first, so a field that throws when read is reported here; the
       // store would merge a placeholder for it.
       contextStore.mergeContext(key, copyFields(fields))
     } catch (error) {
-      reportEnricherError(error, onError)
+      reportEnricherError(error, onError, hook)
     }
   }
 }

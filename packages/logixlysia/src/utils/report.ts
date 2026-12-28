@@ -1,5 +1,6 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { inspect } from 'node:util'
-import type { SinkErrorContext } from '../interfaces'
+import type { SinkErrorContext, Transport } from '../interfaces'
 import { runHook } from './hook'
 import { aggregatedErrors, stringifyForLog } from './json'
 import { sanitizeLogText } from './sanitize'
@@ -114,22 +115,172 @@ export const createPrinter = (label: string): ((error: unknown) => boolean) => {
   }
 }
 
+type ErrorHook = (context: SinkErrorContext) => void
+
+/**
+ * The failure hooks behind a line: the one that logged it, and each one whose
+ * own line that hook was called for.
+ */
+export type HooksBehind = readonly object[]
+
+export const NO_HOOKS: HooksBehind = []
+
+/** What one call of a transport lost, as the adapters it reached tell. */
+export interface CallLosses {
+  /** The hooks behind each line. */
+  lines: Set<HooksBehind>
+  /** Hears of the next loss, when the call has already failed. */
+  onLater?: (error: unknown) => void
+}
+
+interface Scope {
+  hooks: HooksBehind
+  /** Of the call of a transport that this scope is for. */
+  losses?: CallLosses
+}
+
+const scopes = new AsyncLocalStorage<Scope>()
+/** Until a failure hook runs, no line has to ask which one logged it. */
+let hookHasRun = false
+
+/** The hooks behind a line that is logged now. */
+export const hooksBehindLine = (): HooksBehind =>
+  (hookHasRun && scopes.getStore()?.hooks) || NO_HOOKS
+
+/**
+ * A caller's hook can log. When that line is lost too, a call of the hook would
+ * make it log again, and so on without end.
+ */
+export const isLoggedBy = (hook: object | undefined): boolean =>
+  hook !== undefined && hooksBehindLine().includes(hook)
+
+/** `hook`, unless the line that is logged now is its own. */
+export const unlessOwn = <T extends object>(
+  hook: T | undefined
+): T | undefined => (isLoggedBy(hook) ? undefined : hook)
+
+/**
+ * The hooks behind one failure of several lines. A line of the app is reason
+ * enough for a failure, so with one there are none. Without one a line of any
+ * of the hooks may have caused it.
+ */
+export const hooksBehindLines = (lines: readonly HooksBehind[]): HooksBehind =>
+  lines.some(({ length }) => length === 0)
+    ? NO_HOOKS
+    : [...new Set(lines.flat())]
+
+/**
+ * The losses to call a transport with for the line that is logged now. A line
+ * of the app needs none: its failure is reported whatever was lost with it.
+ */
+export const lossesOfLine = (): CallLosses | undefined => {
+  const hooks = hooksBehindLine()
+  return hooks.length > 0 ? { lines: new Set([hooks]) } : undefined
+}
+
+/**
+ * Calls a transport so that the adapters it reaches tell `losses` what they
+ * lost. The error cannot: a transport between them can wrap it, or throw it
+ * again for another line.
+ */
+export const callWithLosses = <T>(losses: CallLosses, call: () => T): T =>
+  scopes.run({ hooks: hooksBehindLine(), losses }, call)
+
+/** For a `log()`. A function of its own, so that a line of the app makes no closure. */
+export const logWithLosses = (
+  losses: CallLosses,
+  transport: Transport,
+  ...line: Parameters<Transport['log']>
+): ReturnType<Transport['log']> =>
+  callWithLosses(losses, () => transport.log(...line))
+
+/** Tells the call of a transport that runs now which lines a failed wait lost. */
+export const tellLosses = (
+  error: unknown,
+  lines: Iterable<HooksBehind>
+): void => {
+  const losses = scopes.getStore()?.losses
+  if (losses) {
+    for (const hooks of lines) {
+      losses.lines.add(hooks)
+    }
+    const { onLater } = losses
+    losses.onLater = undefined
+    onLater?.(error)
+  }
+}
+
+/**
+ * Reports the failed call of a transport with the hooks behind the lines it
+ * lost, or with `undefined` when each is a line of the hook that would hear of
+ * it. When no adapter told what was lost, the hooks behind the call count.
+ * A transport can fail before an adapter inside it does, so after `undefined`
+ * what the call loses later is reported too.
+ */
+export const reportLosses = (
+  error: unknown,
+  losses: CallLosses | undefined,
+  isOwn: (hooks: HooksBehind) => boolean,
+  report: (error: unknown, hooks: HooksBehind | undefined) => void
+): void => {
+  const told = losses?.lines.size ? [...losses.lines] : [hooksBehindLine()]
+  const lines = told.filter(hooks => !isOwn(hooks))
+  if (lines.length > 0) {
+    report(error, hooksBehindLines(lines))
+  } else {
+    if (losses) {
+      losses.onLater = later => reportLosses(later, losses, isOwn, report)
+    }
+    report(error, undefined)
+  }
+}
+
+/** Runs `call` as what `hooks` led to, and not the line that is logged now. */
+export const runBehind = <A extends unknown[], T>(
+  hooks: HooksBehind,
+  call: (...args: A) => T,
+  ...args: A
+): T => (hookHasRun ? scopes.run({ hooks }, call, ...args) : call(...args))
+
+export const runFailureHook = <T>(
+  hook: (failure: T) => void,
+  failure: T,
+  hooks: HooksBehind = hooksBehindLine()
+): void => {
+  hookHasRun = true
+  const running = hooks.includes(hook) ? hooks : [...hooks, hook]
+  runHook(() => scopes.run({ hooks: running }, hook, failure))
+}
+
+export const runOutsideHook = <T>(
+  hook: object | undefined,
+  call: () => T
+): T => {
+  const hooks = hooksBehindLine().filter(running => running !== hook)
+  return scopes.run({ hooks }, call)
+}
+
 export type ErrorReporter = (
   error: unknown,
-  onError?: (context: SinkErrorContext) => void
+  onError?: ErrorHook,
+  source?: object,
+  hooks?: HooksBehind
 ) => void
 
 export const createErrorReporter = (
   sink: SinkErrorContext['sink'],
   label: string
 ): ErrorReporter => {
-  const print = createPrinter(label)
-  return (error, onError) => {
+  const printers = new WeakMap<object, (error: unknown) => boolean>()
+  return (error, onError, source, hooks) => {
     if (onError) {
-      runHook(() => onError({ error, sink }))
-    } else {
-      print(error)
+      runFailureHook(onError, { error, sink }, hooks)
+      return
     }
+    const key = source ?? printers
+    const print = printers.get(key) ?? createPrinter(label)
+    printers.set(key, print)
+    print(error)
   }
 }
 

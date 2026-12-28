@@ -2,10 +2,7 @@ import { expect, test } from 'bun:test'
 import { readdir, readFile, utimes, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { gzipSync } from 'node:zlib'
-import {
-  archivesSettled,
-  queueArchive
-} from '../../src/output/rotation-manager'
+import { queueArchive } from '../../src/output/rotation-manager'
 import { createTempDir, removeTempDir } from '../_helpers/tmp'
 
 // What a process killed while it compressed leaves: the whole rotated file,
@@ -23,8 +20,7 @@ test('count retention keeps the rotated file and not the partial archive beside 
     await utimes(`${interrupted}.gz`, 1001, 1001)
     await utimes(next, 1060, 1060)
 
-    queueArchive(live, next, { compress: true, maxFiles: 2 })
-    await archivesSettled(live)
+    await queueArchive(live, next, { compress: true, maxFiles: 2 })
 
     const names = await readdir(dir)
     expect(names).toContain(path.basename(interrupted))

@@ -179,9 +179,20 @@ if (death === 'SIGTERM') {
     process.exit(0)
   })
 }
+const bell = Bun.serve({
+  fetch: async () => {
+    await Promise.all([Bun.sleep(2), realFetch(vendor)])
+    return new Response()
+  },
+  hostname: '127.0.0.1',
+  port: 0
+})
+bell.unref()
+tell(-1, 'bell', bell.port)
 booted.map(({ app }, me) => tell(me, 'up', app.server?.port))
 for await (const order of orders) {
   obey(JSON.parse(order))
 }
 // The end of the orders: now only the event loop ends this process.
+bell.stop(true)
 booted.map(({ app }) => app.server?.stop(true))

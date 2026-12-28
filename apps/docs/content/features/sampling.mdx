@@ -9,7 +9,7 @@ Unlike [log filtering](/docs/features/filtering), which is all-or-nothing per le
 
 ## Head Sampling
 
-Head sampling keeps `n%` of a level and drops the rest. A request gets one roll when it opens, so all its records at a level are kept or dropped together, access line included. Kept low-rate levels are a subset of kept high-rate levels. A request that keeps `DEBUG` at `1` also keeps `INFO` at `10`. WebSocket lifecycle lines have no request to tie to, so they roll per record.
+Head sampling keeps `n%` of a level and drops the rest. A request gets one roll when it opens, so all its records at a level are kept or dropped together, access line included. A line that an `onRequest` hook registered before Logixlysia writes with `store.logger` counts too. With `aot: false`, or with the plugin inside `group()` or `guard()`, several such lines are rolled one by one, and the request takes the roll of the last. Kept low-rate levels are a subset of kept high-rate levels. A request that keeps `DEBUG` at `1` also keeps `INFO` at `10`. WebSocket lifecycle lines have no request to tie to, so they roll per record.
 
 ```ts
 logixlysia({
@@ -81,7 +81,7 @@ logixlysia({
 })
 ```
 
-Like every other tail rule, `keep` does nothing without head rates. It runs after the other rules, so it is called only when none of them matched. The `context` is a copy one level deep: replacing a key on it changes nothing, but an object nested in it is the request's own, so `keep` should not mutate it. A `keep` that throws is reported through `onError` with `sink: 'sampling'` and counts as no match.
+Like every other tail rule, `keep` does nothing without head rates. It runs after the other rules, so it is called only when none of them matched. The `context` is a copy one level deep: replacing a key on it changes nothing, but an object nested in it is the request's own, so `keep` should not mutate it. The logger does not wait for `keep`, so it cannot be `async`. A `keep` that throws or returns a promise is reported through `onError` with `sink: 'sampling'` and counts as no match.
 
 ### Path globs
 
@@ -92,6 +92,10 @@ Like every other tail rule, `keep` does nothing without head rates. It runs afte
 | `?`     | A single character except `/`                |
 
 Everything else is literal, and patterns are anchored, so `/v1/users` matches only `/v1/users`.
+
+Write a path the way the route is written: `/café` and `/my files` match the requests to those routes, whose URLs hold `/caf%C3%A9` and `/my%20files`. The encoded form matches too. In a request's path, `?` stands for one character of the encoded form, so use `*` for a character that a URL encodes.
+
+A path starts with `/`. A pattern that starts with neither `/` nor a wildcard, such as `health`, matches nothing, and a warning at startup names it.
 
 A pattern that ends in `/**` also matches the path before it, so `/api/**` matches `/api` and everything under it, and does not match `/apix`.
 

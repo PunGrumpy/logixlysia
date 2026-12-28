@@ -113,6 +113,82 @@ test('a body function that throws undefined still fails the flush', async () => 
   expect(dropped).toEqual(['4 send-failed'])
 })
 
+const nothingYet: unknown = undefined
+
+class Payload {
+  logs = LINES
+}
+
+test.each<[string, (entries: LogEntry[]) => unknown, string]>([
+  ['an async body', () => Promise.resolve('one'), 'promise'],
+  [
+    'an async body that rejects',
+    () => Promise.reject(new Error('no body')),
+    'promise'
+  ],
+  ['a body without a return', () => nothingYet, 'undefined'],
+  ['a body that returns null', () => null, 'null'],
+  ['a body that returns its entries', entries => entries, 'array'],
+  [
+    'a body that returns an array of its own',
+    entries => entries.map(({ message }) => ({ message })),
+    'array'
+  ],
+  ['a body that returns an object', () => ({ logs: LINES }), 'object'],
+  ['a body that returns a class instance', () => new Payload(), 'object'],
+  ['a body that returns a function', () => () => 'one', 'function'],
+  ['a body that returns a number', () => 1, 'number']
+])('%s is not sent, and its lines are counted', async (_, body, type) => {
+  const { bodies, dropped, failure } = await send([{ status: 200 }], {
+    body: body as never
+  })
+  expect(bodies).toEqual([])
+  expect(dropped).toEqual(['4 send-failed'])
+  expect(failure).toBe(
+    `Error: [logixlysia] Test transport: body must return a string, got ${type}`
+  )
+})
+
+const formOf = (text: string): FormData => {
+  const form = new FormData()
+  form.set('logs', text)
+  return form
+}
+
+test.each<[string, (text: string) => unknown]>([
+  ['a Uint8Array', text => new TextEncoder().encode(text)],
+  ['an ArrayBuffer', text => new TextEncoder().encode(text).buffer],
+  ['a Blob', text => new Blob([text])],
+  ['a URLSearchParams', text => new URLSearchParams({ logs: text })],
+  ['a FormData', formOf],
+  ['a ReadableStream', text => new Blob([text]).stream()]
+])('a body that returns %s is still sent', async (_, wrap) => {
+  const received: string[] = []
+  const server = Bun.serve({
+    fetch: async request => {
+      received.push(await request.text())
+      return new Response('{}')
+    },
+    port: 0
+  })
+  try {
+    const transport = createHttpTransport({
+      body: ((entries: LogEntry[]) => wrap(drain(entries))) as never,
+      headers: {},
+      name: 'Test',
+      options: { retries: 0 },
+      url: server.url.href
+    })
+    transport.log('INFO', 'the only line')
+    await transport.flush()
+
+    expect(received).toHaveLength(1)
+    expect(received[0]?.replaceAll('+', ' ')).toContain('the only line')
+  } finally {
+    await server.stop(true)
+  }
+})
+
 test('credentials in the URL work without a headers option', async () => {
   const { headers } = await send([{ status: 200 }], {
     headers: undefined,

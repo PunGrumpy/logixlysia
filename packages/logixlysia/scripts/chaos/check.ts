@@ -9,6 +9,7 @@ import { secrets, tokensOf } from './payload'
 import { now } from './sim'
 import { STREAM_STEP_MS } from './traffic'
 import { keyOf } from './vendor'
+import type { Seen } from './vendor'
 
 const KEY = /vt\d+k/u
 
@@ -26,6 +27,11 @@ export const checkText = (
     fail('redaction', `${where} shows ${leaked}: ${text.slice(0, 300)}`)
   }
 }
+
+const isEcho = ({ text }: Seen): boolean => text.includes('lost some')
+
+export const lostEchoes = ({ echoesAfterFailedSend, vendor }: Feed): number =>
+  Math.max(0, echoesAfterFailedSend - vendor.stored.filter(isEcho).length)
 
 const visible = (line: Line): boolean => !line.held || line.scope.rescued
 
@@ -128,9 +134,7 @@ export const checkSinks = (
     : [{ got: printed as Got[], minLevel: undefined, name: 'console' }]
   for (const sink of [...sinks, ...written]) {
     const where = `${name} ${sink.name}`
-    const got = sink.got.filter(
-      item => !item.issue && !item.text.includes('lost some')
-    )
+    const got = sink.got.filter(item => !item.issue && !isEcho(item))
     reportMissing(
       fail,
       where,
@@ -170,6 +174,7 @@ const checkEviction = (
     const first = full.find(({ handed }) => handed > index)
     const passed =
       first &&
+      !isEcho(item) &&
       (left.get(keyOf(item)) ?? 0) > 0 &&
       waited.find(
         other => other.index < first.handed && rank(other.item) < rank(item)
@@ -184,9 +189,8 @@ const checkEviction = (
   }
 }
 
-/** Every entry is stored once or counted by `onDropped` once. */
 export const checkDelivery = (fail: Fail, feed: Feed): void => {
-  const { dropReasons, dropped, full, got, name, vendor } = feed
+  const { dropReasons, dropped, full, got, name, refusedEchoes, vendor } = feed
   const left = new Map<string, number>()
   for (const item of got) {
     const key = keyOf(item)
@@ -211,8 +215,8 @@ export const checkDelivery = (fail: Fail, feed: Feed): void => {
   // A part of a split batch can be delivered before a later part is given up.
   const unsure =
     vendor.sawSplit && dropReasons.has('closed') ? got.length : vendor.ambiguous
-  const total = delivered + dropped
-  if (total < got.length || total > got.length + unsure) {
+  const total = delivered + dropped + refusedEchoes
+  if (total + lostEchoes(feed) < got.length || total > got.length + unsure) {
     fail(
       'delivery',
       `${name}: ${got.length} logged, ${delivered} delivered and ${dropped} counted as dropped (${[...dropReasons].join(', ')})`

@@ -48,6 +48,12 @@ The upgrade's HTTP line logs status `101` once the socket is open, and `400` whe
 
 A hook that throws or rejects gets an `ERROR` line in place of its usual line. Its message names the hook and the error, for example `WebSocket message hook failed: boom`, so a log file shows the cause as well. The line carries the error in its `error` field, as an HTTP error line does, and no status, since the client was sent none; the error still reaches Elysia's `onError`. An `open` or `message` hook that returns a plain generator is logged when its iteration ends, so the connection's age on that line includes the time spent sending, and a throw inside the generator gets the same `ERROR` line. A generator Elysia never finishes gets no line. Any other result is logged when the hook returns or its promise settles. A `close` hook does not wait on a generator it returns: it is logged when it returns or its promise settles, whatever it returned, and the connection's context is cleared then.
 
+## Errors without `wrapWs`
+
+A socket hook that fails gets a line without `wrapWs` too, and so does a message that does not match the route's `body` schema, which no hook ever sees. The line has the method `WS`, the path of the upgrade request, the error and no status. It is an `ERROR`, or a `WARNING` for a message that does not match. The upgrade keeps its own line when the `open` hook fails. `disableWebSocketLogging` does not turn these lines off, and [`logFilter`](/docs/configuration#logfilter) does.
+
+There is no such line for a route that gets the plugin through a [setup plugin](/docs/usage#through-a-setup-plugin). On Elysia 2 the line has the method `GET` and the status `200`, unless an `open` hook threw at once. Inside `group()` or `guard()` it has `GET` and the status of the error when the app has a `code` of its own in its context, as with `.derive(() => ({ code }))`, and the error of an `open` hook that throws at once is on the line of the upgrade.
+
 ## Request context on WebSockets
 
 Accumulate context with the WebSocket instance as the key:
@@ -66,7 +72,7 @@ The plugin stores context per connection, so a value merged in `open` is still t
 
 ## Replies to invalid messages
 
-On Elysia 1.4, a client gets no reply to a message that does not match the route's `body` schema while the plugin is mounted on the instance that has the `.ws()` route. Elysia sends the validation error itself only when that instance has no `onError` hook. The plugin adds one to log errors, and then Elysia sends only what the hooks return. The plugin returns nothing, because it cannot see whether you have an `onError` hook too, and its reply could take the place of yours.
+On Elysia 1.4, a client gets no reply to a message that does not match the route's `body` schema while the plugin is mounted on the instance that has the `.ws()` route. Elysia sends the validation error itself only when that instance has no `onError` hook. The plugin adds one to log errors, and then Elysia sends only what the hooks return. The message gets a log line. The plugin returns nothing, because it cannot see whether you have an `onError` hook too, and its reply could take the place of yours.
 
 To send the error again, return it from an `onError` hook on that instance, before or after the plugin:
 

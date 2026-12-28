@@ -12,6 +12,7 @@ import { compileGlob } from '../sampling/glob'
 import { describeType } from '../utils/describe'
 import { isObject } from '../utils/is-record'
 import { parseInterval, parseRetention, parseSize } from '../utils/rotation'
+import { warnUnknownOptions } from './unknown-options'
 
 const invalid = (problem: string, ErrorType: ErrorConstructor = Error): Error =>
   new ErrorType(`logixlysia: invalid ${problem}`)
@@ -80,11 +81,24 @@ const validateLogRotation = ({ logRotation }: LogixlysiaConfig): void => {
       cause: error
     })
   }
+
+  const { compress, interval, maxFiles, maxSize } = logRotation
+  if (
+    maxSize === undefined &&
+    interval === undefined &&
+    (maxFiles !== undefined || compress === true)
+  ) {
+    console.warn(
+      'logixlysia: logRotation never rotates the file without maxSize or interval, so maxFiles and compress have no effect'
+    )
+  }
 }
 
 const isGlobList = (value: unknown): value is string[] =>
   Array.isArray(value) &&
   value.every(entry => typeof entry === 'string' && entry.length > 0)
+
+const PATH_START_REGEX = /^[/*?]/u
 
 const checkGlobs = (name: string, globs: readonly string[]): void => {
   for (const glob of globs) {
@@ -92,6 +106,11 @@ const checkGlobs = (name: string, globs: readonly string[]): void => {
       compileGlob(glob)
     } catch (error) {
       throw invalid(`${name}: '${glob}' — ${(error as Error).message}`)
+    }
+    if (!PATH_START_REGEX.test(glob)) {
+      console.warn(
+        `logixlysia: ${name}: '${glob}' matches nothing, because a path starts with '/'; use '/${glob}'`
+      )
     }
   }
 }
@@ -140,6 +159,9 @@ const validateSampling = ({ sampling }: LogixlysiaConfig): void => {
       throw invalid(
         `sampling config — head.${level} is not a valid level (must be DEBUG, INFO, WARNING, or ERROR)`
       )
+    }
+    if (rate === undefined) {
+      continue
     }
     if (!(isNonNegativeNumber(rate) && rate <= 100)) {
       throw invalid(
@@ -487,15 +509,22 @@ const OFF_WHEN_FALSE = new Set([
   'sampling.tail'
 ])
 
+const UNSET_WHEN_NULL = new Set([
+  'logFilter.accessLine',
+  'logRotation.compress',
+  'sampling.head',
+  'sampling.tail'
+])
+
 const validateOptionTypes = (config: LogixlysiaConfig): void => {
   for (const { keys, name, path, rule } of OPTION_TYPES) {
     let value: unknown = config
     for (const key of keys) {
       value = (value as Record<string, unknown> | null | undefined)?.[key]
     }
-    // `sampling.tail: null` counts as unset. A `null` that may not fails later.
     const isUnset =
-      value === null || (value === false && OFF_WHEN_FALSE.has(path))
+      (value === null && UNSET_WHEN_NULL.has(path)) ||
+      (value === false && OFF_WHEN_FALSE.has(path))
     check(name, isUnset ? undefined : value, rule, TypeError)
   }
 }
@@ -579,6 +608,16 @@ const dropNullOptions = (config: Options['config']): Options['config'] =>
 
 /** Applies preset defaults; explicit `config` keys override preset values. */
 export const resolveOptions = (options: Options = {}): Options => {
+  // `isProd && { … }` gives `false`, which counts as unset.
+  check(
+    'options —',
+    options === null || options ? options : undefined,
+    OBJECT,
+    TypeError
+  )
+  const own = options.config || undefined
+  check('options — config', own, OBJECT, TypeError)
+  warnUnknownOptions(options)
   const { preset } = options
   if (preset && !VALID_PRESETS.has(preset)) {
     throw new Error(
@@ -586,7 +625,7 @@ export const resolveOptions = (options: Options = {}): Options => {
     )
   }
 
-  const given = dropNullOptions(options.config)
+  const given = dropNullOptions(own)
   const resolved: Options = {
     ...options,
     config: preset ? mergeConfig(PRESET_DEFAULTS[preset], given ?? {}) : given

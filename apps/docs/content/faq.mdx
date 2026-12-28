@@ -41,6 +41,7 @@ npm install logixlysia
 ### What are the requirements?
 
 - Node.js 22+ or Bun. Console colors need Node.js 22.12 or later; on earlier 22.x releases lines print uncolored.
+- On Node.js, Elysia's own adapter: install `@elysiajs/node` and create the app with `new Elysia({ adapter: node() })`. Without it `.listen()` throws `WebStandard does not support listen`. See [Basic Usage](/docs/usage#basic-usage).
 - Elysia 1.4.30 or later, or an Elysia 2 prerelease from `2.0.0-beta.32` (the `^1.4.30 || ^2.0.0-beta.32` peer range). See [Elysia 2 beta](/docs/usage#elysia-2-beta).
 
 ### Can I bundle my app to CommonJS?

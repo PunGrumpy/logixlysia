@@ -2,6 +2,8 @@ import { describe, expect, mock, test } from 'bun:test'
 import { Elysia } from 'elysia'
 import { logixlysia } from '../../src'
 import {
+  deploymentEnricher,
+  geoEnricher,
   sizeEnricher,
   traceparentEnricher,
   userAgentEnricher
@@ -12,6 +14,7 @@ import type {
   EnricherLike,
   Options
 } from '../../src/interfaces'
+import { otelEnricher } from '../../src/otel'
 import { isElysia2 } from '../_helpers/elysia'
 import { sleep } from '../_helpers/sleep'
 
@@ -287,6 +290,42 @@ describe('enrichers through the plugin', () => {
       } finally {
         process.off('unhandledRejection', onUnhandledRejection)
       }
+    }
+  )
+
+  test.each(
+    Object.entries({
+      deploymentEnricher,
+      geoEnricher,
+      otelEnricher,
+      sizeEnricher,
+      traceparentEnricher,
+      userAgentEnricher
+    })
+  )(
+    '%s passed without a call is reported and adds nothing',
+    async (_, make) => {
+      const { events, transport } = createCaptureTransport()
+      const onError = mock((_context: { error: unknown; sink: string }) => {})
+      const app = buildApp(
+        { enrichers: [make as never, () => ({ after: 1 })], onError },
+        transport
+      )
+
+      const response = await app.handle(new Request('http://localhost/ok'))
+
+      expect(response.status).toBe(200)
+      expect(onError.mock.calls).toEqual([
+        [
+          {
+            error: new TypeError(
+              'an enricher returned another enricher, not fields; call the function you passed, as in geoEnricher()'
+            ),
+            sink: 'enricher'
+          }
+        ]
+      ])
+      expect(contextOf(events[0])).toEqual({ after: 1 })
     }
   )
 

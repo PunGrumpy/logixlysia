@@ -5,13 +5,7 @@ import { createRequire } from 'node:module'
 import type * as Streams from 'node:stream/promises'
 import type * as Zlib from 'node:zlib'
 import type { LogRotationConfig } from '../interfaces'
-import { describeFailure, printFailure } from '../utils/report'
-import {
-  getRotatedFiles,
-  ifThere,
-  parseRetention,
-  parseSize
-} from '../utils/rotation'
+import { getRotatedFiles, ifThere, parseRetention } from '../utils/rotation'
 import { writeWhole } from './fs'
 import { createKeyedMutex } from './keyed-mutex'
 
@@ -75,21 +69,6 @@ const archiveLock = createKeyedMutex()
 
 type RotationErrorReporter = (error: unknown) => void
 
-const printRotationError: RotationErrorReporter = error =>
-  printFailure(`[logixlysia] log rotation failed: ${describeFailure(error)}`)
-
-export const reportRotationError = (
-  error: unknown,
-  onError = printRotationError
-): void => {
-  try {
-    onError(error)
-  } catch {
-    // A reporter that throws must not stop the archive queue behind it.
-    printRotationError(error)
-  }
-}
-
 export const getRotatedFileName = (filePath: string, date: Date): string => {
   // toISOString() writes UTC, so the local time is shifted there first.
   const local = new Date(date.getTime() - date.getTimezoneOffset() * 60_000)
@@ -127,23 +106,7 @@ export const compressFile = async (
     await fs.utimes(archivePath, source.atime, source.mtime)
     await fs.rm(filePath, { force: true })
   } catch (error) {
-    reportRotationError(error, onError)
-  }
-}
-
-export const shouldRotate = async (
-  filePath: string,
-  config: LogRotationConfig
-): Promise<boolean> => {
-  if (config.maxSize === undefined) {
-    return false
-  }
-  const maxSize = parseSize(config.maxSize)
-  try {
-    const { size } = await fs.stat(filePath)
-    return size > maxSize
-  } catch {
-    return false
+    onError?.(error)
   }
 }
 
@@ -183,7 +146,7 @@ const forEachPath = async <T>(
     if (result.status === 'fulfilled') {
       return [result.value]
     }
-    reportRotationError(result.reason, onError)
+    onError?.(result.reason)
     return []
   })
 }
@@ -251,7 +214,7 @@ export const queueArchive = async (
 ): Promise<void> => {
   const release = await archiveLock.acquire(filePath)
   try {
-    if (config.compress === true && (config.compression ?? 'gzip') === 'gzip') {
+    if (config.compress === true) {
       await compressFile(rotated, onError, fileMode)
     }
     if (config.maxFiles !== undefined) {
@@ -259,25 +222,8 @@ export const queueArchive = async (
       await cleanupRotated(filePath, rotated, retention, onError)
     }
   } catch (error) {
-    reportRotationError(error, onError)
+    onError?.(error)
   } finally {
     release()
-  }
-}
-
-export const archivesSettled = async (filePath: string): Promise<void> => {
-  const release = await archiveLock.acquire(filePath)
-  release()
-}
-
-export const performRotation = async (
-  filePath: string,
-  config: LogRotationConfig,
-  onError?: RotationErrorReporter,
-  fileMode?: number
-): Promise<void> => {
-  const rotated = await rotateFile(filePath)
-  if (rotated) {
-    await queueArchive(filePath, rotated, config, onError, fileMode)
   }
 }

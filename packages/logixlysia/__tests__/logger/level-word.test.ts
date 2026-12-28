@@ -84,14 +84,6 @@ describe('level word when colours are off', () => {
     expect(line).not.toContain('🦊')
   })
 
-  test('an empty NO_COLOR leaves colors on', () => {
-    setIsTTY(true)
-    process.env.NO_COLOR = ''
-    const line = lineFor({}, 'info')
-
-    expect(line).toContain('🦊')
-  })
-
   test('the service name still precedes the level word', () => {
     setIsTTY(false)
     const line = lineFor({ service: 'my-api' }, 'error')

@@ -1,10 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { promises as fs, utimesSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
-import {
-  archivesSettled,
-  queueArchive
-} from '../../src/output/rotation-manager'
+import { queueArchive } from '../../src/output/rotation-manager'
 import { createTempDir, removeTempDir } from '../_helpers/tmp'
 
 const STAMP = '2026-01-02-03-04-05-123'
@@ -34,8 +31,7 @@ const runCountRetention = async (
   queued: string,
   maxFiles: number
 ): Promise<string[]> => {
-  queueArchive(filePath, queued, { maxFiles })
-  await archivesSettled(filePath)
+  await queueArchive(filePath, queued, { maxFiles })
   const entries = await fs.readdir(path.dirname(filePath))
   return entries.filter(name => name.startsWith('app.log.')).toSorted()
 }
@@ -119,8 +115,10 @@ describe('count retention after the clock is set back', () => {
       const rotated = `app.log.${STAMP}-1000`
       writeFileSync(path.join(dir, rotated), rotated)
 
-      queueArchive(filePath, path.join(dir, rotated), { compress, maxFiles: 2 })
-      await archivesSettled(filePath)
+      await queueArchive(filePath, path.join(dir, rotated), {
+        compress,
+        maxFiles: 2
+      })
 
       const remaining = await fs.readdir(dir)
       expect(remaining.toSorted()).toEqual([

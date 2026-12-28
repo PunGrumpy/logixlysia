@@ -1,8 +1,17 @@
 import type { LogLevel, Transport } from './interfaces'
 import { entryTime } from './utils/entry-time'
-import { catchRejection, runHook } from './utils/hook'
+import { catchRejection } from './utils/hook'
 import { unboxPrimitive } from './utils/json'
-import { createThrottle, printFailure } from './utils/report'
+import {
+  createThrottle,
+  hooksBehindLine,
+  logWithLosses,
+  lossesOfLine,
+  printFailure,
+  reportLosses,
+  runFailureHook
+} from './utils/report'
+import type { HooksBehind } from './utils/report'
 import { settlesBefore } from './utils/settles-before'
 import { canReadStack } from './utils/stack'
 import {
@@ -408,14 +417,18 @@ export const withRedaction = (
   let tail: Promise<void> = Promise.resolve()
   const deliveries = new Set<Promise<void>>()
 
+  const isOwn = (hooks: HooksBehind): boolean =>
+    [onDropped, onError].some(hook => hook && hooks.includes(hook))
+  const isHookLine = (): boolean => isOwn(hooksBehindLine())
+
   /** Each kind of failure is printed at most once every five seconds. */
   const createReport = (
     describe: (error: unknown) => string
-  ): ((error: unknown) => void) => {
+  ): ((error: unknown, hooks?: HooksBehind) => void) => {
     const isDue = createThrottle()
-    return error => {
+    return (error, hooks) => {
       if (onError) {
-        runHook(() => onError(error))
+        runFailureHook(onError, error, hooks)
       } else if (isDue()) {
         printFailure(describe(error))
       }
@@ -439,7 +452,11 @@ export const withRedaction = (
   const notifyDropped = (
     reason: 'closed' | 'queue-full' | 'redaction-failed',
     count = 1
-  ): void => runHook(() => onDropped?.({ count, reason }))
+  ): void => {
+    if (onDropped) {
+      runFailureHook(onDropped, { count, reason })
+    }
+  }
 
   // Its callers do not await it: a batching transport returns its whole send
   // from log(), and every later record would wait for that network round trip.
@@ -447,15 +464,23 @@ export const withRedaction = (
     const { level, message, meta, time } = record
     const { promise: delivery, resolve }: PromiseWithResolvers<void> =
       Promise.withResolvers()
+    const losses = lossesOfLine()
     try {
-      const sent = transport.log(level, message, meta, { time })
+      const sent = losses
+        ? logWithLosses(losses, transport, level, message, meta, { time })
+        : transport.log(level, message, meta, { time })
       if (sent) {
         // Not `sent`: a lazy thenable sends again when it is awaited again.
         deliveries.add(delivery)
         await sent
       }
     } catch (error) {
-      reportDelivery(error)
+      // A batching transport can lose the lines of others with this one.
+      reportLosses(error, losses, isOwn, (failure, hooks) => {
+        if (hooks) {
+          reportDelivery(failure, hooks)
+        }
+      })
     }
     deliveries.delete(delivery)
     resolve()
@@ -511,10 +536,13 @@ export const withRedaction = (
       if (abandoned) {
         return
       }
-      report(error)
+      const fromHook = isHookLine()
+      if (!fromHook) {
+        report(error)
+      }
       if (onFailure === 'forward') {
         deliver(record)
-      } else {
+      } else if (!fromHook) {
         notifyDropped('redaction-failed')
       }
     } finally {
@@ -548,13 +576,17 @@ export const withRedaction = (
     },
     log: (level, message, meta, details) => {
       if (closed) {
-        notifyDropped('closed')
+        if (!isHookLine()) {
+          notifyDropped('closed')
+        }
         return
       }
       const time = entryTime(details?.time)
       if (pending >= maxQueue) {
-        reportQueueFull(new Error(queueFull))
-        notifyDropped('queue-full')
+        if (!isHookLine()) {
+          reportQueueFull(new Error(queueFull))
+          notifyDropped('queue-full')
+        }
         return
       }
       pending += 1

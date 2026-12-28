@@ -12,9 +12,9 @@ interface ExportedSpan {
   traceId: string
 }
 
-const run = (order: string): { lines: Line[]; spans: ExportedSpan[] } => {
+const runApp = (file: string, ...args: string[]): unknown => {
   const result = spawnSync({
-    cmd: [process.execPath, `${import.meta.dir}/real-otel-app.ts`, order],
+    cmd: [process.execPath, `${import.meta.dir}/${file}`, ...args],
     cwd: `${import.meta.dir}/../..`,
     stderr: 'pipe'
   })
@@ -23,6 +23,9 @@ const run = (order: string): { lines: Line[]; spans: ExportedSpan[] } => {
   }
   return JSON.parse(result.stdout.toString())
 }
+
+const run = (order: string): { lines: Line[]; spans: ExportedSpan[] } =>
+  runApp('real-otel-app.ts', order) as { lines: Line[]; spans: ExportedSpan[] }
 
 describe('logixlysia/otel with the real OpenTelemetry API', () => {
   for (const order of ['tracing-first', 'logging-first']) {
@@ -44,4 +47,23 @@ describe('logixlysia/otel with the real OpenTelemetry API', () => {
       CHILD_PROCESS_TIMEOUT_MS
     )
   }
+  test(
+    'a span with no valid ids leaves the trace of the caller on the line',
+    () => {
+      const traceId = '4bf92f3577b34da6a3ce929d0e0e4736'
+      const parentId = '00f067aa0ba902b7'
+      expect(
+        runApp('invalid-span-app.ts', `00-${traceId}-${parentId}-01`)
+      ).toEqual({
+        context: {
+          parent_span_id: parentId,
+          trace_flags: '01',
+          trace_id: traceId,
+          trace_sampled: true
+        },
+        injected: null
+      })
+    },
+    CHILD_PROCESS_TIMEOUT_MS
+  )
 })

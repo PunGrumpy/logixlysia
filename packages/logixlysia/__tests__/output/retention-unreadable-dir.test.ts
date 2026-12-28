@@ -1,10 +1,7 @@
 import { expect, spyOn, test } from 'bun:test'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
-import {
-  archivesSettled,
-  queueArchive
-} from '../../src/output/rotation-manager'
+import { queueArchive } from '../../src/output/rotation-manager'
 import { createTempDir, removeTempDir } from '../_helpers/tmp'
 
 // A directory of mode 0300 does this for a user who is not root.
@@ -20,10 +17,9 @@ test('retention that cannot list the directory is reported', async () => {
     await fs.writeFile(rotated, 'line\n')
     const errors: unknown[] = []
 
-    queueArchive(live, rotated, { maxFiles: 1 }, reason => {
+    await queueArchive(live, rotated, { maxFiles: 1 }, reason => {
       errors.push(reason)
     })
-    await archivesSettled(live)
 
     expect(readdir).toHaveBeenCalled()
     expect(errors).toEqual([denied])

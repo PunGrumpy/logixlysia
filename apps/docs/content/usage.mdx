@@ -41,6 +41,21 @@ const app = new Elysia()
   .listen(3000)
 ```
 
+Mount the plugin before the routes it should serve. Elysia gives a route only the hooks added before it. A route declared before `.use(logixlysia())` on the same app still gets an access line, but its handler has no `log`, and its error is logged without a message.
+
+On Node.js, Elysia needs its own adapter before it can listen. Install `@elysiajs/node` and pass it to the app:
+
+```ts check=skip
+import { node } from '@elysiajs/node'
+import { Elysia } from 'elysia'
+import logixlysia from 'logixlysia'
+
+new Elysia({ adapter: node() })
+  .use(logixlysia())
+  .get('/', () => 'Hello World')
+  .listen(3000)
+```
+
 ### Using the plugin in several modules
 
 Create the plugin once and `.use()` that same instance in every module. If each module calls `logixlysia()` again, each module's routes are still logged through its own instance, with the request's [request ID](/docs/features/request-id#several-plugin-instances), its request-phase enrichers and its sampling, but Elysia runs only the first instance's `onRequest`: a later instance's lines are written when the handler returns rather than when a streamed body ends, and `useLogger()` in its routes resolves to the first instance's logger, except in the body of a generator handler. `app.stop()` flushes only the first instance's transports.
@@ -60,7 +75,9 @@ import { logging } from './logging'
 export const users = new Elysia().use(logging).get('/users', () => [])
 ```
 
-On a compiled app (Elysia's default, `aot: true`) with the plugin mounted through `.use()`, the request boundary is app-wide: every request of the application gets an access line, routes on parent apps included. With `aot: false`, or with the plugin mounted inside `group()` or `guard()`, only the routes its hooks reach get an access line, so mount it on the root app. The `log` context is app-wide too. A route on a module that mounts its own instance gets that instance's `log`, unless the app used the plugin before it mounted the module; any other route gets the `log` of the first instance mounted.
+On a compiled app (Elysia's default, `aot: true`) with the plugin mounted through `.use()`, the request boundary is app-wide: every request of the application gets an access line, routes on parent apps included. With `aot: false`, or with the plugin mounted inside `group()` or `guard()`, only the routes its hooks reach get an access line, so mount it on the root app. The `log` context is app-wide too, for routes declared after the plugin. A route on a module that mounts its own instance gets that instance's `log`, unless the app used the plugin before it mounted the module; any other route gets the `log` of the first instance mounted.
+
+With `aot: false` on Elysia 1.4, a route's `response` schema is not applied once any `afterHandle` hook is registered, and Logixlysia registers one. A field that the schema leaves out reaches the client, and an answer that does not match the schema is sent with 200 where it got 422. Elysia does the same for an `afterHandle` hook of your own. Keep the default `aot: true` when a `response` schema decides what a route may send.
 
 ### Through a setup plugin
 
@@ -81,7 +98,8 @@ const app = new Elysia().use(setup).get('/', ({ log }) => {
 Handlers get `log`, every request of the app gets an access line, and the app gives the answers it gives without Logixlysia. Elysia runs fewer of the plugin's hooks for these routes, so a line can show less than with the plugin on the app itself:
 
 - With `aot: false`, or with the setup plugin inside `group()` or `guard()`, there is no access line, only what your handlers log.
-- The line of a path without a route, or of a body that does not parse, has its status and no message.
+- The line of a path without a route, of a body that does not parse, or on Elysia 1.x of an error that a handler returns, has its status and no message.
+- A hook of a `.ws()` route that fails has a line only with [`wrapWs`](/docs/features/websocket), and a message that does not match the schema has none.
 - On Elysia 1.x, [Formatting](/docs/features/formatting) names the files and generators whose failure the line does not show, and [Request ID](/docs/features/request-id#responses-you-build-yourself) the answers that do not get their own id.
 
 ### Next to a `mapResponse` hook

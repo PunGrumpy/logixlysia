@@ -80,6 +80,13 @@ const COMBINE: Record<
   totalTokens: 'sum'
 }
 
+// NaN is what a caller's sum gives when the SDK left a count out.
+const isFiniteNumber = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isFinite(value)
+
+const tokenCount = (value: unknown): number | undefined =>
+  isFiniteNumber(value) && value >= 0 ? value : undefined
+
 const totals = new WeakMap<object, Map<string, unknown>>()
 
 interface PluginLogger extends Pick<Logger, 'mergeContext'> {
@@ -95,12 +102,12 @@ const foldInto = (
   scope: object,
   metrics: AIMetrics
 ): Record<string, unknown> | undefined => {
-  if (Object.keys(metrics).length === 0) {
+  if (!isObject(metrics) || Object.keys(metrics).length === 0) {
     return
   }
   const total = totals.get(scope) ?? new Map<string, unknown>()
   const incoming = new Map<string, unknown>(Object.entries(metrics))
-  if (typeof incoming.get('calls') !== 'number') {
+  if (!isFiniteNumber(incoming.get('calls'))) {
     incoming.set('calls', 1)
   }
   for (const [key, rule] of Object.entries(COMBINE)) {
@@ -112,10 +119,10 @@ const foldInto = (
         const listed = Array.isArray(previous) ? previous : []
         total.set(key, [...listed, ...entries])
       }
-    } else if (typeof value === 'number') {
+    } else if (isFiniteNumber(value)) {
       const isSum = rule === 'sum' && typeof previous === 'number'
       total.set(key, isSum ? previous + value : value)
-    } else if (typeof value === 'string') {
+    } else if (rule === 'last' && typeof value === 'string') {
       total.set(key, value)
     }
   }
@@ -240,10 +247,10 @@ const positive = (tokens: unknown): number | undefined =>
   typeof tokens === 'number' && tokens > 0 ? tokens : undefined
 
 // Reasoning mostly comes before the first text, where the rate's clock starts.
-const ratedTokens = ({
-  reasoning,
-  total
-}: AIUsage['outputTokens']): number | undefined => {
+const ratedTokens = (
+  total: number | undefined,
+  reasoning: number | undefined
+): number | undefined => {
   const hidden = positive(reasoning)
   return total === undefined || hidden === undefined
     ? total
@@ -257,9 +264,10 @@ const finishMetrics = (
   msToFinish: number,
   msToFirstChunk: number | undefined
 ): AIMetrics => {
-  const inputTokens = usage.inputTokens.total
-  const outputTokens = usage.outputTokens.total
-  const rated = ratedTokens(usage.outputTokens)
+  const inputTokens = tokenCount(usage.inputTokens.total)
+  const outputTokens = tokenCount(usage.outputTokens.total)
+  const reasoningTokens = tokenCount(usage.outputTokens.reasoning)
+  const rated = ratedTokens(outputTokens, reasoningTokens)
   const msStreaming =
     msToFirstChunk === undefined ? 0 : msToFinish - msToFirstChunk
   const failed =
@@ -273,7 +281,7 @@ const finishMetrics = (
     inputTokens,
     msToFirstChunk,
     outputTokens,
-    reasoningTokens: usage.outputTokens.reasoning,
+    reasoningTokens,
     tokensPerSecond:
       rated !== undefined && msStreaming > 0
         ? rated / (msStreaming / MS_PER_SECOND)
@@ -371,11 +379,6 @@ const checkPrices = (
 }
 
 const TOKENS_PER_PRICE_UNIT = 1_000_000
-
-const tokenCount = (value: unknown): number | undefined =>
-  typeof value === 'number' && Number.isFinite(value) && value >= 0
-    ? value
-    : undefined
 
 const callCost = (
   prices: Record<string, AIModelPrice> | undefined,

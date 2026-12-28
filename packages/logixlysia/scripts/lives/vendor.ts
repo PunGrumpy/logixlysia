@@ -94,6 +94,8 @@ const server = createServer(async (request, response) => {
     response.end('{}')
   }
 })
+// It never hangs up first. A stall would make that a failed request.
+server.keepAliveTimeout = 0
 await once(server.listen(0, '127.0.0.1'), 'listening')
 const { port } = server.address() as { port: number }
 export const vendorUrl = `http://127.0.0.1:${port}`

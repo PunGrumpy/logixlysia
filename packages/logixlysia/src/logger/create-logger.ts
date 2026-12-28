@@ -3,16 +3,27 @@ import type chalkModule from 'chalk'
 import { getStatusCode } from '../helpers/status'
 import type { LogLevel, Options, StoreData } from '../interfaces'
 import { configuredService } from '../output'
-import { stdoutWantsColor } from '../utils/color'
+import { isTerminal, streamOf, wantsColor } from '../utils/color'
+import type { ConsoleStream } from '../utils/color'
 import { isStructuredError, parseError } from '../utils/error'
 import { isObject, isRecord } from '../utils/is-record'
-import { aggregatedErrors, errorBudget, firstItems } from '../utils/json'
+import {
+  aggregatedErrors,
+  errorBudget,
+  firstItems,
+  stringifyRest
+} from '../utils/json'
 import type { ItemBudget } from '../utils/json'
+import { LineBudget } from '../utils/line-budget'
 import type { LoggedRequest } from '../utils/redact'
 import { sanitizeLogText } from '../utils/sanitize'
 import { frameLines } from '../utils/stack'
 import { STATUS_TEXT } from '../utils/status-text'
-import { CIRCULAR_TEXT, UNSERIALIZABLE_TEXT } from '../utils/unserializable'
+import {
+  CIRCULAR_TEXT,
+  REPEATED_TEXT,
+  UNSERIALIZABLE_TEXT
+} from '../utils/unserializable'
 
 const DEFAULT_SLOW_MS = 500
 const DEFAULT_VERY_SLOW_MS = 1000
@@ -21,26 +32,33 @@ const MAX_KEY_LENGTH = 256
 const DEFAULT_CONTEXT_DEPTH = 2
 const MAX_TTY_VALUE_LENGTH = 200
 
-const isStdoutTty = (): boolean => process.stdout?.isTTY === true
-
 type Chalk = typeof chalkModule
 
 // chalk detects color support as it loads, a third of this package's import
 // time, so it loads when a text logger is created on a terminal and any other
 // logger never pays for it. Node before 22.12 cannot require an ES module, and
 // a CommonJS bundle leaves import.meta.url undefined so createRequire throws;
-// either way the lines stay plain.
-const resolveColors = ({ config }: Options): Chalk | null => {
-  const wantsColor =
-    (config?.useColors ?? true) &&
-    config?.consoleFormat !== 'json' &&
-    stdoutWantsColor()
-  if (!wantsColor) {
+// either way the lines stay plain. chalk colors nothing at level 0, for example
+// with TERM=dumb, and a background it does not print would name no level.
+const resolveColors = (
+  { config }: Options,
+  stream: ConsoleStream
+): Chalk | null => {
+  if (
+    config?.useColors === false ||
+    config?.consoleFormat === 'json' ||
+    !wantsColor(stream)
+  ) {
     return null
   }
   try {
     const requireChalk = createRequire(import.meta.url)
-    return (requireChalk('chalk') as { default: Chalk }).default
+    const { chalkStderr, default: chalk } = requireChalk('chalk') as {
+      chalkStderr: Chalk
+      default: Chalk
+    }
+    const colors = stream === 'stderr' ? chalkStderr : chalk
+    return colors.level === 0 ? null : colors
   } catch {
     return null
   }
@@ -191,7 +209,6 @@ interface Line {
   time: Date
 }
 
-/** What a logger fixes once for all its lines. */
 export interface FormatContext {
   colors: Chalk | null
   isJson: boolean
@@ -247,11 +264,10 @@ const PLACEHOLDERS: Record<string, (line: Line) => string> = {
     if (config?.ip !== true) {
       return ''
     }
-    const forwarded = request.headers.get('x-forwarded-for')
-    const ip = forwarded
-      ? forwarded.split(',')[0]?.trim()
-      : request.headers.get('x-real-ip')
-    return sanitizeLogText(ip, 64)
+    const value =
+      request.headers.get('x-forwarded-for') || request.headers.get('x-real-ip')
+    // The client can write anything after its address, which has no space.
+    return sanitizeLogText(value?.split(/[\s,]/u)[0], 64)
   },
   '{level}': ({ format: { colors }, level }) =>
     colors ? onLevelColor(colors, level, level) : level,
@@ -313,9 +329,12 @@ const DEFAULT_FORMAT = cutFormat(
   '{now} {service}{icon} {method} {pathname} {status} {duration} {message}{speed}'
 )
 
-export const createFormatContext = (options: Options): FormatContext => {
+const createFormatContext = (
+  options: Options,
+  stream: ConsoleStream
+): FormatContext => {
   const { config } = options
-  const colors = resolveColors(options)
+  const colors = resolveColors(options, stream)
   const service = configuredService(options)
   const badge = `[${service}]`
   // Only a pair the user set both halves of is checked at startup, so an unset
@@ -328,7 +347,7 @@ export const createFormatContext = (options: Options): FormatContext => {
   const usesShortTime =
     config?.timestamp === undefined &&
     config?.customLogFormat === undefined &&
-    isStdoutTty()
+    isTerminal(stream)
 
   return {
     ...(config?.customLogFormat === undefined
@@ -347,17 +366,24 @@ export const createFormatContext = (options: Options): FormatContext => {
   }
 }
 
+export type FormatContexts = Record<ConsoleStream, FormatContext>
+
+export const createFormatContexts = (options: Options): FormatContexts => ({
+  stderr: createFormatContext(options, 'stderr'),
+  stdout: createFormatContext(options, 'stdout')
+})
+
 const treeText = (value: unknown): string =>
   value === null || value === undefined || typeof value === 'bigint'
     ? String(value)
     : sanitizeLogText(value instanceof Error ? value.message : value)
 
 /** As `treeText`, but a terminal shows only the start of a long string. */
-const contextText = (value: unknown): string => {
+const contextText = (value: unknown, isOnTerminal: boolean): string => {
   const text = treeText(value)
-  return typeof value === 'string' &&
-    text.length > MAX_TTY_VALUE_LENGTH &&
-    isStdoutTty()
+  return isOnTerminal &&
+    typeof value === 'string' &&
+    text.length > MAX_TTY_VALUE_LENGTH
     ? `${text.slice(0, MAX_TTY_VALUE_LENGTH)}… (${value.length} chars)`
     : text
 }
@@ -375,31 +401,89 @@ const isExpandableObject = (value: unknown): value is Record<string, unknown> =>
 
 type TreeRow = [key: string, text: string, separator?: string]
 
+class TreeBudget extends LineBudget {
+  #counted = 0
+  readonly #writtenOnce = new LineBudget(0)
+  readonly #rows: readonly TreeRow[]
+
+  constructor(rows: readonly TreeRow[]) {
+    super()
+    this.#rows = rows
+  }
+
+  #countNewRows(): void {
+    for (; this.#counted < this.#rows.length; this.#counted += 1) {
+      const [key, text] = this.#rows[this.#counted] as TreeRow
+      this.spend(text, key)
+    }
+  }
+
+  override claim(value: object): boolean {
+    this.#countNewRows()
+    return super.claim(value)
+  }
+
+  text(value: object): string {
+    this.#countNewRows()
+    if (!this.isSpent || value instanceof Error) {
+      return treeText(value)
+    }
+    if (!this.claim(value)) {
+      return REPEATED_TEXT
+    }
+    this.#writtenOnce.forget(value)
+    const text = stringifyRest(value, this.#writtenOnce)
+    const showsObject = text.startsWith('{') || text.startsWith('[')
+    if (!showsObject) {
+      this.forget(value)
+    }
+    return sanitizeLogText(text)
+  }
+}
+
 /**
  * Adds to `rows` one by one: `push(...fields)` overflows the stack when a
  * context has very many. `ancestors` holds only the objects on the current
- * path, so a shared sibling still expands.
+ * path, so a shared sibling still expands until `budget` leaves it out.
  */
 const addContextRows = (
   rows: TreeRow[],
   fields: Record<string, unknown>,
   depthLeft: number,
+  isOnTerminal: boolean,
   prefix = '',
-  ancestors = new WeakSet<object>()
+  ancestors = new WeakSet<object>(),
+  sharedBudget?: TreeBudget
 ): void => {
   const names = Object.keys(fields)
+  let budget = sharedBudget
   ancestors.add(fields)
   for (const name of names) {
     const safeName = sanitizeLogText(name, MAX_KEY_LENGTH)
     const key = prefix ? `${prefix}.${safeName}` : safeName
     try {
       const value = fields[name]
+      if (!isObject(value)) {
+        rows.push([key, contextText(value, isOnTerminal)])
+        continue
+      }
+      budget ??= new TreeBudget(rows)
       if (depthLeft <= 1 || !isExpandableObject(value)) {
-        rows.push([key, contextText(value)])
+        rows.push([key, budget.text(value)])
       } else if (ancestors.has(value)) {
         rows.push([key, CIRCULAR_TEXT])
+      } else if (budget.claim(value)) {
+        addContextRows(
+          rows,
+          value,
+          depthLeft - 1,
+          isOnTerminal,
+          key,
+          ancestors,
+          budget
+        )
       } else {
-        addContextRows(rows, value, depthLeft - 1, key, ancestors)
+        rows.push([key, REPEATED_TEXT])
       }
     } catch {
       // A getter, or a Proxy trap while the value is inspected, threw.
@@ -426,7 +510,8 @@ const frameLocation = (line: string): string | undefined => {
   if (end === null || !frame.startsWith(FRAME_START)) {
     return
   }
-  const afterParen = frame.indexOf('(') + 1
+  // Without a function name, a paren belongs to the path.
+  const afterParen = frame.endsWith(')') ? frame.indexOf('(') + 1 : 0
   const start =
     afterParen > 0 && afterParen < end.index ? afterParen : FRAME_START.length
   return start < end.index
@@ -541,7 +626,7 @@ export const buildContextTreeLines = (
   level: LogLevel,
   data: Record<string, unknown>,
   options: Options,
-  colors: Chalk | null = resolveColors(options),
+  colors: Chalk | null = resolveColors(options, streamOf(level)),
   mainLineMessage = ''
 ): string[] => {
   const { config } = options
@@ -553,7 +638,7 @@ export const buildContextTreeLines = (
   const depth = config?.contextDepth ?? DEFAULT_CONTEXT_DEPTH
   const fields = data.context
   if (hasFields(fields) && depth >= 1) {
-    addContextRows(rows, fields, depth)
+    addContextRows(rows, fields, depth, isTerminal(streamOf(level)))
   }
   if ((level === 'ERROR' || level === 'WARNING') && data.error !== undefined) {
     addErrorRows(rows, data.error, mainLineMessage)
@@ -581,7 +666,7 @@ export const formatLogOutput = ({
   request: LoggedRequest
   store: StoreData
 }): { contextLines: string[]; main: string } => {
-  const context = formatContext ?? createFormatContext(options)
+  const context = formatContext ?? createFormatContext(options, streamOf(level))
   const { colors, parts, placeholders } = context
 
   // Read here because the tree needs the message too, and two placeholders

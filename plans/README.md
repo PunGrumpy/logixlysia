@@ -50,11 +50,10 @@ Status values: TODO | IN PROGRESS | DONE | BLOCKED (with one-line reason) | REJE
 ### Deferred findings (vetted, not planned this round)
 
 - **`store.pino.child({ u: new URL(…) })` throws with `autoRedact` when the URL is a top-level value**, and so do `pino.base` and a `mixin`; a `URL` deeper inside is printed as it is. `maskPinoKeys` runs only from the `logMethod` hook. The docs say so (444); the fix is to run those three through the same replacement.
-- **Redacting a graph that shares objects is exponential.** An 18-level tree in which every level holds the next one twice takes about 8 s under `autoRedact`, on `main` too, because a shared object is walked once per path.
 - **Newer provider key prefixes** are not in the list of API keys masked by shape. Each needs its format checked against the provider's own page first.
-- **Values that are not JSON strings in error text** (`{"password":12345678}`, `Key (token)=(abc) already exists.`) stay readable.
+- **Values that are neither a JSON string nor a JSON number in error text** (`{"password":["abc"]}`, `{ password: 'abc' }`, `Key (token)=(abc) already exists.`) stay readable.
 - **`?token=x\"` in JSON inside a string** loses its backslash, so the inner JSON no longer parses.
-- **`detail`, `why` and other fields of an error** are checked like any other value, so `detail: 'password=abc'` stays readable.
+- **Fields of an error such as `fix` and `hint`** are checked like any other value, so `hint: 'password=abc'` stays readable. Its `message`, `stack`, `why`, `internal` and `detail` are read as error text.
 - **`await app.stop()` can resolve before the last batch of an adapter lands**, on `main` before this set too. Not yet traced.
 - **A URL password with a raw `/`, `?` or `#`** is masked only up to that character, or not at all.
 - **A file returned inside `group()` or with `aot: false`** is still logged with the handler's status.

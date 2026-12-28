@@ -1,6 +1,7 @@
 import { Buffer } from 'node:buffer'
 import { defineField } from './define-field'
-import { stringifyForLog } from './json'
+import { stringifyForLog, unboxPrimitive } from './json'
+import { FREE_LENGTH, LineBudget } from './line-budget'
 import { canReadStack } from './stack'
 import { jobPath, jobUrl, markJobCopy } from './synthetic-request'
 import {
@@ -8,6 +9,7 @@ import {
   DEPTH_TEXT,
   readKey,
   readOrUnserializable,
+  REPEATED_TEXT,
   UNSERIALIZABLE_TEXT
 } from './unserializable'
 
@@ -75,6 +77,7 @@ const spanFinder = (
 const DEFAULT_REDACT_KEYS = [
   'authorization',
   'proxy-authorization',
+  'bearer',
   'cookie',
   'set-cookie',
   'cookies',
@@ -132,14 +135,14 @@ const KEY_QUALIFIERS =
  * word, or in its last word when that is two written as one, such as
  * `pgpassword`, `accesstoken` or `privatekey`. A bare `key` ends `monkey` and
  * `idempotencykey`, so what qualifies it is listed. A phrase with a space in
- * it is not a word.
+ * it is not a word. The plural of a token is a count, as in `inputTokens`.
  */
 const SENSITIVE_NAME_REGEX = new RegExp(
   [
     `^(?:${DEFAULT_REDACT_KEYS.join('|')})$`,
     '(?:^|-)(?:authorization|jwt|passphrase|passwd|password|secret)(?:-|$)',
-    `(?:^|-)(?:signature|token|(?:${KEY_QUALIFIERS})-key)$`,
-    String.raw`(?:^|-)[a-z\d]*(?:password|passwd|secret|(?:access|api|auth|bearer|csrf|id|refresh|session|xsrf)token|(?:secret|${KEY_QUALIFIERS})key)$`
+    `(?:^|-)(?:cookie|signature|token|(?:${KEY_QUALIFIERS})-keys?)$`,
+    String.raw`(?:^|-)[a-z\d]*(?:(?:password|passwd|secret|(?:secret|${KEY_QUALIFIERS})key)s?|(?:access|api|auth|bearer|csrf|id|refresh|session|xsrf)token)$`
   ].join('|'),
   'u'
 )
@@ -154,7 +157,7 @@ const withoutNumbers = (name: string): string =>
     .filter(part => part !== '')
     .join('-')
 
-const KEY_SEGMENT_SEPARATOR_REGEX = /[.:[\]]+[$@]?|^[$@]/u
+const KEY_SEGMENT_SEPARATOR_REGEX = /(?:[.:[\]]|[?&;#](?!\s))+[$@]?|^[$@]/u
 const INDEX_SEGMENT_REGEX = /^\d*$/u
 
 /**
@@ -162,10 +165,14 @@ const INDEX_SEGMENT_REGEX = /^\d*$/u
  * only the last segment names the value: `k8s.secret.name` is a name, while
  * `user.password` and `token[0]` hold a secret. An SQL parameter starts with
  * `$`, `@` or `:`; a `@` further in is part of a name, as in `cookie@1.0.2`.
+ * A URL joined or escaped badly leaves a mark or a space in a name: the query
+ * of `/cb??a=1&amp;token=…` holds `?a` and `amp;token`. A mark before a space
+ * is prose, as in `Privacy & cookies`.
  */
 const leafOfKey = (key: string): string =>
   key
     .split(KEY_SEGMENT_SEPARATOR_REGEX)
+    .map(segment => segment.trim())
     .findLast(segment => !INDEX_SEGMENT_REGEX.test(segment)) ?? key
 
 /**
@@ -178,12 +185,15 @@ const TRACE_ID_NAME_REGEX =
   /^(?:(?:parent-)?span-id|trace-id|x-b3-(?:trace-?id|(?:parent-)?span-id|(?:parent)?spanid)|x-datadog-(?:parent|trace)-id)$|(?:^|[.:[\]])(?:span|trace|(?:span|trace|transaction)\.parent)\.id$/u
 
 const TRACEPARENT_NAME_REGEX = /^trace-?parent$/u
+const VERSION_NAME_REGEX = /(?:^|-)version$/u
 
 interface KeyName {
   forms: readonly [string, string]
   isSensitive: boolean
   isTraceId: boolean
   isTraceparent: boolean
+  isVersion: boolean
+  leafForms: readonly [string, string]
 }
 
 /**
@@ -205,16 +215,17 @@ const readKeyName = (source: string): KeyName => {
     const key = isKept ? copyText(source) : source
     const forms = normalizeKeyName(key)
     const leaf = leafOfKey(key)
-    const all = [
-      ...new Set(leaf === key ? forms : [...forms, ...normalizeKeyName(leaf)])
-    ]
+    const leafForms = leaf === key ? forms : normalizeKeyName(leaf)
+    const all = [...new Set([...forms, ...leafForms])]
     name = {
       forms,
       isSensitive: all.some(form =>
         SENSITIVE_NAME_REGEX.test(withoutNumbers(form))
       ),
       isTraceId: all.some(form => TRACE_ID_NAME_REGEX.test(form)),
-      isTraceparent: forms.some(form => TRACEPARENT_NAME_REGEX.test(form))
+      isTraceparent: forms.some(form => TRACEPARENT_NAME_REGEX.test(form)),
+      isVersion: all.some(form => VERSION_NAME_REGEX.test(form)),
+      leafForms
     }
     if (isKept) {
       if (keyNames.size >= MAX_KEY_NAMES) {
@@ -259,13 +270,14 @@ const readListedKeys = (keys: readonly string[]): ListedKeys => {
   return listed
 }
 
-/** Whether the caller's `redactKeys` hold a name, built in or not. */
 const isListed = (name: KeyName, extraKeys?: readonly string[]): boolean => {
   if (extraKeys === undefined || extraKeys.length === 0) {
     return false
   }
   const { forms } = readListedKeys(extraKeys)
-  return forms[0].has(name.forms[0]) || forms[1].has(name.forms[1])
+  const holds = ([split, joined]: readonly [string, string]): boolean =>
+    forms[0].has(split) || forms[1].has(joined)
+  return holds(name.forms) || holds(name.leafForms)
 }
 
 export const isSensitiveKey = (
@@ -998,11 +1010,13 @@ const QUERY_NAME_START_REGEX = /[;&?]/u
 /** `==`, `===` and `=>` make no pair. */
 const OPERATOR_END_REGEX = /[=>]/u
 /**
- * `"name":"` in JSON that error text quotes. In JSON inside a JSON string each
- * quote has backslashes in front, as many before the value as after the name.
+ * `"name":"` in JSON that error text quotes, or `"name":` before a number. In
+ * JSON inside a JSON string each quote has backslashes in front, as many before
+ * the value as after the name.
  */
 const ERROR_JSON_REGEX =
-  /"(?=(?<name>[^"\\]+))\k<name>(?<slashes>\\*)"\s*:\s*\k<slashes>"/gu
+  /"(?=(?<name>[^"\\]+))\k<name>(?<slashes>\\*)"\s*:\s*(?:\k<slashes>"|(?=-?\d))/gu
+const JSON_NUMBER_REGEX = /[-+.\dEe]+/uy
 const OPENING_QUOTE_REGEX = /(?<slashes>\\*)(?<quote>["'])/uy
 const BARE_VALUE_REGEX = /[^\s,;&"')}]*/uy
 const BACKSLASH_REGEX = /\\/u
@@ -1057,7 +1071,13 @@ const jsonValueSpans = (
       return
     }
     const start = match.index + match[0].length
-    maskedTo = quotedValueEnd(text, start, '"', slashes.length)
+    if (match[0].endsWith('"')) {
+      maskedTo = quotedValueEnd(text, start, '"', slashes.length)
+    } else {
+      JSON_NUMBER_REGEX.lastIndex = start
+      JSON_NUMBER_REGEX.test(text)
+      maskedTo = JSON_NUMBER_REGEX.lastIndex
+    }
     return maskedTo > start ? [start, maskedTo] : undefined
   })
 }
@@ -1219,16 +1239,20 @@ const redactErrorText = (text: string, rules?: RedactRules): string => {
 /** Hex ids, or decimal ids up to 64 bits. */
 const ID_REGEX = /^(?:[\da-f]{16}|[\da-f]{32}|\d{1,20})$/iu
 const TRACEPARENT_REGEX = /^[\da-f]{2}-[\da-f]{32}-[\da-f]{16}-[\da-f]{2}$/iu
+const WHOLE_IPV4_REGEX = new RegExp(`^${IPV4}$`, 'u')
 
 /**
- * A span id can be all digits that pass the card check, and a masked id no
- * longer links the line to its trace, so the built-in value patterns skip an
- * id under one of these names. The caller's own patterns still run.
+ * What the name shows to be no secret, whatever it looks like, so the built-in
+ * value patterns skip it. A span id can be all digits that pass the card check,
+ * and a masked id no longer links the line to its trace. The version Chrome
+ * sends, `120.0.0.0`, reads as an address once it stands without its
+ * `Chrome/`. The caller's own patterns still run.
  */
-const isTraceId = (name: KeyName, value: unknown): value is string =>
+const isIdOrVersion = (name: KeyName, value: unknown): value is string =>
   typeof value === 'string' &&
   ((name.isTraceId && ID_REGEX.test(value)) ||
-    (name.isTraceparent && TRACEPARENT_REGEX.test(value)))
+    (name.isTraceparent && TRACEPARENT_REGEX.test(value)) ||
+    (name.isVersion && WHOLE_IPV4_REGEX.test(value)))
 
 /**
  * The host cannot hold `[REDACTED]`: `[` opens an IPv6 literal. Userinfo would
@@ -1396,7 +1420,7 @@ const redactHeaderValue = (
   if (isSensitiveKey(name, rules?.keys)) {
     return REDACTED_TEXT
   }
-  if (isTraceId(readKeyName(name), value)) {
+  if (isIdOrVersion(readKeyName(name), value)) {
     return maskPatterns(value, [], rules?.patterns)
   }
   if (!URL_VALUED_HEADERS.has(name.toLowerCase())) {
@@ -1508,14 +1532,24 @@ const unboxString = (value: object): string | undefined => {
 type Place = 'context' | 'error' | 'line'
 
 const CONTEXT_ERROR_KEYS: ReadonlySet<string> = new Set(['err', 'error'])
-/** `errors` is what an AggregateError holds, and `value` a thrown value that is not an error, written out. */
-const ERROR_TEXT_KEYS: ReadonlySet<string> = new Set([
-  'cause',
-  'errors',
-  'message',
-  'stack',
-  'value'
-])
+const ERROR_ADVICE_KEYS: ReadonlySet<string> = new Set(['fix'])
+/**
+ * `errors` is what an AggregateError holds, and `value` a thrown value that is
+ * not an error, written out.
+ */
+const ERROR_TEXT_KEYS: ReadonlySet<string> = new Set(
+  [
+    'cause',
+    'detail',
+    'errors',
+    'fix',
+    'internal',
+    'message',
+    'stack',
+    'value',
+    'why'
+  ].filter(key => !ERROR_ADVICE_KEYS.has(key))
+)
 
 /** What a sink reads of an error besides its name, message, stack and own fields. */
 const SINK_ERROR_KEYS = [
@@ -1573,8 +1607,7 @@ const FRAMES_START = '\n    at '
 const NAME_END = ': '
 /** A message such as `=abc` can be the value of the name before it. */
 const PAIR_VALUE_REGEX = /^\s*=/u
-/** Frames with nothing to mask, by length: comparing two texts is far cheaper than hashing one. */
-const cleanFrames = new Map<number, string>()
+const cleanFrames = new Set<string>()
 const MAX_CLEAN_FRAMES = 256
 const MAX_CLEAN_LENGTH = 8192
 const PAIR_MARK_REGEX = /[="]/u
@@ -1589,7 +1622,7 @@ const redactFrames = (frames: string, rules?: RedactRules): string => {
   if (rules?.patterns !== undefined) {
     return redactErrorText(frames, rules)
   }
-  if (cleanFrames.get(frames.length) === frames) {
+  if (cleanFrames.has(frames)) {
     return frames
   }
   const redacted = redactErrorText(frames, rules)
@@ -1601,14 +1634,24 @@ const redactFrames = (frames: string, rules?: RedactRules): string => {
     if (cleanFrames.size >= MAX_CLEAN_FRAMES) {
       cleanFrames.clear()
     }
-    cleanFrames.set(frames.length, copyText(frames))
+    cleanFrames.add(copyText(frames))
   }
   return redacted
 }
 
+const isWrittenAsText = (value: object): boolean =>
+  value instanceof Date ||
+  value instanceof URL ||
+  unboxPrimitive(value) !== undefined
+
+const FLAT_LINE_OBJECTS = ['data', 'context'].length
+
 /** One `redact` call: what is open on the way down, and the error messages read so far. */
 class Walk {
-  readonly #messages = new Map<string, string>()
+  #budget: LineBudget | undefined
+  #objects = 0
+  #uncounted = 0
+  #messages: Map<string, string> | undefined
   readonly #open: object[] = []
   readonly #rules: RedactRules | undefined
 
@@ -1686,6 +1729,7 @@ class Walk {
 
   /** The message of an error is also in its stack, and often on the line, so it is read once. */
   #errorText(text: string): string {
+    this.#messages ??= new Map()
     let redacted = this.#messages.get(text)
     if (redacted === undefined) {
       redacted = redactErrorText(text, this.#rules)
@@ -1700,6 +1744,15 @@ class Walk {
     }
     if (depth >= MAX_DEPTH) {
       return DEPTH_TEXT
+    }
+    this.#objects += 1
+    if (this.#objects > FLAT_LINE_OBJECTS) {
+      this.#budget ??= new LineBudget(
+        FREE_LENGTH - FLAT_LINE_OBJECTS - this.#uncounted
+      )
+    }
+    if (this.#budget?.claim(value) === false && !isWrittenAsText(value)) {
+      return REPEATED_TEXT
     }
     this.#open.push(value)
     depth += 1
@@ -1724,11 +1777,21 @@ class Walk {
     }
     if (value instanceof Map) {
       return new Map(
-        Array.from(value, ([key, entry]) => [key, this.#field(key, entry)])
+        Array.from(value, ([key, entry]) => {
+          const redacted = this.#field(key, entry)
+          this.#budget?.spend(redacted, String(key))
+          return [key, redacted]
+        })
       )
     }
     if (value instanceof Set) {
-      return new Set(Array.from(value, item => this.value(item)))
+      return new Set(
+        Array.from(value, item => {
+          const redacted = this.value(item)
+          this.#budget?.spend(redacted)
+          return redacted
+        })
+      )
     }
     if (value instanceof Error) {
       return this.#error(value)
@@ -1752,6 +1815,14 @@ class Walk {
     if (typeof toJSON === 'function') {
       const plain = callToJson(value)
       if (plain !== value) {
+        if (
+          this.#budget &&
+          (typeof plain !== 'object' ||
+            plain === null ||
+            isWrittenAsText(plain))
+        ) {
+          this.#budget.forget(value)
+        }
         return this.value(plain, place)
       }
       // A copy that kept it would write the original.
@@ -1766,6 +1837,7 @@ class Walk {
     let isChanged = false
     const walked = Array.from(list, item => {
       const redacted = this.value(item, place)
+      this.#budget?.spend(redacted)
       isChanged ||= redacted !== item
       return redacted
     })
@@ -1790,7 +1862,7 @@ class Walk {
       ) {
         return REDACTED_TEXT
       }
-      if (isTraceId(name, value)) {
+      if (isIdOrVersion(name, value)) {
         return maskPatterns(value, [], this.#rules?.patterns)
       }
     }
@@ -1816,6 +1888,11 @@ class Walk {
         value === UNREADABLE
           ? UNSERIALIZABLE_TEXT
           : this.#member(record, key, value, place)
+      if (this.#budget) {
+        this.#budget.spend(redacted, key)
+      } else if (typeof redacted === 'string') {
+        this.#uncounted += redacted.length
+      }
       isChanged ||= redacted !== value
       defineField(copy, key, redacted)
     }
@@ -1898,11 +1975,9 @@ class Walk {
     for (const key of new Set([...own, ...inherited])) {
       if (!isDefined.has(key)) {
         const place = ERROR_TEXT_KEYS.has(key) ? 'error' : undefined
-        define(
-          key,
-          this.#field(key, readKey(original, key), place),
-          isEnumerable(original, key)
-        )
+        const redacted = this.#field(key, readKey(original, key), place)
+        this.#budget?.spend(redacted, key)
+        define(key, redacted, isEnumerable(original, key))
       }
     }
     return copy

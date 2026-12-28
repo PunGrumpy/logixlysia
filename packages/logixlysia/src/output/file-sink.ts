@@ -5,11 +5,7 @@ import type { LogRotationConfig } from '../interfaces'
 import { failedWith, parseInterval, parseSize } from '../utils/rotation'
 import { settle } from '../utils/settle'
 import { writeWhole } from './fs'
-import {
-  queueArchive,
-  reportRotationError,
-  rotateFile
-} from './rotation-manager'
+import { queueArchive, rotateFile } from './rotation-manager'
 
 /**
  * The live file's creation time when the filesystem reports one. Some
@@ -117,7 +113,7 @@ export class FileSink {
   private handle: FileHandle | null = null
   private bytesWritten = 0
   private openedAt = 0
-  private rotationFailed = false
+  private delaysNextRotation = false
   /** The file stops inside a line, so the next write starts a new one. */
   private midLine = false
   latestOptions: FileSinkOptions = {}
@@ -293,15 +289,18 @@ export class FileSink {
     const handle = await fs.open(this.filePath, 'a', logFileMode)
     try {
       const { birthtimeMs, size } = await handle.stat()
-      this.bytesWritten = this.rotationFailed ? 0 : size
-      this.openedAt = resolveOpenedAt(birthtimeMs, Date.now())
+      this.bytesWritten = this.delaysNextRotation ? 0 : size
+      this.openedAt = resolveOpenedAt(
+        this.delaysNextRotation ? undefined : birthtimeMs,
+        Date.now()
+      )
       // A file it may not read is continued the way this sink left it.
       this.midLine = (await endsInsideLine(this.filePath, size)) ?? this.midLine
     } catch (error) {
       await settle(handle.close())
       throw error
     }
-    this.rotationFailed = false
+    this.delaysNextRotation = false
     this.handle = handle
   }
 
@@ -310,14 +309,13 @@ export class FileSink {
     trigger: 'interval' | 'size'
   ): Promise<void> {
     const rotation = options.logRotation
-    if (
-      !rotation ||
-      (rotation.maxSize === undefined && rotation.interval === undefined)
-    ) {
+    if (!rotation) {
       return
     }
 
     try {
+      // A clock set back would make the file wait until it had caught up.
+      this.openedAt = Math.min(this.openedAt, Date.now())
       const isDue =
         trigger === 'size'
           ? rotation.maxSize !== undefined &&
@@ -357,8 +355,8 @@ export class FileSink {
         )
       }
     } catch (error) {
-      this.rotationFailed = true
-      reportRotationError(error, options.onRotationError)
+      this.delaysNextRotation = true
+      options.onRotationError?.(error)
     }
   }
 

@@ -50,6 +50,8 @@ userAgentEnricher()
 
 `ua.device` is one of `desktop`, `mobile`, `tablet`, or `bot`. This is a heuristic — user agents are not a parseable grammar — so treat it as a dashboard dimension, not as an access-control input.
 
+Chrome, Edge and Opera send a version such as `120.0.0.0`, which has the shape of an IPv4 address. [`autoRedact`](/docs/configuration#autoredact) keeps it in `ua.browserVersion`.
+
 ### `geoEnricher()`
 
 Reads the geo headers your platform already attaches. Vercel, Cloudflare, and Netlify are recognized.
@@ -118,7 +120,7 @@ const cacheEnricher = {
 logixlysia({ config: { enrichers: [tenantEnricher, cacheEnricher] } })
 ```
 
-Return `undefined` to add nothing. An enricher must return its fields synchronously: one that returns a promise merges nothing and is reported through [`onError`](/docs/configuration#onerror).
+Return `undefined` to add nothing. An enricher must return its fields synchronously: one that returns a promise merges nothing and is reported through [`onError`](/docs/configuration#onerror). So is a built-in one passed without a call, `geoEnricher` instead of `geoEnricher()`.
 
 ### Phases
 

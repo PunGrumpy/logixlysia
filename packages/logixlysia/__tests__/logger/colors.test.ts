@@ -1,27 +1,40 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
-import chalk from 'chalk'
+import { createRequire } from 'node:module'
+import type chalkModule from 'chalk'
 import type { Logger, LogixlysiaConfig } from '../../src/interfaces'
 import { createLogger } from '../../src/logger'
 import { spyConsole } from '../_helpers/console'
 import { createMockRequest } from '../_helpers/request'
 
-const originalIsTTY = Object.getOwnPropertyDescriptor(process.stdout, 'isTTY')
-const originalLevel = chalk.level
+const { chalkStderr, default: chalk } = createRequire(import.meta.url)(
+  'chalk'
+) as Record<'chalkStderr' | 'default', typeof chalkModule>
+
+const consoles = [
+  { colors: chalk, stream: process.stdout },
+  { colors: chalkStderr, stream: process.stderr }
+].map(({ colors, stream }) => ({
+  colors,
+  isTTY: Object.getOwnPropertyDescriptor(stream, 'isTTY'),
+  level: colors.level,
+  stream
+}))
 
 beforeAll(() => {
-  Object.defineProperty(process.stdout, 'isTTY', {
-    configurable: true,
-    value: true
-  })
-  chalk.level = 3
+  for (const { colors, stream } of consoles) {
+    Object.defineProperty(stream, 'isTTY', { configurable: true, value: true })
+    colors.level = 3
+  }
 })
 
 afterAll(() => {
-  chalk.level = originalLevel
-  if (originalIsTTY) {
-    Object.defineProperty(process.stdout, 'isTTY', originalIsTTY)
-  } else {
-    Reflect.deleteProperty(process.stdout, 'isTTY')
+  for (const { colors, isTTY, level, stream } of consoles) {
+    colors.level = level
+    if (isTTY) {
+      Object.defineProperty(stream, 'isTTY', isTTY)
+    } else {
+      Reflect.deleteProperty(stream, 'isTTY')
+    }
   }
 })
 
@@ -44,7 +57,7 @@ const capture = (
 }
 
 describe('colorized console output', () => {
-  test('emits ANSI when stdout is a TTY', () => {
+  test('emits ANSI when the console is a TTY', () => {
     const request = createMockRequest('http://localhost/hello')
     const output = capture({ disableFileLogging: true }, 'info', logger => {
       logger.info(request, 'hi')

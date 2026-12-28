@@ -14,12 +14,16 @@ import type {
 } from '../interfaces'
 import { resolveSampling } from '../sampling'
 import type { RequestOutcome } from '../sampling'
-import { stdoutWantsColor } from '../utils/color'
+import { wantsColor } from '../utils/color'
 import { elapsedMs } from '../utils/duration'
 import { isObject } from '../utils/is-record'
 import { buildPinoRedactPaths } from '../utils/redact'
+import { NO_HOOKS, runBehind } from '../utils/report'
 import { parseRequestUrlOnce } from '../utils/request-url'
-import { createFormatContext, toPinoPrettyTranslateTime } from './create-logger'
+import {
+  createFormatContexts,
+  toPinoPrettyTranslateTime
+} from './create-logger'
 import {
   emit,
   isExcludedRequest,
@@ -140,7 +144,7 @@ const createLazyPino = (
   const prettyStream = (): ReturnType<typeof pretty> => {
     const translateTime = config?.timestamp?.translateTime
     return loadPretty()({
-      colorize: stdoutWantsColor(),
+      colorize: wantsColor('stdout'),
       translateTime: translateTime
         ? toPinoPrettyTranslateTime(translateTime)
         : translateTime,
@@ -200,7 +204,11 @@ const createLazyPino = (
 
 /** The logger the plugin builds on: it also learns what sampling did. */
 export interface PluginLogger extends Logger {
-  beginRequest: (request: RequestInfo, dispatch?: InstanceRecord) => void
+  beginRequest: (
+    request: RequestInfo,
+    dispatch?: InstanceRecord,
+    stage?: 'before-begin'
+  ) => void
   /** Returns the number of buffered records the tail verdict replayed. */
   finalizeRequest: (
     request: RequestInfo,
@@ -224,7 +232,7 @@ const buildLogger = (
 ): PluginLogger => {
   const contextStore = externalContextStore ?? createRequestContextStore()
   const { config } = options
-  const formatContext = createFormatContext(options)
+  const formatContexts = createFormatContexts(options)
 
   const lazyPino = createLazyPino(config, pinoFactory)
 
@@ -244,7 +252,7 @@ const buildLogger = (
     emit({
       contextStore,
       data,
-      formatContext,
+      formatContexts,
       level,
       options,
       request,
@@ -279,17 +287,16 @@ const buildLogger = (
 
     const replayed = sampling.finalize(key, outcome)
     for (const record of replayed) {
-      emit({
+      runBehind(record.hooksBehind ?? NO_HOOKS, emit, {
         contextStore,
         data: record.data,
         durationOverride: record.durationMs,
-        formatContext,
+        formatContexts,
         level: record.level,
         loggedAt: record.loggedAt,
         options,
         replayed: true,
         request,
-        sampling,
         sinks,
         store
       })
@@ -311,9 +318,14 @@ const buildLogger = (
   }
 
   return {
-    beginRequest: (request, dispatch) => {
+    beginRequest: (request, dispatch, stage) => {
       if (sampling && !isExcludedRequest(sinks, request)) {
-        sampling.begin(recordKey(contextStore, request, dispatch))
+        const key = recordKey(contextStore, request, dispatch)
+        if (stage === 'before-begin') {
+          sampling.bufferBeforeBegin(key)
+        } else {
+          sampling.begin(key)
+        }
       }
     },
     debug: (request, message, context) => {
@@ -332,7 +344,7 @@ const buildLogger = (
         options,
         contextStore,
         sinks,
-        formatContext,
+        formatContexts,
         sampling
       )
     },
