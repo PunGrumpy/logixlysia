@@ -289,7 +289,6 @@ const buildLogger = (
         options,
         replayed: true,
         request,
-        sampling,
         sinks,
         store
       })

@@ -66,9 +66,6 @@ export const asStatusResponse = (
 export const unwrapStatus = (value: unknown): unknown =>
   asStatusResponse(value)?.response ?? value
 
-export const isStatusResponse = (value: unknown): boolean =>
-  asStatusResponse(value) !== undefined
-
 export const getStatusCode = (value: unknown): number => {
   if (typeof value === 'number' && Number.isFinite(value)) {
     return value

@@ -306,10 +306,7 @@ export class FileSink {
     trigger: 'interval' | 'size'
   ): Promise<void> {
     const rotation = options.logRotation
-    if (
-      !rotation ||
-      (rotation.maxSize === undefined && rotation.interval === undefined)
-    ) {
+    if (!rotation) {
       return
     }
 

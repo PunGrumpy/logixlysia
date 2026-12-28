@@ -214,7 +214,7 @@ export const queueArchive = async (
 ): Promise<void> => {
   const release = await archiveLock.acquire(filePath)
   try {
-    if (config.compress === true && (config.compression ?? 'gzip') === 'gzip') {
+    if (config.compress === true) {
       await compressFile(rotated, onError, fileMode)
     }
     if (config.maxFiles !== undefined) {

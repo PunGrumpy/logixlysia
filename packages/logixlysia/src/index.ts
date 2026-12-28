@@ -45,7 +45,6 @@ import {
   getStatusCode,
   asStatusResponse,
   errorStatus,
-  isStatusResponse,
   levelForStatus,
   unwrapStatus
 } from './helpers/status'
@@ -724,7 +723,7 @@ const keepRequestIdHeader = (record: RequestRecord, set: ResponseSet): void => {
  */
 const threwAnswer = (thrown: unknown): boolean => {
   try {
-    return thrown instanceof Response || isStatusResponse(thrown)
+    return thrown instanceof Response || asStatusResponse(thrown) !== undefined
   } catch {
     return false
   }
