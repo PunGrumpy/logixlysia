@@ -58,3 +58,39 @@ test.each(
     }
   }
 )
+
+test.each(layouts)(
+  'no line of a route that sets the status 0 says other than ERROR 500 (%s)',
+  async (_layout, build) => {
+    const memory = createMemoryTransport()
+    const app = build({
+      before: root => root,
+      plugin: () =>
+        logixlysia({
+          config: { transports: [memory], useTransportsOnly: true }
+        }),
+      routes: module =>
+        module.get('/', ({ set }) => {
+          set.status = 0
+          return 'never sent'
+        })
+    })
+    const server = Bun.serve({
+      error: () => new Response('failed', { status: 500 }),
+      fetch: request => app.fetch(request),
+      port: 0
+    })
+    try {
+      const sent = await statusFrom(server.url)
+      await memory.waitFor(() => memory.records.length > 0)
+      expect(sent).toBe(500)
+      expect([
+        ...new Set(
+          memory.records.map(({ level, status }) => `${level} ${status}`)
+        )
+      ]).toEqual(['ERROR 500'])
+    } finally {
+      await server.stop(true)
+    }
+  }
+)

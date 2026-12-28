@@ -180,9 +180,11 @@ const resolveHandledStatus = (
     return sendableStatus(response.status)
   }
 
-  const status = getStatusCode(
-    statusResponse?.code ??
-      (setStatus === undefined ? DEFAULT_STATUS : setStatus)
+  const status = sendableStatus(
+    getStatusCode(
+      statusResponse?.code ??
+        (setStatus === undefined ? DEFAULT_STATUS : setStatus)
+    )
   )
   return error ? returnedErrorStatus(error, status) : status
 }
