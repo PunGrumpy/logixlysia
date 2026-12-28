@@ -1,6 +1,6 @@
 import { copyPlain } from '../utils/copy-plain'
 import { defineField } from '../utils/define-field'
-import { isObject, isRecord } from '../utils/is-record'
+import { isObject, isPlainObject, isRecord } from '../utils/is-record'
 import { copyFields } from '../utils/stack'
 import { readKey } from '../utils/unserializable'
 
@@ -31,14 +31,6 @@ export interface PinnableContextStore extends RequestContextStore {
 }
 
 const MAX_MERGE_DEPTH = 8
-
-const isPlainObject = (value: unknown): boolean => {
-  if (!isObject(value)) {
-    return false
-  }
-  const proto = Object.getPrototypeOf(value)
-  return proto === Object.prototype || proto === null
-}
 
 /** The keys of `value` if `accepts` takes it and it can be read. A revoked Proxy cannot. */
 const keysIf = (

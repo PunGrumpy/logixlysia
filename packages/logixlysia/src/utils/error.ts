@@ -1,5 +1,5 @@
 import { asStatusResponse } from '../helpers/status'
-import { isObject, isRecord } from './is-record'
+import { isObject, isPlainObject, isRecord } from './is-record'
 import {
   aggregatedErrors,
   errorBudget,
@@ -19,14 +19,6 @@ import {
 } from './unserializable'
 
 type Fields = Record<string, unknown>
-
-const isPlainObject = (value: unknown): value is Fields => {
-  if (!isRecord(value)) {
-    return false
-  }
-  const proto = Object.getPrototypeOf(value)
-  return proto === Object.prototype || proto === null
-}
 
 // Elysia copies a `status(code, body)` body into `error.message`, so a message
 // is not always a string.

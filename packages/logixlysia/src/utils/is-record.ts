@@ -5,6 +5,16 @@ export const isObject = (value: unknown): value is Record<string, unknown> =>
 export const isRecord = (value: unknown): value is Record<string, unknown> =>
   isObject(value) && !Array.isArray(value)
 
+export const isPlainObject = (
+  value: unknown
+): value is Record<string, unknown> => {
+  if (!isObject(value)) {
+    return false
+  }
+  const proto = Object.getPrototypeOf(value)
+  return proto === Object.prototype || proto === null
+}
+
 /**
  * Elysia goes by the name of the class. On Node another package, such as
  * `undici` or `node-fetch`, can answer with a class of its own. An app can have
