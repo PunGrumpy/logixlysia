@@ -21,7 +21,6 @@ const AGENTS: readonly ((version: string) => string)[] = [
     `Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${version} Safari/537.36 OPR/${version}`
 ]
 
-/** What the line of one request holds, with `extra` added to its context. */
 const loggedContext = async (
   agent: string,
   extra: Record<string, unknown>,

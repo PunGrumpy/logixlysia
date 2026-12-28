@@ -36,7 +36,6 @@ const send = async (port: number, host: string): Promise<void> => {
   await promise
 }
 
-/** Sends a request with each host: how many reached the app, and their lines. */
 const linesFor = async (
   hosts: string[],
   config: Options['config'] = {}

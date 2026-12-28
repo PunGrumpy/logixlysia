@@ -32,7 +32,6 @@ const withoutRedOfBun = (text: string): string =>
     ? text.replace(BUN_RED, '$<line>')
     : text
 
-/** What the terminal showed, and what the redirected stream left in a file. */
 const runWith = async (
   redirect: '>' | '2>'
 ): Promise<{ file: string; shown: string }> => {

@@ -7,13 +7,11 @@ import { seededRandom } from '../_helpers/seeded'
 const SECRET = 's3cr3tvalue'
 const SEEDS = 64
 
-/** What stands before a name when a URL was escaped twice or joined by hand. */
 const BEFORE = ['', 'amp;', '?', '%3F', '%23', '%20', '+', 'amp;amp;']
 const AFTER = ['', '%20', '+']
 const SECRET_NAMES = ['token', 'access_token', 'apiKey', 'user[password]']
 const HARMLESS_NAMES = ['page', 'tokenizer', 'q', 'maxTokens']
 
-/** The two lines of one request: one logged by the handler with the parsed query, and the access line. */
 const linesOf = async (query: string, headers?: HeadersInit) => {
   const memory = createMemoryTransport()
   const app = new Elysia()

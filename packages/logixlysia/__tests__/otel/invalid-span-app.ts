@@ -1,6 +1,5 @@
-// Run by otel-real.test.ts in a child process, for the reason real-otel-app.ts
-// gives. With no tracer provider, the span that OpenTelemetry starts has ids
-// that are all zeros. The SDK gives the same one where tracing is suppressed.
+// With no tracer provider, the span that OpenTelemetry starts has ids that are
+// all zeros. The SDK gives the same one where tracing is suppressed.
 import { context, trace } from '@opentelemetry/api'
 import { AsyncLocalStorageContextManager } from '@opentelemetry/context-async-hooks'
 import { Elysia } from 'elysia'

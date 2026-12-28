@@ -293,7 +293,6 @@ describe('enrichers through the plugin', () => {
     }
   )
 
-  // The types reject one, so only plain JavaScript passes it.
   test.each(
     Object.entries({
       deploymentEnricher,

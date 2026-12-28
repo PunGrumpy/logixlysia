@@ -10,7 +10,6 @@ const APPS = 20
 // Bun 1.3 keeps the handler of every server that was ever started.
 const FREES_SERVERS = Bun.semver.satisfies(Bun.version, '>=1.4.0')
 
-/** Serves one socket, then stops the server and closes the logger. */
 const serveOnce = async (): Promise<WeakRef<object>> => {
   const memory = createMemoryTransport()
   const options: Options = {

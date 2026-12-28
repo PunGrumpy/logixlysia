@@ -179,7 +179,6 @@ describe('option types checked when the plugin is created', () => {
     expect(() => logixlysia(optionsWith(path, null))).not.toThrow()
   })
 
-  // `sampling.tail.paths` is one name, and an error calls it `tail.paths`.
   test.each([
     'logFilter.accessLine.exclude',
     'logFilter.include',
@@ -234,7 +233,6 @@ describe('option types checked when the plugin is created', () => {
         })
       await app.handle(new Request('http://localhost/'))
 
-      // The last is the request's own line.
       expect(levels).toEqual(['DEBUG', 'INFO', 'WARNING', 'ERROR', 'INFO'])
     }
   )

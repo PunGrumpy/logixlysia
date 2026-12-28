@@ -37,10 +37,8 @@ import type { Adapter, Run } from './sinks'
 const HOME = mkdtempSync(nodePath.join(tmpdir(), 'logixlysia-swarm-'))
 process.on('exit', () => rmSync(HOME, { force: true, recursive: true }))
 const MAX_SIZE = 2048
-/** How long a flush handed to `waitUntil` may take. */
 const HANDED_MS = 5000
 const TURN_MS = 10
-/** More turns than a flush needs, and far fewer than fit into `HANDED_MS`. */
 const MOST_TURNS = 100
 /** What the access line of a handler that threw has to say. */
 const THROWN: Partial<Record<Req['out'], string[]>> = {
@@ -57,11 +55,6 @@ const minus = (all: string[], less: string[]): string[] => {
   const left = Map.groupBy(less, key => key)
   return all.filter(key => !left.get(key)?.pop())
 }
-/**
- * Counts turns, not time: a process the machine paused for long saw one. What
- * also needs the network is given turns that go through it, and one in which
- * the vendor keeps a request waiting is not counted.
- */
 const eventually = async (
   done: () => boolean,
   trip?: () => Promise<void>,
@@ -84,11 +77,6 @@ process.on('beforeExit', () => {
     setTimeout(() => 0, 1)
   }
 })
-/**
- * Whether `work` ends. A flush without a deadline has no bound, so no clock can
- * tell a hung one from one on a machine that stalls. But only a hung one leaves
- * this process with nothing to wait for, or sends one request without end.
- */
 const ends = async (run: Run, work: Promise<unknown>): Promise<boolean> => {
   const { promise: idle, resolve } = Promise.withResolvers<boolean>()
   const giveUp = (): void => resolve(false)
@@ -112,11 +100,6 @@ const takeTurn = async (): Promise<void> => {
   await Promise.all([Bun.sleep(TURN_MS), roundTrip(), openFile()])
   turning = undefined
 }
-/**
- * Whether `work` ends before so many turns have, less those it is excused. A
- * turn goes through all a flush can wait for, a timer, the vendor and the disk,
- * so a stall of any of them holds it up. All that wait at once share it.
- */
 const endsWithin = (
   work: Promise<unknown>,
   turns: number,
@@ -129,12 +112,6 @@ const endsWithin = (
   }
   return wait(turns)
 }
-/**
- * Judges a flush that `waitUntil` was given. `cut` tells that it may have run
- * until its deadline, which began before this clock, and left lines behind.
- * That is right only if the machine held it up, so one that has had its turns
- * is `hung`.
- */
 const judgeHanded = async (
   work: Promise<void>
 ): Promise<{ cut: boolean; hung: boolean }> => {
@@ -179,7 +156,6 @@ const boot = (plan: Plan, id: number) => {
     writeFileSync(`${dir}/app.log`, old)
   }
   const drops: Record<string, number> = {}
-  /** How many lines there were each time a full queue gave one up. */
   const fulls: number[] = []
   const reported: Record<string, unknown[]> = { vendor: [] }
   const waits: ReturnType<typeof judgeHanded>[] = []
@@ -290,7 +266,6 @@ const boot = (plan: Plan, id: number) => {
     }
   }
   const exact = config.adapter === 'http'
-  /** The first `upTo` lines that the vendor should get. */
   const due = (upTo?: number): { key: string; level: number }[] =>
     run.console
       .slice(0, upTo)
@@ -498,11 +473,6 @@ const mayFail = ({
   return /bad|hang|hold/u.test(plain) || plain.includes(row)
 }
 
-/**
- * Plays each drop of a full queue again: the oldest of the quietest goes, or
- * the new line when none is quieter. Lines leave a queue from its front, so a
- * full one holds the last lines that have not been given up.
- */
 const checkEviction = ({
   check,
   config,
@@ -512,14 +482,12 @@ const checkEviction = ({
   run,
   vendorHas
 }: World): void => {
-  // A closed queue takes no line, so its lines are not the last ones.
   if (drops.closed) {
     return
   }
   const all = due()
   const gone = new Set<(typeof all)[number]>()
   for (const lines of fulls) {
-    // A transport gets a line just before the console does.
     const before = due(lines).length
     const added = all[before]
     const held = all
@@ -537,8 +505,6 @@ const checkEviction = ({
   }
   const kept = all.filter(line => !gone.has(line)).map(({ key }) => key)
   const given = new Set([...gone].map(({ key }) => key))
-  // Stored twice after an unread request, a kept line passes for one given up
-  // that has its key.
   const isKept = (key: string): boolean => run.unread > 0 && kept.includes(key)
   const wrong = minus(vendorHas(), kept).filter(
     key => given.has(key) && !isKept(key)
@@ -546,7 +512,6 @@ const checkEviction = ({
   check(wrong.length === 0, 'eviction', config.adapter, 'was sent', wrong)
 }
 
-/** Whether the logger had to give up a request that may have been stored. */
 const hasUnread = ({ config, run }: World): boolean =>
   config.replies.includes('hang') || run.unread > 0
 
@@ -563,15 +528,13 @@ const checkVendor = (world: World): void => {
   const wanted = asked()
   const lacks = minus(wanted, vendorHas()).length
   // A given-up or unread request may have been stored, so its count may be
-  // both. A batch split by a 413 counts whole when one half fails. An entry
-  // stored twice after an unread request passes for one that has its key.
+  // both. A batch split by a 413 counts whole when one half fails.
   const repeated = wanted.length - new Set(wanted).size
   const unsure =
     closed +
     (unread ? repeated : 0) +
     (unread || replies.includes('big') ? failed : 0) +
     (unread ? rejected : 0)
-  // Sent again after an unread refusal, an entry is refused twice.
   const twice = run.unread > 0 && retries > 0
   const honest =
     lacks >= dropped() - unsure &&
@@ -585,7 +548,6 @@ const checkVendor = (world: World): void => {
   check(run.mostEntries <= perRequest, 'batch', run.mostEntries)
 }
 
-/** The stored entries against the console: their order, and their times. */
 const checkStored = (world: World): void => {
   const { check, config, run } = world
   const { adapter, concurrent } = config
@@ -713,7 +675,6 @@ export const execute = async (
     await Promise.all(work)
     work.clear()
   }
-  /** What one of these left at its deadline, a flush without one still sends. */
   const handedOver = async (when: string): Promise<void> => {
     const flushes = await Promise.all(world.waits.splice(0))
     check(!flushes.some(({ hung }) => hung), 'hang', when, 'waitUntil')

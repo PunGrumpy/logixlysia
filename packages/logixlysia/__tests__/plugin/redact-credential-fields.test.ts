@@ -6,7 +6,6 @@ import { createMemoryTransport } from '../../src/testing'
 const MASKED = '[REDACTED]'
 const OPAQUE = 'opaquekey07'
 
-/** The context of a line whose handler logs `context`, with the bearer token of the request beside it. */
 const loggedContext = async (context: Record<string, unknown>) => {
   const memory = createMemoryTransport()
   const app = new Elysia()

@@ -5,7 +5,6 @@ import { virtualClock } from '../_helpers/virtual-clock'
 const LINES = 640
 const BUSY_MS = 100
 
-// A vendor that rounds a wait of under a second down sends exactly this.
 test.each(['0', '00'])(
   'a vendor that is busy for a moment and answers Retry-After: %s gets every line',
   async retryAfter => {

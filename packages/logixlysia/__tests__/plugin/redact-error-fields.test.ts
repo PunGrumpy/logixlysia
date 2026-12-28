@@ -7,7 +7,6 @@ import { createMemoryTransport } from '../../src/testing'
 const PAIR = 'login failed: user=app password=hunter2'
 const MASKED_PAIR = 'login failed: user=app password=[REDACTED]'
 
-/** The records of a request whose handler throws `thrown`, or logs it when `isLogged`. */
 const recordsOf = async (thrown: Error, isLogged = false) => {
   const memory = createMemoryTransport()
   const app = new Elysia()

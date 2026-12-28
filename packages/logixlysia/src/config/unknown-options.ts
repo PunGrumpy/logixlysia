@@ -9,12 +9,10 @@ import type {
 } from '../types/config'
 import { isRecord } from '../utils/is-record'
 
-/** The names an options object may hold, each with those of the object in it. */
 interface Names {
   [name: string]: Names | null
 }
 
-// `satisfies` fails the typecheck when an option is added to a type only.
 const OPTIONS: Names = {
   config: {
     autoRedact: null,
@@ -89,7 +87,6 @@ const pathsIn = (names: Names, parent = ''): string[] =>
 
 const nameOf = (path: string): string => path.slice(path.lastIndexOf('.') + 1)
 
-/** How many letters must be added, removed or replaced to turn `a` into `b`. */
 const editDistance = (a: string, b: string): number => {
   let row = Array.from({ length: b.length + 1 }, (_, column) => column)
   for (const [index, letter] of [...a].entries()) {
@@ -106,7 +103,6 @@ const editDistance = (a: string, b: string): number => {
   return row[b.length] as number
 }
 
-/** The option most like `key`, one beside it first, unless a third of it differs. */
 const closestOption = (key: string, parent: string): string | undefined => {
   const paths = pathsIn(OPTIONS)
   const beside = paths.filter(path => path === `${parent}${nameOf(path)}`)
@@ -122,7 +118,6 @@ const closestOption = (key: string, parent: string): string | undefined => {
   return closest
 }
 
-/** Warns of each name in `options` that the logger does not read. */
 export const warnUnknownOptions = (
   options: unknown,
   names = OPTIONS,
@@ -137,8 +132,6 @@ export const warnUnknownOptions = (
       const advice = closest
         ? `did you mean "${closest}"?`
         : `use one of ${Object.keys(names).join(', ')}`
-      // A warning, not an error: an app that starts with a stray name today
-      // must still start.
       console.warn(
         `logixlysia: unknown option ${JSON.stringify(`${parent}${key}`)} has no effect; ${advice}`
       )

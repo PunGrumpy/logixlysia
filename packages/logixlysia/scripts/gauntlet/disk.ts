@@ -1,13 +1,7 @@
 import type { Stats } from 'node:fs'
 import { happens } from './sim'
 
-/**
- * A disk in memory below `ROOT`. Every operation ends when the seed says so,
- * and a full disk takes what fits, as a real one does. Paths outside `ROOT`
- * reach the real `node:fs`.
- */
 export const ROOT = '/gauntlet'
-/** A symlink to `ROOT/logs`. */
 export const LINK = `${ROOT}/link`
 
 interface Inode {
@@ -27,21 +21,14 @@ const { Readable, Transform, Writable } =
 const zlib = process.getBuiltinModule('node:zlib')
 
 export const disk = {
-  /** Writes cut right before a newline, which leaves a line that reads as whole. */
   bare: 0,
-  /** What a full disk left of the lines it cut. */
   cuts: new Set<string>(),
   dirs: new Set<string>(),
-  /** How many more times each operation fails. */
   faults: new Map<Fault, number>(),
   files: new Map<string, Inode>(),
-  /** Bytes that still fit. */
   free: Number.POSITIVE_INFINITY,
-  /** File handles open now. */
   open: 0,
-  /** Rotated files, in the order they were renamed. */
   renamed: [] as string[],
-  /** Faults that hit, full writes included. */
   struck: 0
 }
 
@@ -94,7 +81,6 @@ const statsOf = ({ born, data, mode, mtime }: Inode): Stats =>
     size: data.length
   }) as unknown as Stats
 
-/** Puts what fits at the end of the file; a full disk refuses the rest. */
 const append = (inode: Inode, bytes: Uint8Array): number => {
   const fits = Math.min(bytes.length, disk.free)
   if (fits < bytes.length) {
@@ -174,7 +160,6 @@ const handleOf = (inode: Inode): object => {
   return Object.assign(handle, { appendFile: handle.writeFile })
 }
 
-/** Leaves `text` in a file, as an earlier process would. */
 export const plant = (path: string, text: string): void => {
   const now = Date.now()
   const data = Buffer.from(text)

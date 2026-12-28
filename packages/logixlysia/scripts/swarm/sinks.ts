@@ -33,16 +33,13 @@ export interface Run {
   after: Map<string, () => void>
   calls: number
   console: { json: Json; key: string; seen?: boolean; text: string }[]
-  /** Settles when a request comes more often than `retries` allows. */
   endless: PromiseWithResolvers<void>
   mostEntries: number
   plan: Plan
   /** Entries of requests that were refused for good. */
   refused: number
   stored: string[]
-  /** How often each body came. */
   tries: Map<string, number>
-  /** Requests that ran out of time: the logger cannot know what became of them. */
   unread: number
 }
 export const runs = new Map<number, Run>()
@@ -51,7 +48,6 @@ export const runOf = (text: string): Run | undefined =>
 export const reqOf = (run: Run | undefined, id: number): Req | undefined =>
   run?.plan.ops.find((op): op is Req => op.t === 'req' && op.id === id)
 
-/** How long a request may take. Only a vendor told to hang needs that long. */
 export const timeoutOf = ({ replies }: Plan['config']): number =>
   replies.includes('hang') ? 20 : 5000
 const textOf = (sent: Uint8Array<ArrayBuffer>, zipped: boolean): string =>
@@ -78,8 +74,6 @@ const vendor = Bun.serve({
     if (tries > run.plan.config.retries + 1) {
       run.endless.resolve()
     }
-    // A date a few milliseconds away. A zero waits for the backoff, and a flush
-    // of many batches would outlast the two seconds it gets here.
     const soon = new Date(Date.now() + 10).toISOString()
     if (reply === 'retry' || reply === 'hold') {
       const headers = { 'retry-after': reply === 'hold' ? '1' : soon }
@@ -113,14 +107,11 @@ const vendor = Bun.serve({
   idleTimeout: 0,
   port: 0
 })
-// So that the process has nothing left to wait for once every flush hangs.
 vendor.unref()
 const url = `http://127.0.0.1:${vendor.port}`
 // Datadog's host cannot be configured, and nothing may leave this machine.
 const realFetch = globalThis.fetch
-/** When each request that still has no answer was sent. */
 const unanswered = new Set<{ began: number }>()
-/** Whether a request waits for its answer, which the vendor gives at once. */
 export const isVendorLate = (): boolean =>
   [...unanswered].some(({ began }) => performance.now() - began > 100)
 globalThis.fetch = (async (input: string, init: RequestInit) => {
@@ -134,8 +125,6 @@ globalThis.fetch = (async (input: string, init: RequestInit) => {
       const zipped = new Headers(init.headers).has('content-encoding')
       const run = runOf(textOf(sent, zipped))
       const took = performance.now() - request.began
-      // One that gives up far too early has read its timeout wrong. By a little
-      // it only seems to, when this process was paused after the timeout began.
       if (run && took > timeoutOf(run.plan.config) / 2) {
         run.unread += 1
       }
@@ -145,7 +134,6 @@ globalThis.fetch = (async (input: string, init: RequestInit) => {
     unanswered.delete(request)
   }
 }) as typeof fetch
-/** One trip to the vendor and back, which a stall holds up like any other. */
 export const roundTrip = async (): Promise<void> => {
   const answer = await realFetch(url, { body: '-', method: 'POST' })
   await answer.text()

@@ -13,7 +13,6 @@ const failWith = (part: string) => (): never => {
   throw new Error(`the ${part} is broken`)
 }
 
-/** Plugins whose parts all fail on every request, named by what fails. */
 const BROKEN: Record<string, Options[]> = {
   enrichers: [
     {
@@ -63,7 +62,6 @@ const BROKEN: Record<string, Options[]> = {
   ]
 }
 
-// The first to fail took the one report every five seconds, on every request.
 test.each(Object.keys(BROKEN))(
   'without onError, %s that all fail are each named on stderr once in five seconds',
   async name => {

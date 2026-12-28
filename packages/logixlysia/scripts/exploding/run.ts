@@ -33,7 +33,6 @@ const print = (text: string): void => {
   process.stdout.write(`${text}\n`)
 }
 
-/** What the vendor got, read after the run so that it takes no CPU from it. */
 let batches: ArrayBuffer[] = []
 const vendor = Bun.serve({
   fetch: async request => {
@@ -44,7 +43,6 @@ const vendor = Bun.serve({
   port: 0
 })
 
-/** Starts a script whose messages are answers, asked for one at a time. */
 const start = (file: string, args: string[], flags: string[] = []) => {
   let next = Promise.withResolvers<unknown>()
   const child = Bun.spawn(
@@ -77,7 +75,6 @@ const start = (file: string, args: string[], flags: string[] = []) => {
   }
 }
 
-/** Between two values it takes the point between them, as a median does. */
 const quantile = (sorted: readonly number[], share: number): number => {
   const at = (sorted.length - 1) * share
   const below = sorted[Math.floor(at)] ?? 0
@@ -96,7 +93,6 @@ const statusesOf = (texts: string[]): Record<string, number> => {
   return counts
 }
 
-/** Every request has one line in each sink, with the status its client got. */
 const expected = (total: number): Record<string, number> =>
   Object.fromEntries(
     KINDS.map(({ name, status }) => [`${name} ${status}`, total / KINDS.length])
@@ -132,7 +128,6 @@ const measure = async (side: string, flags?: string[]) => {
   await server.stop()
 
   check('answers', seen.counts, expected(requests))
-  // The app answers the same with the plugin and without.
   answered ??= seen.bodies
   check('bodies', seen.bodies, answered)
   check('sink errors', after.sinkErrors, [])
@@ -176,7 +171,6 @@ if (values.profile) {
 const sides = ['bare', own, ...others]
 const results = new Map<string, Result[]>(sides.map(side => [side, []]))
 await times(runs, async run => {
-  // Each run starts with another side, so that none always follows the same.
   const order = sides.map((_, index) => sides[(index + run) % sides.length])
   await inOrder(order as string[], async side => {
     const result = await measure(side)

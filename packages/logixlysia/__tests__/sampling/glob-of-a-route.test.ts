@@ -8,7 +8,6 @@ import { seededRandom } from '../_helpers/seeded'
 
 type Config = NonNullable<Options['config']>
 
-/** Text that a URL holds in another form than a route does. */
 const PARTS = [
   '\u212A',
   'é',
@@ -24,7 +23,6 @@ const PARTS = [
   '% '
 ]
 
-/** `/v1/caf日本 x`: a route that holds at least one of `PARTS`. */
 const routeOf = (seed: number): string => {
   const { pick, upTo } = seededRandom(seed)
   const segment = (): string =>
@@ -36,7 +34,6 @@ const routeOf = (seed: number): string => {
 
 const HEAD = { INFO: 0 }
 
-/** How many lines a client's request to `route` writes. */
 const logged = async (config: Config, route: string): Promise<number> => {
   const memory = createMemoryTransport()
   const app = new Elysia()

@@ -6,7 +6,6 @@ import type { AIMetrics } from '../../src/ai'
 import type { RequestScopedLogger } from '../../src/interfaces'
 import { createMemoryTransport } from '../../src/testing'
 
-/** `context.ai` on the access line of a request whose handler runs `calls`. */
 const recordedBy = async (
   calls: (log: RequestScopedLogger) => unknown
 ): Promise<unknown> => {
@@ -77,7 +76,6 @@ describe('a token count that is not a number of tokens', () => {
     })
   })
 
-  // `usage.input + usage.cached` is NaN when the SDK has no `cached`.
   test.each([Number.NaN, Infinity, '12', null])(
     '%p in mergeAIMetrics changes no total',
     async odd => {
@@ -107,7 +105,6 @@ describe('a token count that is not a number of tokens', () => {
   )
 })
 
-// What `result.usage` gives when an SDK answers without one.
 test.each([undefined, null])(
   'mergeAIMetrics with %p for its metrics records nothing',
   async metrics => {

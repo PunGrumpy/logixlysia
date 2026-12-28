@@ -93,8 +93,8 @@ const toJsonShape = (value: object, budget: ItemBudget): object => {
 }
 
 /**
- * What the `toJSON` of `source` returned. JSON.stringify calls `toJSON` once
- * per value; wrapped, the result's own `toJSON` is not called again.
+ * JSON.stringify calls `toJSON` once per value; wrapped, the result's own
+ * `toJSON` is not called again.
  */
 class ReadToJson {
   readonly source: object
@@ -110,10 +110,6 @@ class ReadToJson {
   }
 }
 
-/**
- * The object of which `current` is what JSON writes, when `held` is what the
- * object around it has: a `toJSON` can return a new object on each call.
- */
 const sourceOf = (held: unknown, current: object): object => {
   if (held instanceof ReadToJson) {
     return held.source
@@ -173,14 +169,12 @@ const isPlainJson = (
     ? isPlainObjectJson(value, ancestors, budget)
     : typeof value !== 'bigint'
 
-/** Apart from `isPlainJson`, so that a text or a number does not cost a call of this size. */
 const isPlainObjectJson = (
   value: object,
   ancestors: object[],
   budget: LineBudget
 ): boolean => {
   const prototype: unknown = Object.getPrototypeOf(value)
-  // A long list has thousands of these, and each `instanceof` is slow.
   const isBare = prototype === Object.prototype || prototype === Array.prototype
   if (!isBare && value instanceof Date) {
     return true
@@ -203,7 +197,7 @@ const isPlainObjectJson = (
       }
     }
   } else {
-    // Several times faster than `Object.keys` or `Object.values`.
+    // About twice as fast on Bun as `Object.keys` or `Object.values`.
     for (const key in value) {
       if (isBare || Object.hasOwn(value, key)) {
         const child = (value as Record<string, unknown>)[key]
@@ -261,10 +255,8 @@ const stringifyWithReplacer = (
   isolate: boolean,
   budget: LineBudget
 ): string => {
-  /** For each object around the one at hand, what its `toJSON` returned and what is written. */
   const levels: { current: object; plain: object; source: object }[] = []
   const errors = errorBudget()
-  // A getter does not say which object it returned, and a copy of its holder does.
   let isCopying = isolate
   const toWritten = (
     holder: object,
@@ -348,10 +340,6 @@ export const plainJson = (
   }
 }
 
-/**
- * `stringifyForLog` for one of several values on a line that is long already:
- * what `budget` has seen in the values before it is not written again.
- */
 export const stringifyRest = (value: unknown, budget: LineBudget): string => {
   try {
     return stringifyWithReplacer(value, true, budget)

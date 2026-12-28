@@ -107,10 +107,7 @@ const CLIENT_ERROR_STATUS = 400
 const SERVER_ERROR_STATUS = 500
 const reportWaitUntilError = createErrorReporter('shutdown', 'waitUntil failed')
 
-/**
- * An `Error` that a hook of the app returned and did not throw, `status()`
- * around it or not. Elysia 1.x answers it as a failure, and 2.x throws it.
- */
+/** Elysia 1.x answers an `Error` that a hook returns as a failure, and 2.x throws it. */
 const returnedError = (returned: unknown): Error | undefined => {
   try {
     const body = unwrapStatus(returned)
@@ -120,7 +117,6 @@ const returnedError = (returned: unknown): Error | undefined => {
   }
 }
 
-/** The status each returned error with a `toResponse()` answered with last. */
 const ownAnswers = new WeakMap<Error, number | undefined>()
 
 const keepOwnAnswer = async (error: Error, answer: unknown): Promise<void> => {
@@ -134,8 +130,8 @@ const keepOwnAnswer = async (error: Error, answer: unknown): Promise<void> => {
 }
 
 /**
- * Follows the `toResponse()` of a returned error. Elysia calls it after the last
- * hook that could see the answer, and it must not run twice.
+ * Elysia calls the `toResponse()` of a returned error after the last hook that
+ * could see the answer, and it must not run twice.
  */
 const followOwnAnswer = (error: Error): void => {
   const toResponse: unknown = Reflect.get(error, 'toResponse')
@@ -642,7 +638,6 @@ interface RequestRecord extends InstanceRecord {
   readonly instance: string
   /** A hook of this instance saw what the handler returned. */
   isAnswered: boolean
-  /** A line before the first hook of this instance fixed the sampling roll. */
   isSampled: boolean
   lateFlushQueued: boolean
   log?: RequestScopedLogger
@@ -650,7 +645,6 @@ interface RequestRecord extends InstanceRecord {
   pendingHandler?: Promise<unknown>
   phase: 'open' | 'streaming' | 'closed'
   requestId?: ChosenRequestId
-  /** What a hook of the app returned and did not throw. */
   returnedError?: Error
   scopeOpen: boolean
   seenByWrap: boolean
@@ -734,7 +728,6 @@ const keepError = ({ shared }: RequestRecord, error: unknown): void => {
   }
 }
 
-/** For the line, in case the client gets a failure. A later hook can prevent it. */
 const keepReturnedError = (
   { shared }: RequestRecord,
   returned: unknown
@@ -749,7 +742,6 @@ const keepReturnedError = (
   }
 }
 
-/** It is on the line when the client got a failure. The record lets go of it. */
 const settleReturnedError = (record: RequestRecord, status: number): void => {
   if (status >= CLIENT_ERROR_STATUS) {
     record.error ??= record.returnedError
@@ -1470,8 +1462,6 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
         // Elysia 2 has the logger of the last instance in the store.
         openRequestScope(request, record, shared.set, true)
       } else {
-        // A hook of the app before ours. Without a wrap this can also be a
-        // Request that no app will handle.
         rollRequest(request, record, shared.wrapper === undefined)
       }
     }
@@ -2095,10 +2085,6 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     handOffLines(owner, holdFlushes(closeIfStillOpen()))
   }
 
-  /**
-   * For a socket hook that failed, or a message that does not match its schema,
-   * long after the upgrade had its line. The client was sent no status.
-   */
   const logSocketFailure = (
     request: Request,
     record: RequestRecord,
@@ -2459,9 +2445,8 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
           shared.isUpgraded ||
           (isSocketRequest(request) && code === undefined)
         ) {
-          // Each message is on its own, so one that fails with the error of the
-          // last gets a line too. Inside `group()` and `guard()` no hook of ours
-          // sees the upgrade, and Elysia 1.x sets a `code` for that alone.
+          // Inside `group()` and `guard()` no hook of ours sees the upgrade, and
+          // Elysia 1.x sets a `code` for that alone.
           logSocketFailure(request, record, error)
         } else if (!isKnown) {
           // Thrown after the line was written (a route afterHandle, a response

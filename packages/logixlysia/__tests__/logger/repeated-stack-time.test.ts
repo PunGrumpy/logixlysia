@@ -4,10 +4,8 @@ import { createLogger } from '../../src'
 const ERRORS = 1000
 const RUNS = 7
 const FRAMES = 40
-/** Checking each trace again takes 3 to 6 times as long as knowing it. */
 const MAX_RATIO = 2.5
 
-/** An error thrown at the `place`-th line of one function: every trace has one length. */
 const errorFrom = (place: number): Error => {
   const error = new Error('Order 1 is locked')
   const callers = Array.from(
@@ -18,7 +16,6 @@ const errorFrom = (place: number): Error => {
   return error
 }
 
-/** Milliseconds of CPU time to log errors that come from `places` lines in turn. */
 const costOf = (places: number): number => {
   let lines = 0
   const logger = createLogger({

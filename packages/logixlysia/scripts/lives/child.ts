@@ -179,10 +179,6 @@ if (death === 'SIGTERM') {
     process.exit(0)
   })
 }
-/**
- * One turn of this process, by the same way as the lines and the entries: a
- * request to it, and one from it to the vendors. A stall holds up both alike.
- */
 const bell = Bun.serve({
   fetch: async () => {
     await Promise.all([Bun.sleep(2), realFetch(vendor)])

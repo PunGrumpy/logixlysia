@@ -119,7 +119,6 @@ class Payload {
   logs = LINES
 }
 
-// `fetch` sends these as an empty body, or as text such as `[object Object]`.
 test.each<[string, (entries: LogEntry[]) => unknown, string]>([
   ['an async body', () => Promise.resolve('one'), 'promise'],
   [

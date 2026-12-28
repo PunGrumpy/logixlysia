@@ -16,7 +16,6 @@ const URL = 'http://localhost/'
 const METHODS = ['debug', 'info', 'warn', 'error'] as const
 const DOWN = { headers: { 'retry-after': '3000' }, status: 503 }
 
-/** Requests to an app whose vendor is down and whose `onDropped` logs each loss. */
 const playOutage = async (seed: number) => {
   const { pick, upTo } = seededRandom(seed)
   const method = pick(METHODS)
@@ -104,7 +103,6 @@ const fail = (): never => {
 }
 const echo = (text: string) => ({ redactedText: text })
 
-/** Each way `withRedaction` loses the one record logged last, and the hooks that hear of it. */
 const LOSSES = [
   {
     before: ['fills the queue'],
@@ -151,7 +149,6 @@ test.each(LOSSES.flatMap(loss => loss.hooks.map(hook => ({ ...loss, hook }))))(
         onError: () => {},
         [hook]: () => {
           calls += 1
-          // Bounded, because the calls would otherwise never end.
           if (calls < 100) {
             transport.log('WARNING', 'lost')
           }

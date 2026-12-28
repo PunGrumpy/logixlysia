@@ -37,7 +37,6 @@ const hasTooManySingleWildcards = (pattern: string): boolean =>
         MAX_SINGLE_WILDCARDS_PER_SEGMENT
     )
 
-/** The characters that a URL holds percent-encoded; a `%` that encodes one stays. */
 const ENCODED_IN_A_URL = /%(?![\dA-Fa-f]{2})|["<>^`{}]|[^\u0021-\u007E]/gu
 
 /**

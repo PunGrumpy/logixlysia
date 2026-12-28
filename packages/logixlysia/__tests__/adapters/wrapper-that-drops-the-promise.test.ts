@@ -7,7 +7,6 @@ import { waitFor } from '../_helpers/wait-for'
 import { stubFetch } from './helpers'
 import type { StubResponse } from './helpers'
 
-/** Transports of a user's own around an adapter. The types allow each. */
 const WRAPPERS: Record<string, (adapter: Transport) => Transport> = {
   'drops what log() returned': adapter => ({
     ...adapter,

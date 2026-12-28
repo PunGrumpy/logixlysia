@@ -215,7 +215,6 @@ export const createWsHandlerWrapper = (
     ContextKey,
     Readonly<Record<string, unknown>>
   >()
-  // One for each path, and per plugin: they lead back to the app.
   const requests = new Map<string, Request>()
 
   const requestFor = (path: string): Request => {

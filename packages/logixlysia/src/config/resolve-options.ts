@@ -82,7 +82,6 @@ const validateLogRotation = ({ logRotation }: LogixlysiaConfig): void => {
     })
   }
 
-  // A warning, not an error: an app with such a config starts today.
   const { compress, interval, maxFiles, maxSize } = logRotation
   if (
     maxSize === undefined &&
@@ -99,7 +98,6 @@ const isGlobList = (value: unknown): value is string[] =>
   Array.isArray(value) &&
   value.every(entry => typeof entry === 'string' && entry.length > 0)
 
-/** How a glob starts that can match a path. */
 const PATH_START_REGEX = /^[/*?]/u
 
 const checkGlobs = (name: string, globs: readonly string[]): void => {
@@ -511,7 +509,6 @@ const OFF_WHEN_FALSE = new Set([
   'sampling.tail'
 ])
 
-/** Options in an object that count a `null` as unset; in any other it throws. */
 const UNSET_WHEN_NULL = new Set([
   'logFilter.accessLine',
   'logRotation.compress',

@@ -13,7 +13,6 @@ import { happens, mono, picks, Rng } from './sim'
 
 type Row = Record<string, unknown>
 
-/** In an endpoint URL and in a vendor's error body: no hook may see either. */
 export const URL_SECRET = 'cnryendpoint'
 
 const MAX_RETRY_DELAY_MS = 30_000
@@ -36,7 +35,6 @@ const otlpRows = (body: string): unknown[] =>
 
 interface Kind {
   make: (options: Row) => Transport
-  /** Answers that say part of a batch was refused, and how many entries. */
   partial?: (count: number) => { body: string; status: number }
   rows: (body: string) => unknown[]
 }
@@ -147,10 +145,8 @@ export type Mood = (typeof MOODS)[number]
 interface Answer {
   body?: string
   headers?: Record<string, string>
-  /** Rows of a partial success that it did not take. */
   refused?: number
   status: number | 'hang' | 'reset'
-  /** Whether the vendor kept the batch, whatever it then answers. */
   stores: boolean
 }
 
@@ -168,25 +164,17 @@ export interface VendorOptions {
 type Report = (invariant: string, detail: string) => void
 
 export interface Vendor {
-  /** Entries by key: how often stored, acknowledged and left in doubt. */
   acked: Map<string, number>
-  /** The scheduler's step at which each entry first arrived. */
   arrived: Map<string, number>
-  /** Times a batch was sent on although a hold was on is judged by this. */
   callers: number
   dropped: Record<string, number>
-  /** Entries of requests that failed, by key. */
   failed: Set<string>
-  /** Each drop for want of room: its step, and how many lines there were. */
   fulls: { logged: number; step: number }[]
   kind: string
   mood: Mood
-  /** Requests with no end yet, by the order they were sent. */
   open: Set<number>
   options: VendorOptions
-  /** How many lines the app that uses it has logged. */
   logged: () => number
-  /** Entries whose request was answered with a redirect, which is final. */
   redirected: string[]
   rejected: number
   sawSplit: boolean
@@ -250,7 +238,6 @@ interface Arrival {
   signal: AbortSignal | undefined
 }
 
-/** What the vendor does with a request that reached it. */
 const accept = (vendor: Vendor, rng: Rng, { body, keys }: Arrival): Answer => {
   const drawn = answerFor(vendor, rng, keys.length)
   const partial = KINDS[vendor.kind]?.partial
@@ -299,7 +286,6 @@ const checkHold = (report: Report, vendor: Vendor, keys: string[]): void => {
   }
 }
 
-/** The vendor's own view of one request, from its arrival to its answer. */
 const serve = async (
   vendor: Vendor,
   rng: Rng,
@@ -371,7 +357,6 @@ const holdOf = (vendor: Vendor): Hold => {
   return hold
 }
 
-/** A Retry-After holds the queue when it ends a batch: too long, or the last try. */
 const noteHold = (vendor: Vendor, answer: Answer, keys: string[]): void => {
   const header = answer.headers?.['retry-after']
   if (header === undefined || keys.length === 0) {

@@ -1,8 +1,3 @@
-/**
- * Runs a shell command on a pseudo-terminal and returns what the terminal
- * showed. The child gets only `env`, so nothing the test runner exports
- * decides whether there are colors.
- */
 export const runOnTerminal = async (
   command: string,
   env: Record<string, string>

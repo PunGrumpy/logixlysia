@@ -1,24 +1,12 @@
-/**
- * One process on virtual time, where the seed picks what happens next.
- *
- * Whatever the outside world decides the moment of (a vendor's answer, a disk
- * operation, a client's next move) is an event that waits in `events`. Timers
- * keep their own order, as in a real event loop, and immediates keep theirs.
- * Each turn the seed takes one of all events, the first timer or the first
- * immediate, so any order a real machine could produce can come up.
- */
 export const DAY = 86_400_000
 const EPOCH = Date.UTC(2026, 0, 1)
-/** Turns of the real event loop after which nothing of ours still runs. */
 const QUIET_TURNS = 3
 const MAX_STEPS = 60_000
 const MAX_DELAY = 2_147_483_647
-/** How long the outside world can keep anyone waiting for one event. */
 const SLOWEST_MS = 3000
 /** When Elysia drops what it read from handlers' sources. */
 const ELYSIA_CACHE_MS = 295_000
 const NANOS = 1_000_000n
-/** Digits of the monotonic clock at the start of a play. */
 const FIRST_DIGITS = 15
 const LEHMER_PRIME = 2_147_483_647
 const LEHMER_FACTOR = 48_271
@@ -67,12 +55,9 @@ const state = {
   mono: 0,
   nanos: 0n,
   nextId: 1,
-  /** Share of turns that ignore the priorities. */
   noise: 0,
-  /** Share of events that take time; with none, much happens in one tick. */
   pace: 0,
   plays: 0,
-  /** What the app draws from, so that it cannot shift the order of events. */
   random: new Rng(0),
   rng: new Rng(0),
   skew: 0,
@@ -82,10 +67,8 @@ const state = {
 }
 
 export const mono = (): number => state.mono
-/** How many picks were made: what shares one ran without a pause. */
 export const picks = (): number => state.steps
 const wall = (): number => EPOCH + state.mono + state.skew
-/** Moves the wall clock alone, as an NTP step does. */
 export const skewClock = (ms: number): void => {
   state.skew += ms
 }
@@ -95,7 +78,6 @@ const ready = (run: () => void): Ready => ({
   run
 })
 
-/** Resolves when the seed says so: the outside world has answered. */
 export const happens = (): Promise<void> => {
   const { promise, resolve }: PromiseWithResolvers<void> =
     Promise.withResolvers()
@@ -103,7 +85,6 @@ export const happens = (): Promise<void> => {
   return promise
 }
 
-/** Resolves once no event, immediate or timer is left. */
 export const quiet = (): Promise<void> => {
   const { promise, resolve }: PromiseWithResolvers<void> =
     Promise.withResolvers()
@@ -164,7 +145,6 @@ const highest = (choices: Ready[]): Ready | undefined => {
   return best
 }
 
-/** Runs the one thing the seed picks; `false` when nothing is left. */
 const step = (): boolean => {
   const { events, rng } = state
   const timer = firstTimer()
@@ -173,15 +153,13 @@ const step = (): boolean => {
   if (immediate) {
     choices.push(immediate)
   }
-  // Events are in the order they began, so the first has waited longest. An
-  // event loop never sleeps until a timer while an immediate is left.
+  // An event loop never sleeps until a timer while an immediate is left.
   const latest = immediate
     ? state.mono
     : (events[0]?.since ?? Number.MAX_VALUE) + SLOWEST_MS
   if (timer && timer.at <= latest) {
     choices.push(timer)
   }
-  // Priorities starve some events for long, which a fair pick never does.
   const chosen = rng.chance(state.noise) ? rng.pick(choices) : highest(choices)
   if (chosen === undefined) {
     return false
@@ -193,7 +171,6 @@ const step = (): boolean => {
     take(state.immediates, immediate)
   } else {
     take(events, chosen as Event)
-    // Never past a timer that is due: time an event took cannot hide it.
     const elapsed = rng.chance(state.pace) ? rng.int(1, 40) : 0
     const due = timer ? Math.max(timer.at, state.mono) : Number.MAX_VALUE
     state.mono = Math.min(state.mono + elapsed, due)
@@ -203,7 +180,6 @@ const step = (): boolean => {
   return true
 }
 
-/** Runs `work` to its end, one pick at a time. */
 export const drive = (work: Promise<void>): Promise<void> => {
   const { promise, reject, resolve }: PromiseWithResolvers<void> =
     Promise.withResolvers()
@@ -259,12 +235,10 @@ const VirtualDate = new Proxy(RealDate, {
 }) as DateConstructor
 
 const hrtime = (): bigint => {
-  // Never the same twice: a rotated file is named after it.
   state.ticks += 1n
   return state.nanos + state.ticks + BigInt(state.mono) * NANOS
 }
 
-/** Puts the monotonic clock `ticks` before it gains a digit. */
 export const nearNextDigit = (ticks: number): void => {
   const next = 10n ** BigInt(FIRST_DIGITS)
   if (hrtime() < next - BigInt(ticks)) {
@@ -279,7 +253,6 @@ const uuid = (): string => {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20)}`
 }
 
-/** Has to run before anything from `src` is imported. */
 export const installClock = (): void => {
   Object.assign(globalThis, {
     Date: VirtualDate,
@@ -307,7 +280,6 @@ export const installClock = (): void => {
   process.hrtime.bigint = hrtime
 }
 
-/** Starts a play: its own random stream and an empty clock, days later. */
 export const resetClock = (seed: number): void => {
   state.plays += 1
   state.mono = state.plays * 10 * DAY

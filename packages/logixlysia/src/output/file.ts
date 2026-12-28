@@ -19,7 +19,6 @@ const reportRotationError = createErrorReporter(
 
 interface LogToFileInput extends LogToTransportsInput {
   filePath: string
-  /** The JSON line of the record, when the console prints it too. */
   jsonLine?: string
 }
 

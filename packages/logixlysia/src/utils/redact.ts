@@ -193,7 +193,6 @@ interface KeyName {
   isTraceId: boolean
   isTraceparent: boolean
   isVersion: boolean
-  /** Of the last part of a joined key, and else the same as `forms`. */
   leafForms: readonly [string, string]
 }
 
@@ -271,7 +270,6 @@ const readListedKeys = (keys: readonly string[]): ListedKeys => {
   return listed
 }
 
-/** Whether the caller's `redactKeys` hold a name or its last part, built in or not. */
 const isListed = (name: KeyName, extraKeys?: readonly string[]): boolean => {
   if (extraKeys === undefined || extraKeys.length === 0) {
     return false
@@ -1536,8 +1534,7 @@ type Place = 'context' | 'error' | 'line'
 const CONTEXT_ERROR_KEYS: ReadonlySet<string> = new Set(['err', 'error'])
 /**
  * `errors` is what an AggregateError holds, and `value` a thrown value that is
- * not an error, written out. `fix` is left out: it is advice, and can show how
- * to write a pair.
+ * not an error, written out.
  */
 const ERROR_TEXT_KEYS: ReadonlySet<string> = new Set([
   'cause',
@@ -1606,7 +1603,6 @@ const FRAMES_START = '\n    at '
 const NAME_END = ': '
 /** A message such as `=abc` can be the value of the name before it. */
 const PAIR_VALUE_REGEX = /^\s*=/u
-/** Frames with nothing to mask. */
 const cleanFrames = new Set<string>()
 const MAX_CLEAN_FRAMES = 256
 const MAX_CLEAN_LENGTH = 8192
@@ -1639,21 +1635,16 @@ const redactFrames = (frames: string, rules?: RedactRules): string => {
   return redacted
 }
 
-/** Whether JSON has a text or a number for `value`, though the walk keeps it an object. */
 const isWrittenAsText = (value: object): boolean =>
   value instanceof URL || unboxPrimitive(value) !== undefined
 
-/** The data of a line and its context. A flat one, the most common, has no other object. */
 const MAX_UNCHECKED_OBJECTS = 2
 
 /** One `redact` call: what is open on the way down, and the error messages read so far. */
 class Walk {
-  /** Made for the first object past `MAX_UNCHECKED_OBJECTS`: most lines have none. */
   #budget: LineBudget | undefined
   #objects = 0
-  /** The length of the texts read before there is a budget. */
   #uncounted = 0
-  /** Made for the first error text: most lines have none. */
   #messages: Map<string, string> | undefined
   readonly #open: object[] = []
   readonly #rules: RedactRules | undefined
@@ -1818,7 +1809,6 @@ class Walk {
     if (typeof toJSON === 'function') {
       const plain = callToJson(value)
       if (plain !== value) {
-        // An id is written as text, and each time.
         if (typeof plain !== 'object' || plain === null) {
           this.#budget?.forget(value)
         }

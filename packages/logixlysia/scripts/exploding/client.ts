@@ -1,6 +1,4 @@
-// Sends rounds of failing requests at once, each on a connection of its own.
 // Plain sockets, because `fetch` costs more CPU than the server under test.
-// argv: <port> <rounds that are not measured> <rounds that are>
 import { CONCURRENCY, KINDS, times } from './plan'
 import type { ClientReport } from './plan'
 

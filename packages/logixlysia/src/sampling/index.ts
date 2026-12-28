@@ -41,8 +41,7 @@ export interface SamplingRuntime {
   /**
    * Marks a request as one that will reach {@link SamplingRuntime.finalize} and
    * fixes its head-sampling roll, so every record it emits is kept or dropped
-   * together. One that only `mayOpen` gets its records held for the tail
-   * verdict, and `begin` then takes over the roll of the last of them.
+   * together.
    */
   begin: (key: object, mayOpen?: boolean) => void
   /** Holds a head-dropped record, up to `maxBufferedPerRequest`. */

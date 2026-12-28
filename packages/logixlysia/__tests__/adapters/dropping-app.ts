@@ -10,7 +10,6 @@ import { sleep } from '../_helpers/sleep'
 
 type Hook = () => unknown
 
-/** When a hook logs. */
 const WHENS = {
   'after an await': (log: Hook) => async () => {
     await Promise.resolve()
@@ -50,7 +49,6 @@ const down = (): never => {
   throw new Error('down')
 }
 
-/** Sinks that in the end lose each line of the app, and call `hook` for it. */
 const LOSSES = {
   'the onDropped of a full adapter': fullAdapter,
   'the onDropped of a full adapter behind a model that answers at once': (
@@ -114,10 +112,6 @@ export const HOOKS_THAT_LOG: HookThatLogs[] = (
   Object.keys(LOSSES) as Loss[]
 ).flatMap(loss => (Object.keys(WHENS) as When[]).map(when => ({ loss, when })))
 
-/**
- * An app with one sink that loses its lines and a hook that logs each loss.
- * After `enough` calls the hook logs no more, so that a loop ends.
- */
 export const createDroppingApp = (
   { loss, when }: HookThatLogs,
   enough = Number.POSITIVE_INFINITY
@@ -148,7 +142,6 @@ export const createDroppingApp = (
     }
   }
   return {
-    /** Serves `requests`, and returns how often the hook ran for them. */
     callsAfter: async (requests: number): Promise<number> => {
       const before = calls
       await serve(requests)

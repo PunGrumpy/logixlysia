@@ -9,7 +9,6 @@ import { layouts } from '../_helpers/layouts'
 
 const failure = (): Error => new Error('db is down')
 
-/** An error that makes its own response, as Elysia lets one do. */
 const answering = (code: number, fields?: object): Error =>
   Object.assign(failure(), fields, {
     toResponse: () => new Response(null, { status: code })
@@ -45,7 +44,6 @@ interface Seen {
   set: { status?: number | string }
 }
 
-/** A hook that gives an answer in the place of a returned error. */
 const inPlace =
   (answer: (seen: Seen) => unknown) =>
   (seen: Seen): unknown =>
@@ -53,7 +51,6 @@ const inPlace =
       ? answer(seen)
       : undefined
 
-/** Hooks that run after those of the plugin. */
 const laterHooks = {
   '/after-200': { afterHandle: inPlace(() => ({ error: 'soft' })) },
   '/after-409': {

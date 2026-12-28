@@ -7,49 +7,41 @@ import { spyConsole } from '../_helpers/console'
 import { seededRandom } from '../_helpers/seeded'
 import type { Seeded } from '../_helpers/seeded'
 
-/** How long a line gets before it leaves a repeat out. */
 const FREE_LENGTH = 16_384
-/** What it reads of a graph in that part, over all its passes. */
 const FREE_READS = 8000
 const SEEDS = 200
 
 type Config = NonNullable<Options['config']>
 
-/** For each object of a graph, the objects it refers to. */
 type Edges = readonly (readonly number[])[]
 
 const upTo = (count: number): number[] =>
   Array.from({ length: count }, (_, index) => index)
 
 const FAMILIES: Record<string, (random: Seeded) => Edges> = {
-  /** Every level holds the next one twice. */
   doubled: random => {
     const levels = 12 + random.upTo(20)
     return upTo(levels).map(level =>
       level + 1 < levels ? [level + 1, level + 1] : []
     )
   },
-  /** Many to many, as an ORM loads it: users have roles, and roles have users. */
   roles: random => {
     const users = 2 + random.upTo(8)
     const all = upTo(users * 2)
     return all.map(from => all.filter(to => to < users !== from < users))
   },
-  /** Any object can refer to any other, itself too. */
   scattered: random => {
     const count = 2 + random.upTo(30)
     return upTo(count).map(() =>
       upTo(random.upTo(8)).map(() => random.upTo(count))
     )
   },
-  /** Each person lists the others of the team. */
   team: random => {
     const all = upTo(3 + random.upTo(15))
     return all.map(from => all.filter(to => to !== from))
   }
 }
 
-/** How an object holds the ones it refers to. */
 const HOLDERS: Record<string, (links: object[]) => object> = {
   error: links => Object.assign(new Error('linked'), { links }),
   fields: links =>
@@ -60,9 +52,7 @@ const HOLDERS: Record<string, (links: object[]) => object> = {
 }
 
 interface Graph {
-  /** The most characters it takes to write each object once. */
   ownLength: number
-  /** The most reads of its properties, `FREE_READS` aside. */
   ownReads: number
   nodes: object[]
   reads: number
@@ -72,10 +62,6 @@ interface Graph {
 const isReadTooOften = (graph: Graph): boolean =>
   graph.reads > FREE_READS + graph.ownReads
 
-/**
- * Builds the objects of `edges`, each with fields that count their reads. One
- * read too often has no links any more, so that a walk without a bound ends.
- */
 const buildGraph = (
   edges: Edges,
   holder: (links: object[]) => object,
@@ -129,7 +115,6 @@ describe('a value whose objects refer to each other', () => {
     captured.restore()
   })
 
-  /** The line of each of `contexts`, all logged in one request. */
   const logLines = async (
     contexts: Record<string, unknown>[],
     config: Config
@@ -180,7 +165,6 @@ describe('a value whose objects refer to each other', () => {
           HOLDERS[holder] as (links: object[]) => object,
           hasToJson
         )
-        // Each object is a field of the context, or only the first one is.
         const isSpread = random.upTo(3) === 0
         return { graph, name: { family, hasToJson, holder, isSpread, seed } }
       })
@@ -387,7 +371,6 @@ describe('a value whose objects refer to each other', () => {
       person.peers = team.filter(other => other !== person)
     }
     await logLines([{ team }], { autoRedact: true, consoleFormat: 'json' })
-    // The free part of the line has some of them more than once.
     expect(calls).toBeWithin(team.length, team.length + 1000)
   })
 
@@ -426,7 +409,6 @@ describe('a value whose objects refer to each other', () => {
         return { id, name: 'Ada' }
       }
     }))
-    // Plain JSON has no BigInt.
     const [line = ''] = await logLines([{ rows, total: 1n }], {
       consoleFormat: 'json'
     })

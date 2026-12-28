@@ -413,11 +413,6 @@ export const withRedaction = (
   let tail: Promise<void> = Promise.resolve()
   const deliveries = new Set<Promise<void>>()
 
-  /**
-   * Whether a hook of this wrapper logged the record at hand. Losing it calls
-   * none of them again. It holds after the model too, because the work on a
-   * record runs in the async context of its `log()`.
-   */
   const isHookLine = (): boolean => isLoggedBy(onDropped) || isLoggedBy(onError)
 
   /** Each kind of failure is printed at most once every five seconds. */

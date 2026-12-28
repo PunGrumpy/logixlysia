@@ -47,7 +47,6 @@ const shrink = async (plan: Plan, invariant?: string): Promise<Plan> => {
   return best.ops.length < plan.ops.length ? shrink(best, invariant) : best
 }
 
-// A run that stops before its last line has not passed.
 process.exitCode = 1
 let failed = 0
 const judge = async (seed: number): Promise<void> => {

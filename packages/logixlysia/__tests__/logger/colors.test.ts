@@ -6,12 +6,10 @@ import { createLogger } from '../../src/logger'
 import { spyConsole } from '../_helpers/console'
 import { createMockRequest } from '../_helpers/request'
 
-// Loaded as the logger loads it, so the levels set below are the ones it reads.
 const { chalkStderr, default: chalk } = createRequire(import.meta.url)(
   'chalk'
 ) as Record<'chalkStderr' | 'default', typeof chalkModule>
 
-// The console prints warnings and errors on stderr and the rest on stdout.
 const consoles = [
   { colors: chalk, stream: process.stdout },
   { colors: chalkStderr, stream: process.stderr }

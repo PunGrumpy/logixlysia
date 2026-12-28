@@ -37,16 +37,13 @@ export const checkText = (
   }
 }
 
-/** The run a key belongs to. */
 const idOf = (key: string): number => Number(/\d+/u.exec(key)?.[0])
 
-/** What a sink that apps share holds of one of them. */
 export const ownOf = (app: App, got: Got[]): Got[] => {
   const own = new Set(app.runs.map(({ id }) => id))
   return got.filter(({ key }) => own.has(idOf(key)))
 }
 
-/** A line whose last context a race decides is known by its run alone. */
 const looseKey = (key: string, loose: ReadonlySet<number>): string =>
   key.startsWith('c') && loose.has(idOf(key)) ? `c${idOf(key)}` : key
 
@@ -99,7 +96,6 @@ const checkRecord = (
   }
 }
 
-/** Compares what a sink got with what the app logged, line by line. */
 export const checkSink = (
   report: Report,
   where: string,
@@ -144,7 +140,6 @@ export const checkSink = (
   }
   const left = [...waiting.values()].flat()
   if (where.endsWith('memory')) {
-    // It says how each roll fell, which the other sinks then have to follow.
     for (const { line, run } of left.filter(
       one => one.line.visible === 'maybe'
     )) {
@@ -158,7 +153,6 @@ export const checkSink = (
   const missing = left
     .filter(({ line }) => line.visible === 'yes' && !isElsewhere(line))
     .map(({ line }) => line.key)
-  // What a file misses is weighed against what was reported, by its caller.
   if (missing.length > 0 && !where.startsWith('file')) {
     report(
       'lost-line',
@@ -170,7 +164,6 @@ export const checkSink = (
 
 const RANKS = ['DEBUG', 'INFO', 'WARNING', 'ERROR']
 
-/** Plays each drop of a full queue again: the oldest of the quietest goes. */
 const checkPriority = (report: Report, vendor: Vendor, app: App): void => {
   const { arrived, fulls, kind, options } = vendor
   const least = RANKS.indexOf(options.minLevel ?? 'DEBUG')
@@ -183,7 +176,6 @@ const checkPriority = (report: Report, vendor: Vendor, app: App): void => {
       ({ at, key }) => at < logged && !victims.has(key)
     )
     if (known.some(({ key }) => arrived.get(key) === step)) {
-      // Taken in the same turn, before or after the drop.
       return
     }
     const added = known.pop()
@@ -209,7 +201,6 @@ interface Balance {
   lost: string[]
 }
 
-/** Whether the counts of a queue are what became of its entries. */
 const checkCounts = (
   report: Report,
   vendor: Vendor,
@@ -241,7 +232,6 @@ const checkCounts = (
   }
 }
 
-/** Every entry is stored, or reported as dropped, and stored twice only in doubt. */
 export const checkVendor = (
   report: Report,
   vendor: Vendor,
@@ -272,7 +262,6 @@ export const checkVendor = (
       `${kind} lost entries silently: ${facts}, first ${lost[0]}`
     )
   }
-  // A split counts the whole batch, and issues have a queue of their own.
   if (!vendor.sawSplit && kind !== 'sentry') {
     checkCounts(report, vendor, { facts, handed, lost }, apps)
   }
@@ -291,16 +280,13 @@ const isWhole = (line: string): boolean => {
   }
 }
 
-/** What an earlier process logged. */
 export const OLD = 'old '
 
-/** Every line of a log and of its archives; a torn one has no key. */
 const contentOf = (name: string): Buffer => {
   const data = disk.files.get(name)?.data ?? Buffer.alloc(0)
   return name.endsWith('.gz') ? gunzipSync(data) : data
 }
 
-/** Bytes that were in a file when its last line was written. */
 const sizeBeforeLast = (name: string): number =>
   contentOf(name).subarray(0, -1).lastIndexOf('\n') + 1
 
@@ -321,7 +307,6 @@ const readBack = (report: Report, names: string[]): Got[] =>
       }))
   })
 
-/** Which archives `maxFiles` left, against the order they were made in. */
 const checkArchives = (
   report: Report,
   renamed: string[],
@@ -347,7 +332,6 @@ const checkArchives = (
   }
 }
 
-/** Reads every log file back and compares it with what its apps logged. */
 const checkOneFile = (
   report: Report,
   live: string,
@@ -371,7 +355,6 @@ const checkOneFile = (
     .flatMap(app => app.errors)
     .filter(
       ({ error, sink }) =>
-        // A handle that fails to close is reported too, and loses no line.
         sink === 'file' && !String(error).includes('simulated close failure')
     ).length
   const limits = rotations.flatMap(one => one?.maxFiles ?? [])

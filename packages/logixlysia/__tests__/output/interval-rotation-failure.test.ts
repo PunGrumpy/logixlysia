@@ -24,10 +24,8 @@ afterEach(async () => {
   await removeTempDir(dir)
 })
 
-/** An app that rotates its log each hour, and the reports it gets. */
 const hourlyApp = (): {
   reports: string[]
-  /** Sends `count` requests one after another, each written on its own. */
   send: (count: number) => Promise<void>
 } => {
   const reports: string[] = []

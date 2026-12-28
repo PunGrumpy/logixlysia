@@ -22,7 +22,6 @@ const memoryPlugin = (config: Options['config'] = {}) => {
   return { failures, memory, plugin }
 }
 
-/** Opens a socket, sends the messages, closes it, and waits for its lines. */
 const talk = async (app: Elysia, messages: string[]): Promise<void> => {
   app.listen(0)
   const socket = new WebSocket(`ws://localhost:${app.server?.port}/chat`)
@@ -83,7 +82,6 @@ test
       'ERROR WS /chat - no database',
       'ERROR WS /chat - close failed'
     ])
-    // The upgrade itself did not fail.
     const upgrades = memory.records.filter(({ method }) => method === 'GET')
     expect(upgrades.map(({ level }) => level)).toEqual(['INFO'])
   }

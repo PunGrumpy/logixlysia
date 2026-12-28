@@ -289,7 +289,6 @@ export class FileSink {
     const handle = await fs.open(this.filePath, 'a', logFileMode)
     try {
       const { birthtimeMs, size } = await handle.stat()
-      // The next try waits for as long as if the last one had worked.
       this.bytesWritten = this.rotationFailed ? 0 : size
       this.openedAt = resolveOpenedAt(
         this.rotationFailed ? undefined : birthtimeMs,

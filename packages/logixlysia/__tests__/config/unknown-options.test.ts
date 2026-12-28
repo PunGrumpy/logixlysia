@@ -5,7 +5,6 @@ import type { Options } from '../../src/interfaces'
 import { spyConsole } from '../_helpers/console'
 import { seededRandom } from '../_helpers/seeded'
 
-/** The warnings of an app that starts with `options` and answers two requests. */
 const warningsFrom = async (options: unknown): Promise<string[]> => {
   const { restore, spies } = spyConsole()
   try {
@@ -23,7 +22,6 @@ const warningsFrom = async (options: unknown): Promise<string[]> => {
   }
 }
 
-/** Every option the configuration page documents, with a value it accepts. */
 const EVERY_OPTION = {
   config: {
     autoRedact: true,
@@ -81,12 +79,10 @@ const EVERY_OPTION = {
   preset: 'dev'
 }
 
-/** The path of every name in `options`, such as `config.logRotation.maxSize`. */
 const pathsOf = (options: object, prefix = ''): string[] =>
   Object.entries(options).flatMap(([name, value]) => {
     const path = `${prefix}${name}`
     const isPlain = Object.getPrototypeOf(value) === Object.prototype
-    // pino checks its own options, and a level in `head` already throws.
     return isPlain && !['config.pino', 'config.sampling.head'].includes(path)
       ? [path, ...pathsOf(value, `${path}.`)]
       : [path]
@@ -102,7 +98,6 @@ const optionAt = (path: string, value: unknown): object => {
 
 const LETTERS = [...'abcdefghijklmnopqrstuvwxyz']
 
-/** One slip of a finger: a letter doubled, lost, replaced or in the wrong case. */
 const misspell = (name: string, seed: number): string => {
   const { pick, upTo } = seededRandom(seed)
   const at = 1 + upTo(name.length - 1)
@@ -206,7 +201,6 @@ describe('options that are not an object', () => {
     }
   })
 
-  // What `isProd && { … }` and a config file give for no config.
   test.each([undefined, null, false])(
     'starts with config %p as without one',
     async config => {

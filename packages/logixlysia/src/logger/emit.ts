@@ -39,7 +39,6 @@ export interface Sinks {
   needsUrlParts: boolean
   pathFilter?: PathFilter
   redaction?: Redaction
-  /** The console and the file both write the JSON line of a record. */
   sharesJsonLine: boolean
 }
 
@@ -203,7 +202,6 @@ const writeRecord = (input: EmitInput): void => {
   if (sinks.hasTransports) {
     logToTransports({ data, level, options, precomputed, request, store })
   }
-  // Made once, because a value can read differently the next time.
   const jsonLine = sinks.sharesJsonLine
     ? formatJsonLine(level, data, request, precomputed, options)
     : undefined
@@ -231,7 +229,6 @@ const writeRecord = (input: EmitInput): void => {
   }
 }
 
-/** For a line that the `onError` hook logs: stderr gets the failures of its sinks. */
 const withoutHook = (input: EmitInput): EmitInput => {
   const config = { ...input.options.config, onError: undefined }
   const file = input.sinks.file && fileOptions(config)

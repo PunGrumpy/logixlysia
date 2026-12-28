@@ -178,8 +178,7 @@ const fieldsText = (meta: Record<string, unknown>): string => {
   }
   const fields: string[] = []
   const budget = new LineBudget()
-  // Each field is written on its own, so one that fails costs no other. Once
-  // they are long, a field leaves out what the ones before it hold.
+  // Each field is written on its own, so one that fails costs no other.
   for (const [key, value] of Object.entries(meta)) {
     const text = budget.isSpent
       ? stringifyRest(value, budget)
@@ -312,7 +311,6 @@ export interface PostWithRetryInput extends BackendAnswers {
   retries: number
   /** Aborts the request in flight and ends the retries; an abort is not retried. */
   signal?: AbortSignal
-  /** Waits out the delay before a retry. */
   sleep: (ms: number) => Promise<void>
   timeout: number
   url: string
@@ -590,7 +588,6 @@ interface Batch {
   count: number
   /** Set once: an answer that lands after a close gave it up is not counted. */
   ended: boolean
-  /** How many of them `onDropped` did not log itself. */
   fromOthers: number
   /** `holdsBegun` when its latest request started. */
   holdsSeen: number
@@ -827,13 +824,7 @@ export const createBatchQueue = (input: {
   let holdsBegun = 0
   /** Whether the last batch to end was lost. */
   let failing = false
-  /**
-   * Whether entries were lost since a request last delivered what others than
-   * `onDropped` logged. Only then does `push` look for lines of the hook, so
-   * that a queue that loses nothing does not pay for it.
-   */
   let losing = false
-  /** Entries that `onDropped` logged. Losing one must not call it again. */
   const hookLines = new WeakSet<LogEntry>()
 
   const onHold = (): boolean => performance.now() < heldUntil
@@ -844,8 +835,6 @@ export const createBatchQueue = (input: {
   const isDue = (): boolean =>
     taken < dueBefore || buffer.length >= maxBatchSize
 
-  // A line of `onDropped` can start the timer or the request that ends here.
-  // What `onError` then logs is not a line of `onDropped`.
   const onError =
     input.onError &&
     ((error: unknown) =>
@@ -978,8 +967,6 @@ export const createBatchQueue = (input: {
       }
       batch.ended = true
       failing = false
-      // A request with only the hook's own lines leaves it as it is: the hook
-      // may have more to log, and a loop needs no line of anyone else.
       losing &&= batch.fromOthers === 0
       // A request already on the wire when the hold began says nothing
       // about the backend's answer to a request sent after it.

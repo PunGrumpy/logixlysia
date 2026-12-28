@@ -4,8 +4,6 @@ import { Rng } from './sim'
 import { KINDS, MOODS } from './vendor'
 import type { Mood, VendorOptions } from './vendor'
 
-/** Everything a seed does, as plain data: what is printed is what is played. */
-
 const LEVELS: readonly LogLevel[] = ['DEBUG', 'INFO', 'WARNING', 'ERROR']
 
 export const ENDS = [
@@ -35,21 +33,17 @@ export interface Step {
 }
 
 export interface Visit {
-  /** Aborts after this many chunks, or before the answer at -1. */
   abortAt?: number
-  /** What the stream does after its chunks. */
   chunks: number
   discard: boolean
   end: End
   head: boolean
   hidden: boolean
   op: 'visit'
-  /** Handles the same `Request` this many times. */
   repeat: number
   route: 'body' | 'none' | 'quiet' | 'r' | 'skip'
   steps: Step[]
   thrown?: string
-  /** Merges the field the tail rule keeps a request for. */
   vip: boolean
 }
 
@@ -81,9 +75,7 @@ export interface AppPlan {
     maxSize: number
   }
   sampling?: { rate: number; tail: boolean }
-  /** No `onError`, and a console whose `error` throws. */
   silent: boolean
-  /** One transport whose calls never end. */
   stuck: boolean
   storage: boolean
   vendors: number[]
@@ -94,9 +86,7 @@ export interface Plan {
   diskFails: boolean
   end: 'close' | 'drain' | 'flush' | 'frozen'
   hooksFail: boolean
-  /** What the log file already holds when the process starts. */
   old: 'nothing' | 'torn' | 'whole'
-  /** The second app writes the first one's log file, through a symlink. */
   oneFile: boolean
   ops: Op[]
   seed: number
@@ -230,7 +220,6 @@ const opFor = (rng: Rng, plan: Plan, frozen: boolean): Op => {
   }
   if (roll < 0.95 && plan.diskFails) {
     const fault = rng.pick(FAULTS)
-    // For a full disk, the bytes that still fit.
     const times = fault === 'full' ? rng.int(1, 900) : rng.int(1, 2)
     return { ...base, fault, op: 'disk', times }
   }
@@ -287,7 +276,6 @@ export const planFor = (seed: number): Plan => {
       kind,
       mood: rng.chance(0.5) ? ('healthy' as const) : rng.pick(MOODS),
       options: {
-        // Only what `waitUntil` was handed may send for a frozen function.
         flushIntervalMs: frozen ? 2_000_000_000 : rng.pick([0, 10, 500, 2000]),
         maxBatchSize,
         maxConcurrentRequests: rng.pick([1, 1, 2, 4]),
@@ -304,7 +292,6 @@ export const planFor = (seed: number): Plan => {
   )
   const plan: Plan = {
     apps,
-    // A silent app has nobody to tell of a line it could not write.
     diskFails: rng.chance(0.6) && !apps.some(({ silent }) => silent),
     end,
     hooksFail: rng.chance(0.15),

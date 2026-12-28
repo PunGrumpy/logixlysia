@@ -2,10 +2,8 @@ import { parseArgs } from 'node:util'
 import { planFor } from './plan'
 import type { Op, Plan } from './plan'
 
-/** What adapters read by themselves. */
 const VENDOR_VARIABLES =
   /^(?:AXIOM|BETTER|CLICKHOUSE|DD_|FORCE_|HYPERDX|LOGIXLYSIA|LOKI|NO_COLOR|OTEL|POSTHOG|SENTRY|VERCEL)/u
-/** A play takes milliseconds, so a worker silent for this long hangs. */
 const HUNG_MS = 120_000
 
 const print = console.log.bind(console)
@@ -32,7 +30,6 @@ const parse = () => {
   }
 }
 const values = parse()
-/** How a child process is started, with what it has to know. */
 const self = [process.execPath, import.meta.path]
 const count = (text: string | undefined): number => {
   const value = Number(text)
@@ -68,7 +65,6 @@ const loadPlayer = async () => {
   return playPlan
 }
 
-/** Every plan that is this one without some operations, or without one step. */
 const smallerThan = (plan: Plan): Plan[] => {
   const { ops } = plan
   const plans: Plan[] = []
@@ -91,10 +87,6 @@ const smallerThan = (plan: Plan): Plan[] => {
   return plans
 }
 
-/**
- * The place of the first plan that breaks `invariant`, or -1. In a process of
- * its own, because a play that fails can leave work behind.
- */
 const firstBroken = async (
   plans: Plan[],
   invariant: string
@@ -127,7 +119,6 @@ const findBroken = async (): Promise<never> => {
   return process.exit(0)
 }
 
-/** Takes things out of a plan for as long as it still breaks `invariant`. */
 const shrink = async (plan: Plan, invariant: string): Promise<Plan> => {
   const plans = smallerThan(plan)
   const smaller = plans[await firstBroken(plans, invariant)]
@@ -164,7 +155,6 @@ const replay = async (seed: number): Promise<never> => {
   return summary(1, first ? 1 : 0)
 }
 
-/** Plays every `step`th seed, up to one that fails, and tells the parent. */
 const work = async (first: number, last: number, step: number) => {
   const play = await loadPlayer()
   const playFrom = async (seed: number): Promise<void> => {
@@ -185,7 +175,6 @@ interface Tally {
   ran: number
 }
 
-/** One worker's share of the seeds; after a failure a new worker goes on. */
 const supervise = async (
   tally: Tally,
   first: number,
@@ -231,7 +220,6 @@ const supervise = async (
   }
   clearTimeout(timer)
   const code = await child.exited
-  // A worker that never got to its seed would be started again for ever.
   if (code !== 0 || next === first) {
     const stderr = await errors
     const text = stderr.replaceAll(/\s+/gu, ' ').slice(-600)

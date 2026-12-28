@@ -44,7 +44,6 @@ export const cutTo = (text: string, length: number): string => {
 }
 
 export const sanitizeLogText = (value: unknown, maxLength = 2048): string => {
-  // No object is left out of the part that is kept.
   const text = toText(value, maxLength)
   // One unit past the limit lets `cutTo` see a surrogate pair at the cut.
   let out = text.slice(0, maxLength + 1)

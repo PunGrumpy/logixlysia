@@ -7,7 +7,6 @@ import type { MemoryRecord } from '../../src/testing'
 
 const request = (id: number): Request => new Request(`http://localhost/${id}`)
 
-/** An app whose own `onRequest` hook logs before the plugin has one. */
 const appWith = (aot: boolean, sampling: SamplingConfig, early = 1) => {
   const memory = createMemoryTransport()
   const plugin = logixlysia({
@@ -43,7 +42,6 @@ describe.each([true, false])('a line before the plugin (aot: %p)', aot => {
       Array.from({ length: 200 }, (_, id) => app.handle(request(id)))
     )
     const kept = linesByPath(memory.records)
-    // Outside these bounds once in more than 10^20 runs.
     expect(kept.length).toBeGreaterThan(30)
     expect(kept.length).toBeLessThan(170)
     expect(new Set(kept)).toEqual(new Set(['early 1, late, access line']))

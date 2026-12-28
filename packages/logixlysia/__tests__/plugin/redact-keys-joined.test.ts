@@ -21,7 +21,6 @@ const JOINS: readonly ((name: string) => string)[] = [
 const SPELLINGS = ['nationalId', 'national_id', 'NATIONAL-ID', 'NationalId']
 const JOINED_KEYS = JOINS.flatMap(join => SPELLINGS.map(join))
 
-/** The context and the request URL of a line whose context is `context`. */
 const logged = async (
   redactKeys: string[],
   context: Record<string, unknown>,

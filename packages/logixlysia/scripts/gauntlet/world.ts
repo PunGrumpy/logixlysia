@@ -44,7 +44,6 @@ export interface Failure {
   invariant: string
 }
 
-/** Longer than any wait a healthy vendor or a timeout can cause. */
 const LONG = 600_000
 const LEVELS: LogLevel[] = ['DEBUG', 'INFO', 'WARNING', 'ERROR']
 
@@ -79,7 +78,6 @@ const print = (method: string, level: string, args: unknown[]): void => {
   printed.push({ key: keyOf(text), level, text })
 }
 
-/** Has to run once, before the first play. */
 export const install = (): void => {
   installClock()
   installDisk()
@@ -95,7 +93,6 @@ export const install = (): void => {
 
 const rank = (level: LogLevel): number => LEVELS.indexOf(level)
 
-/** What the transports of an app were handed so far, by key. */
 const handedTo = (vendor: Vendor, apps: App[]): string[] => {
   const least = rank(vendor.options.minLevel ?? 'DEBUG')
   return apps
@@ -118,10 +115,6 @@ interface World {
   vendors: Vendor[]
 }
 
-/**
- * Remembers what was logged before a flush. The function it gives back checks,
- * once the flush ended in time, that none of it is still held.
- */
 const beforeFlush = (world: World, app: App, how: string): (() => void) => {
   const held = app.vendors.map(vendor => ({
     keys: handedTo(vendor, world.apps),
@@ -266,7 +259,6 @@ const runLane = async (world: World, ops: Op[], index = 0): Promise<void> => {
   }
 }
 
-/** Everything a request started, and what that started in turn. */
 const settleHandled = async (app: App, seen = 0): Promise<void> => {
   await Promise.all(app.handled)
   if (app.handled.length > seen) {
@@ -288,18 +280,15 @@ const finish = async (world: World): Promise<void> => {
   const { apps, plan, vendors } = world
   if (plan.end === 'frozen') {
     await Promise.all(apps.map(app => settlePromises(app)))
-    // One that gives up at `flushTimeoutMs` ends with what it still holds.
     if (apps.every(app => app.slowestMs < LATE)) {
       for (const app of apps) {
         beforeFlush(world, app, 'waitUntil')()
       }
     }
   } else if (plan.end === 'drain') {
-    // No flush: what is queued has to leave on the queue's own timers.
     for (const vendor of vendors) {
       vendor.mood = 'healthy'
     }
-    // What a flush leaves at its deadline has to leave as well.
     await Promise.all(apps.map(app => flush(world, app, { timeoutMs: 1 })))
     await sleep(DAY)
     for (const app of apps) {
@@ -346,7 +335,6 @@ const judge = ({ apps, plan, vendors }: World): void => {
     }
   }
   const lines = printed.filter(({ key }) => key !== '')
-  // What went straight to the transports is in no other sink.
   const directs = new Set(
     apps
       .flatMap(app => app.runs.flatMap(run => run.lines))
@@ -381,7 +369,6 @@ const judge = ({ apps, plan, vendors }: World): void => {
   checkFile(report, apps, plan, isDirect)
 }
 
-/** A log of an earlier process, close to its limit and maybe cut by a crash. */
 const plantOld = ({ apps, oneFile, old, ...rest }: Plan): void => {
   for (const [index, { rotation }] of apps.entries()) {
     const size = (rotation?.maxSize ?? 100) - 50
@@ -393,7 +380,6 @@ const plantOld = ({ apps, oneFile, old, ...rest }: Plan): void => {
   }
 }
 
-/** Plays a plan from a clean slate and returns what went wrong. */
 export const playPlan = async (plan: Plan): Promise<Failure[]> => {
   failures = []
   printed = []
@@ -414,7 +400,6 @@ export const playPlan = async (plan: Plan): Promise<Failure[]> => {
       }
     })
     vendor.mood = mood
-    // Every line of a frozen function hands over a flush, which may send.
     vendor.callers = plan.end === 'frozen' ? 1 : 0
     return vendor
   })

@@ -9,11 +9,8 @@ import { createDroppingApp, HOOKS_THAT_LOG } from './dropping-app'
 import type { HookThatLogs } from './dropping-app'
 import { stubFetch } from './helpers'
 
-/** Until a full adapter holds all it can. */
 const WARM_UP = 5
-/** Far more than any of these needs, so that a loop ends the test, not the run. */
 const ENOUGH = 50
-/** A vendor that is down answers this once, and then gets no more requests. */
 const DOWN = { headers: { 'retry-after': '3000' }, status: 503 }
 
 test.each(HOOKS_THAT_LOG)(
@@ -33,7 +30,6 @@ test.each(HOOKS_THAT_LOG)(
   }
 )
 
-/** One for each place where the hook's own line came back with nothing to wait for. */
 const LOOPS_WITHOUT_A_WAIT: HookThatLogs[] = [
   { loss: 'the onDropped of a full adapter', when: 'after an await' },
   {

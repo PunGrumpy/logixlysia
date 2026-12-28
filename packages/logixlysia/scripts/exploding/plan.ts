@@ -1,6 +1,5 @@
 export const CONCURRENCY = 200
 
-/** The answer each kind of failing request gets, with the plugin or without. */
 export const KINDS = [
   { method: 'GET', name: 'declined', status: 402 },
   { method: 'GET', name: 'crash', status: 500 },
@@ -17,12 +16,9 @@ export interface ServerReport {
 }
 
 export interface ClientReport {
-  /** For each kind the distinct bodies, with the number of the request cut out. */
   bodies: Record<string, string[]>
   cpuMicros: number
-  /** For each kind and status how many answers came. */
   counts: Record<string, number>
-  /** In milliseconds, one for each measured request. */
   latencies: number[]
   wallMicros: number
 }

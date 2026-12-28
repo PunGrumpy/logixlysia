@@ -30,7 +30,6 @@ const twinPorts = [false, true].map(aot => {
   const twin = mount(new Elysia({ aot }), mount(new Elysia({ aot })))
   return twin.listen({ hostname: '127.0.0.1', port: 0 }).server?.port
 })
-/** Polls for as many turns as it is given, however long those take. */
 const until = async (
   done: () => unknown,
   turn: () => Promise<unknown>,
@@ -171,10 +170,8 @@ const live = async (era: Era, index: number, runs: Run[]) => {
     }
     run.answered.push({ verify, want })
   }
-  /** Waits for what the child does by itself, for so many turns of the child. */
   const wait = (run: Run, isDone: () => boolean): Promise<void> => {
     const port = tellings(run, 'bell')[0]?.[1]
-    // Those that wait at once share a turn, so that they do not add to a load.
     const ring = async (): Promise<void> => {
       await fetch(`http://127.0.0.1:${port}`)
         .then(answer => answer.text())

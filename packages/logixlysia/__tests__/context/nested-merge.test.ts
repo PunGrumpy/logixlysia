@@ -10,7 +10,6 @@ const logTo = (): ReturnType<typeof createLogger> =>
 
 const MERGES = 4000
 
-/** The fastest of a few loops, each on a request of its own. */
 const fastest = (fieldsFor: (item: string) => Record<string, unknown>) => {
   let best = Number.POSITIVE_INFINITY
   for (let run = 0; run < 5; run += 1) {
@@ -25,8 +24,6 @@ const fastest = (fieldsFor: (item: string) => Record<string, unknown>) => {
   return best
 }
 
-// Compared with as many merges at the top level, so a busy machine slows both.
-// With a copy of the nested object for each merge this is over a hundred.
 test('a loop that merges into one nested object costs about what a flat one does', () => {
   const flat = fastest(item => ({ [item]: 'done' }))
   const nested = fastest(item => ({ items: { [item]: 'done' } }))
@@ -38,7 +35,6 @@ type Fields = Record<string, unknown>
 const isFields = (value: unknown): value is Fields =>
   typeof value === 'object' && value !== null
 
-/** What the request context page says of a merge, on copies. */
 const merged = (previous: Fields, next: Fields): Fields => {
   const result = { ...previous }
   for (const [name, value] of Object.entries(next)) {
@@ -81,7 +77,6 @@ test.each(Array.from({ length: 200 }, (_, seed) => seed))(
         expect(read).toEqual(expected)
         keep(read)
         if (random.upTo(3) === 0) {
-          // An app can merge back what it read.
           logger.mergeContext(request, { a: read })
           expected = merged(expected, { a: structuredClone(read) })
         }

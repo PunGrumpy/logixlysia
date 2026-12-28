@@ -46,16 +46,13 @@ const keysIf = (
 
 interface Entry {
   bag: Record<string, unknown>
-  /** The nested objects made here, which nobody has read since. */
   own?: WeakSet<object>
   pins?: Set<string>
 }
 
 /**
  * Plain objects on both sides merge into a fresh object, up to {@link MAX_MERGE_DEPTH}
- * levels deep; anything else replaces. Neither input is mutated, but a `previous` that
- * the entry owns takes the fields of `next` itself. A loop that adds to one object
- * would otherwise copy all of it each time.
+ * levels deep; anything else replaces.
  */
 const mergeValue = (
   previous: unknown,
@@ -136,7 +133,6 @@ export const createRequestContextStore = (
     return entry
   }
 
-  /** For a reader, who may keep what is in it. */
   const readBag = (key: ContextKey): Entry['bag'] | undefined => {
     const entry = entries.get(dispatchKey(key))
     if (entry) {

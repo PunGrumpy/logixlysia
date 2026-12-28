@@ -21,29 +21,22 @@ import type { Vendor } from './vendor'
 
 export type Report = (invariant: string, detail: string) => void
 
-/** One line the app must write, or may write when `maybe`. */
 export interface Line {
-  /** Whether nothing failed, so that the line names no error. */
   calm?: boolean
-  /** Whether this is the one line that ends a request or a job. */
   final: boolean
   key: string
   level: LogLevel
-  /** `false` where the race it lost decides the level or the last context. */
   sure: boolean
   start: number
   status?: number
   visible: 'maybe' | 'no' | 'yes'
 }
 
-/** One request, job or socket, with what its handler has done so far. */
 export interface Run {
   id: number
   kept: { key: string; text: string }[]
-  /** `useLogger()` is another request's, a limit that the docs name. */
   leaks: boolean
   lines: Line[]
-  /** The last context token merged, which its next line has to carry. */
   merged: number
   requestId?: string | null
   start: number
@@ -51,7 +44,6 @@ export interface Run {
 
 export interface App {
   errors: { error: unknown; sink: string }[]
-  /** The level of every line the transports were handed, in their order. */
   logged: Map<string, LogLevel>
   handled: Promise<void>[]
   late: { delivered: Set<string>; held: string[] } | undefined
@@ -62,14 +54,12 @@ export interface App {
   promises: Promise<void>[]
   root: Elysia
   runs: Run[]
-  /** The longest that a promise handed to `waitUntil` took. */
   slowestMs: number
   vendors: Vendor[]
 }
 
 const { promise: forever }: PromiseWithResolvers<never> =
   Promise.withResolvers()
-/** `flushTimeoutMs` of every app. */
 export const LATE = 60_000
 
 let nextId = 0
@@ -95,7 +85,6 @@ export const mark = (run: Run): { ck: string } => {
 export const keyFor = (run: Run): string => tokenOf(run)
 
 const TOKENS = /m\d+q\d+z|c\d+r\d+w|t\d+x/gu
-/** The most telling token of a record: a message, else a context, else a path. */
 export const keyOf = (text: string): string => {
   const tokens = text.match(TOKENS) ?? []
   return (
@@ -106,7 +95,6 @@ export const keyOf = (text: string): string => {
   )
 }
 
-/** The same for what a transport is handed, which may hold a value that throws. */
 export const recordKey = (
   message: string,
   meta: Record<string, unknown> = {}
@@ -143,7 +131,6 @@ const logStep = (run: Run, log: RequestScopedLogger, step: Step): void => {
     run.kept.push({ key, text: kept[1] })
   }
   const secret = step.secret ? SECRETS[step.secret]?.() : undefined
-  // The first pair of a form body is read only at the start of a string.
   const inText =
     typeof secret === 'string' && step.secret !== 'form' && run.id % 2 === 0
   const context = {
@@ -157,7 +144,6 @@ const logStep = (run: Run, log: RequestScopedLogger, step: Step): void => {
 
 interface Scope {
   app: App
-  /** Another app a handler can pass a request on to. */
   other?: App
   report: Report
 }
@@ -239,9 +225,7 @@ interface Current {
   run: Run
   scope: Scope
 }
-/** What the handler of each path has to do, in the order the requests came. */
 const waiting = new Map<string, Current[]>()
-/** Paths whose errors the app answers with a redirect. */
 const redirecting = new Set<string>()
 
 export const resetRuns = (): void => {
@@ -365,7 +349,6 @@ const handle = async (context: Context): Promise<unknown> => {
   return finish(current, context)
 }
 
-/** Whether a request's outcome brings back what head sampling dropped. */
 const isRescued = (app: AppPlan, plan: Visit, line: Line): boolean => {
   const status =
     line.level === 'ERROR' && (line.status ?? 500) < 400
@@ -389,13 +372,11 @@ const show = (app: AppPlan, run: Run, rescued: boolean, hides = false) => {
   }
 }
 
-/** Settles which lines a finished run shows; a job is judged by its status. */
 export const settleRun = (app: App, run: Run): void => {
   const failed = run.lines.some(line => line.final && (line.status ?? 0) >= 500)
   show(app.plan, run, app.plan.sampling?.tail === true && failed)
 }
 
-/** What the server answers for a file that is not there. */
 const FILE_STATUS = Bun.semver.satisfies(Bun.version, '>=1.5.0') ? 404 : 500
 
 const STATUS: Partial<Record<Visit['end'], number>> = {
@@ -474,7 +455,6 @@ const read = async (
 interface Served {
   current: Current
   got: Reading
-  /** Whether the app's own handler was reached. */
   handled: boolean
   isStream: boolean
   response: Response
@@ -506,7 +486,6 @@ const checkAnswer = (served: Served): void => {
   }
 }
 
-/** The status and level of the line that ends the request. */
 const outcomeOf = (served: Served): { level: LogLevel; status: number } => {
   const { current, got, handled, isStream, response } = served
   const { plan } = current
@@ -539,7 +518,6 @@ const settleVisit = (served: Served, path: string): void => {
     line.visible = 'no'
   }
   if (!line.sure && plan.thrown && plan.route !== 'skip') {
-    // Whether the failure or the client came first decides what shows.
     for (const one of run.lines) {
       if (one.visible === 'no' && (one === line || own.sampling?.tail)) {
         one.visible = 'maybe'
@@ -658,7 +636,6 @@ type Call = Extract<Op, { op: 'socket' }>['calls'][number]
 const isFailure = (call: Call): boolean =>
   call === 'fail' || call === 'failLater'
 
-/** A socket as Elysia hands it to the hooks, without a server below it. */
 export const runSocket = async (
   { app, report }: Scope,
   calls: Call[]
@@ -718,7 +695,6 @@ export const runSocket = async (
   settleRun(app, run)
 }
 
-/** A failed send also rejects what `log()` returned to its caller. */
 const settle = async (work: Promise<void> | void): Promise<void> => {
   try {
     await work
@@ -727,11 +703,9 @@ const settle = async (work: Promise<void> | void): Promise<void> => {
   }
 }
 
-/** Hands an entry to the transports themselves, with a time that then changes. */
 export const logDirect = (app: App, invalid: boolean): void => {
   const run = newRun(app)
   const key = `m${run.id}q0z`
-  // An `ERROR`, which every `minLevel` accepts.
   run.lines.push({
     final: false,
     key,
@@ -772,7 +746,6 @@ const hostileTransports = (app: App): Transport[] => {
     },
     minLevel: () => ({
       get minLevel(): LogLevel {
-        // The plugin checks it once when it is created.
         if (app.root) {
           throw new Error('hostile minLevel')
         }
@@ -808,7 +781,6 @@ const witness = (app: App): Transport => ({
   }
 })
 
-/** The log file of an app, with its symlinks followed. */
 export const liveFile = (plan: Plan, index: number): string =>
   `${ROOT}/logs/app${plan.oneFile ? '' : index}.log`
 

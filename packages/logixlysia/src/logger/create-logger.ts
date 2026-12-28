@@ -209,7 +209,6 @@ interface Line {
   time: Date
 }
 
-/** What a logger fixes once for all its lines on one stream. */
 export interface FormatContext {
   colors: Chalk | null
   isJson: boolean
@@ -367,7 +366,6 @@ const createFormatContext = (
   }
 }
 
-/** One of the streams can be a terminal while the other goes to a file. */
 export type FormatContexts = Record<ConsoleStream, FormatContext>
 
 export const createFormatContexts = (options: Options): FormatContexts => ({
@@ -403,10 +401,8 @@ const isExpandableObject = (value: unknown): value is Record<string, unknown> =>
 
 type TreeRow = [key: string, text: string, separator?: string]
 
-/** Decides what the rows of one tree leave out once they are long. */
 class TreeBudget extends LineBudget {
   #counted = 0
-  /** What the rows read of their values, which can be more than they show. */
   readonly #read = new LineBudget(0)
   readonly #rows: readonly TreeRow[]
 
@@ -415,7 +411,6 @@ class TreeBudget extends LineBudget {
     this.#rows = rows
   }
 
-  /** Counts the rows since the last call. Only the row of an object depends on it. */
   countRows(): void {
     for (; this.#counted < this.#rows.length; this.#counted += 1) {
       const [key, text] = this.#rows[this.#counted] as TreeRow
@@ -423,10 +418,6 @@ class TreeBudget extends LineBudget {
     }
   }
 
-  /**
-   * The text of a value without rows of its own. Its object is written on the
-   * first row that has it, though a longer row before it can have cut it off.
-   */
   text(value: object): string {
     if (!this.isSpent || value instanceof Error) {
       return treeText(value)
@@ -436,7 +427,6 @@ class TreeBudget extends LineBudget {
     }
     this.#read.forget(value)
     const text = stringifyRest(value, this.#read)
-    // A date or an id is written as text, and in every row that has it.
     if (!text.startsWith('{') && !text.startsWith('[')) {
       this.forget(value)
     }
@@ -447,8 +437,7 @@ class TreeBudget extends LineBudget {
 /**
  * Adds to `rows` one by one: `push(...fields)` overflows the stack when a
  * context has very many. `ancestors` holds only the objects on the current
- * path, so a shared sibling still expands until `budget` leaves it out. A flat
- * context, the most common, never makes one.
+ * path, so a shared sibling still expands until `budget` leaves it out.
  */
 const addContextRows = (
   rows: TreeRow[],

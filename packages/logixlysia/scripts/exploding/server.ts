@@ -1,4 +1,3 @@
-// The app under test, in a process of its own so that its CPU time is its own.
 // argv: <package dir, or "bare"> <default package dir> <log file> <vendor url>
 import path from 'node:path'
 import { Elysia, t } from 'elysia'
@@ -95,8 +94,6 @@ app
   })
   .listen({ hostname: '127.0.0.1', port: 0 })
 
-// What was logged so far is on the disk and at the vendor when it answers, so
-// the CPU time between two reports holds all the work of the requests between.
 const report = async (): Promise<ServerReport> => {
   if (!isBare) {
     await flushLogixlysia(options)

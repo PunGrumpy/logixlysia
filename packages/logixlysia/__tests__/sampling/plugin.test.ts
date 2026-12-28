@@ -644,7 +644,6 @@ describe('tail keep predicate through the plugin', () => {
     ])
   })
 
-  // The types reject an `async` predicate, so only plain JavaScript has one.
   test.each<[string, () => Promise<boolean>]>([
     ['resolves true', () => Promise.resolve(true)],
     ['resolves false', () => Promise.resolve(false)],

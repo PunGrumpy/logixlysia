@@ -2,7 +2,6 @@ import type { LogLevel } from '../interfaces'
 
 export type ConsoleStream = 'stderr' | 'stdout'
 
-/** The stream the console prints a line of `level` on. */
 export const streamOf = (level: LogLevel): ConsoleStream =>
   level === 'WARNING' || level === 'ERROR' ? 'stderr' : 'stdout'
 

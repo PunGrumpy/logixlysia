@@ -1353,7 +1353,6 @@ describe('a process that ends on its own', () => {
       })
       const proc = await runScript(script, { cwd: packageRoot })
 
-      // The line, then the one the hook logs. No call follows the second loss.
       expect(proc.stdout).toBe('sent:2\n')
       expect(proc.exitCode).toBe(0)
       expect(proc.elapsedMs).toBeLessThan(MAX_EXIT_MS)
@@ -1396,9 +1395,6 @@ describe('a process that ends on its own', () => {
         answered += 1
         return response
       }
-      // Outlasts the send before it, however late the answer comes. The second
-      // sleep begins after that send has ended, so it ends after a timer the
-      // send left.
       const job = async () => {
         while (answered < jobs) await Bun.sleep(1)
         await Bun.sleep(5)
@@ -1560,7 +1556,6 @@ describe('a process that ends on its own', () => {
         sent.push(...JSON.parse(init.body).map(entry => entry.message))
         return new Response('')
       }
-      // Runs on and asks for nothing, so only the interval timer can send.
       const runOn = async last => {
         while (!sent.includes(last)) await Bun.sleep(5)
         process.exit(0)
@@ -1574,7 +1569,6 @@ describe('a process that ends on its own', () => {
         ${onFire}
       })
       process.on('exit', () => console.log(sent.join()))`,
-        // Long next to an exit round, which must not find its line sent.
         flushIntervalMs: 2000,
         options: `onDropped: dropped => console.log('dropped:' + dropped.count + ':' + dropped.reason)`
       })

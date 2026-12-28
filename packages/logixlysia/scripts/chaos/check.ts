@@ -28,10 +28,8 @@ export const checkText = (
   }
 }
 
-/** Whether an `onDropped` logged it. */
 const isEcho = ({ text }: Seen): boolean => text.includes('lost some')
 
-/** How many lines that an `onDropped` logged may be lost without a call. */
 export const lostEchoes = ({ riskyEchoes, vendor }: Feed): number =>
   Math.max(0, riskyEchoes - vendor.stored.filter(isEcho).length)
 
@@ -191,7 +189,6 @@ const checkEviction = (
   }
 }
 
-/** Every entry is stored once or counted by `onDropped` once, but for the lines it logs itself. */
 export const checkDelivery = (fail: Fail, feed: Feed): void => {
   const { dropReasons, dropped, full, got, name, unheard, vendor } = feed
   const left = new Map<string, number>()

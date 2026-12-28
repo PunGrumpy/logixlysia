@@ -17,7 +17,6 @@ afterEach(async () => {
   await removeTempDir(dir)
 })
 
-/** How many files twelve hours of traffic rotate after the clock jumped. */
 const rotatedAfter = async (jumpMs: number): Promise<number> => {
   dir = await createTempDir()
   const options: Options = {

@@ -4,10 +4,6 @@ import { redact } from '../../src/utils/redact'
 
 const TEXTS = 40
 const TEXT_BYTES = 1_000_000
-/**
- * Under a second of work, which a busy machine stretches past Bun's default of
- * 5 seconds. Work that became much slower still fails, once it returns.
- */
 const LIMIT_MS = 60_000
 
 const heapSize = (): number => {

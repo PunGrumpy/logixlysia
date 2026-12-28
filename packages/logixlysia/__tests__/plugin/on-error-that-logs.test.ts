@@ -27,7 +27,6 @@ const down = (): never => {
 const sinks: Record<string, (dir: string) => Options['config']> = {
   'a log file that cannot be opened': dir => ({
     disableInternalLogger: true,
-    // A file stands where the folder should be.
     logFilePath: path.join(dir, 'file', 'app.log')
   }),
   'a transport that rejects': () => ({
@@ -46,7 +45,6 @@ const sinks: Record<string, (dir: string) => Options['config']> = {
   'a transport that throws': () => ({ transports: [{ log: down }] })
 }
 
-/** Far more than any of these needs, so that a loop ends the test, not the run. */
 const ENOUGH = 20
 
 let dir = ''
@@ -97,7 +95,6 @@ describe.each(Object.entries(sinks))('with %s', (_sink, configFor) => {
 
       expect(await callsAfterRequest()).toBe(1)
       expect(await callsAfterRequest()).toBe(2)
-      // A sink that works gets the line of each request and of each call.
       const paths = memory.records.map(({ path: logged }) => logged)
       expect(paths.toSorted()).toEqual([
         '/',

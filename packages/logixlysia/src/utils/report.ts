@@ -117,17 +117,15 @@ export const createPrinter = (label: string): ((error: unknown) => boolean) => {
 
 type ErrorHook = (context: SinkErrorContext) => void
 
-/** The failure hooks that this code runs in, or that started it. */
 const runningHooks = new AsyncLocalStorage<readonly object[]>()
 
 /**
- * Whether `hook` itself logs this. When such a line is lost too, a call of the
- * hook would make it log again, and so on without end.
+ * A caller's hook can log. When that line is lost too, a call of the hook would
+ * make it log again, and so on without end.
  */
 export const isLoggedBy = (hook: object | undefined): boolean =>
   hook !== undefined && runningHooks.getStore()?.includes(hook) === true
 
-/** Runs a failure hook so that `isLoggedBy` knows the lines it logs, now or later. */
 export const runFailureHook = <T>(
   hook: (failure: T) => void,
   failure: T
@@ -137,7 +135,6 @@ export const runFailureHook = <T>(
   runHook(() => runningHooks.run(running, hook, failure))
 }
 
-/** Runs `call`, which a line of `hook` led to, as no longer a part of `hook`. */
 export const runOutsideHook = <T>(
   hook: object | undefined,
   call: () => T
@@ -149,7 +146,6 @@ export const runOutsideHook = <T>(
   )
 }
 
-/** `source` is what failed, such as one transport of several. */
 export type ErrorReporter = (
   error: unknown,
   onError?: ErrorHook,
@@ -160,8 +156,6 @@ export const createErrorReporter = (
   sink: SinkErrorContext['sink'],
   label: string
 ): ErrorReporter => {
-  // One for each source: the first to fail on every request would otherwise
-  // take each turn to print, and nobody would hear of the others.
   const printers = new WeakMap<object, (error: unknown) => boolean>()
   return (error, onError, source = printers) => {
     if (onError) {
