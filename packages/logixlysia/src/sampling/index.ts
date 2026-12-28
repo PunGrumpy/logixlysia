@@ -77,7 +77,7 @@ const resolveTail = (
 
   return {
     durationMs: tail.durationMs,
-    keep: tail.keep,
+    keep: tail.keep?.bind(tail),
     paths,
     status: tail.status
   }

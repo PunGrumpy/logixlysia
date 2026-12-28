@@ -35,10 +35,10 @@ export const resolveEnrichers = (
       continue
     }
     if (enricher.request) {
-      request.push(enricher.request)
+      request.push(enricher.request.bind(enricher))
     }
     if (enricher.response) {
-      response.push(enricher.response)
+      response.push(enricher.response.bind(enricher))
     }
   }
 

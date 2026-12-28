@@ -41,7 +41,7 @@ export const resolveRequestIdConfig = (
   }
   return {
     enabled: true,
-    generator: config.generator ?? (() => crypto.randomUUID()),
+    generator: config.generator?.bind(config) ?? (() => crypto.randomUUID()),
     header: requestIdHeaderName(config.header),
     onError
   }
