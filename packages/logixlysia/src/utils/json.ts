@@ -340,12 +340,10 @@ const stringifyWithReplacer = (
  */
 export const plainJson = (
   value: unknown,
-  freeLength?: number
+  budget = new LineBudget()
 ): string | undefined => {
   try {
-    return isPlainJson(value, [], new LineBudget(freeLength))
-      ? JSON.stringify(value)
-      : undefined
+    return isPlainJson(value, [], budget) ? JSON.stringify(value) : undefined
   } catch {
     // A getter or `toJSON` threw. `stringifyForLog` replaces only that value.
     return undefined
@@ -379,7 +377,7 @@ export const stringifyForLog = (
   value: unknown,
   freeLength?: number
 ): string => {
-  const plain = plainJson(value, freeLength)
+  const plain = plainJson(value, new LineBudget(freeLength))
   if (plain !== undefined) {
     return plain
   }
@@ -389,4 +387,23 @@ export const stringifyForLog = (
     // Something inside threw; find it and replace only that.
   }
   return stringifyRest(value, new LineBudget(freeLength))
+}
+
+/** As `stringifyForLog`, for one of the values that are on one line together. */
+export const stringifyPart = (value: unknown, budget: LineBudget): string => {
+  if (budget.isSpent) {
+    return stringifyRest(value, budget)
+  }
+  const before = budget.mark()
+  const plain = plainJson(value, budget)
+  if (plain !== undefined) {
+    return plain
+  }
+  budget.rewind(before)
+  try {
+    return stringifyWithReplacer(value, false, budget)
+  } catch {
+    budget.rewind(before)
+  }
+  return stringifyRest(value, budget)
 }

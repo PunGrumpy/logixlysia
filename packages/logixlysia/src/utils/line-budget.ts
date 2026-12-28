@@ -4,6 +4,12 @@ export const FREE_LENGTH = 16_384
 const NAME_PUNCTUATION = '"":,'.length
 const ITEM_PUNCTUATION = ','.length
 
+/** What a budget had counted before a text that may be given up. */
+interface Mark {
+  left: number
+  objects: number
+}
+
 /**
  * JSON writes a graph whose objects refer to each other once for each path
  * through it, so past `free` characters no object is written a second time.
@@ -19,6 +25,17 @@ export class LineBudget {
 
   get isSpent(): boolean {
     return this.#left <= 0
+  }
+
+  mark(): Mark {
+    return { left: this.#left, objects: this.#written.length }
+  }
+
+  /** Takes a text back that was begun while the budget was not spent. */
+  rewind({ left, objects }: Mark): void {
+    this.#left = left
+    this.#written.length = objects
+    this.#known = undefined
   }
 
   spend(value: unknown, name?: string): void {

@@ -445,6 +445,59 @@ describe('a value whose objects refer to each other', () => {
     expect(await contextOf(rows)).toEqual(upTo(50).map(id => ({ id, owner })))
   })
 
+  const long = 'x'.repeat(FREE_LENGTH + 1)
+
+  test.each([
+    ['a BigInt', 1n, '1'],
+    ['a toJSON', { toJSON: () => 'id-1' }, 'id-1'],
+    ['a map', new Map([['a', 1]]), { a: 1 }],
+    [
+      'a getter that throws',
+      {
+        get a() {
+          throw new Error('no')
+        }
+      },
+      { a: '[Unserializable]' }
+    ]
+  ])(
+    'is once in full in what a transport sends beside %s',
+    (_, odd, written) => {
+      const user = { name: 'Ada' }
+      const page = { odd, text: long, user }
+      expect(
+        snapshotMeta({ odd, first: page, second: page, third: { user } })
+      ).toEqual({
+        odd: written,
+        first: { odd: written, text: long, user },
+        second: '[Repeated]',
+        third: { user: '[Repeated]' }
+      })
+    }
+  )
+
+  test('is in each field of a short record that a transport sends', () => {
+    const user = { name: 'Ada' }
+    const fields = Object.fromEntries(
+      upTo(100).map(index => [`user${index}`, user])
+    )
+    expect(snapshotMeta({ id: 1n, ...fields })).toEqual({ id: '1', ...fields })
+  })
+
+  test('is in a long text tree once more in a row and once in a list', async () => {
+    const user = { text: 'x'.repeat(1500) }
+    const rows = Object.fromEntries(
+      upTo(25).flatMap(index => [
+        [`list${index}`, [user]],
+        [`user${index}`, index < 15 ? 'none' : user]
+      ])
+    )
+    const [line = ''] = await logLines([rows], {})
+    const copies = line.slice(FREE_LENGTH + 1700).split(user.text).length - 1
+    expect(copies).toBeWithin(1, 3)
+    expect(line).toEndWith('user24  [Repeated]')
+  })
+
   test('is bounded in what a transport sends', () => {
     const graph = buildGraph(
       upTo(17).map(from => upTo(17).filter(to => to !== from)),
