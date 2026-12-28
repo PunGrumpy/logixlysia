@@ -21,7 +21,8 @@ export const startServer = (
     if (port === undefined || !hostname || !protocol) {
       return
     }
-    url = `${protocol}://${hostname}:${port}`
+    const isBareIpv6 = hostname.includes(':') && !hostname.startsWith('[')
+    url = `${protocol}://${isBareIpv6 ? `[${hostname}]` : hostname}:${port}`
   }
 
   if (config?.startupMessageFormat === 'simple') {
