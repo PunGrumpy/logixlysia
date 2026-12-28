@@ -81,7 +81,7 @@ const app = new Elysia().use(setup).get('/', ({ log }) => {
 Handlers get `log`, every request of the app gets an access line, and the app gives the answers it gives without Logixlysia. Elysia runs fewer of the plugin's hooks for these routes, so a line can show less than with the plugin on the app itself:
 
 - With `aot: false`, or with the setup plugin inside `group()` or `guard()`, there is no access line, only what your handlers log.
-- The line of a path without a route, or of a body that does not parse, has its status and no message.
+- The line of a path without a route, of a body that does not parse, or on Elysia 1.x of an error that a handler returns, has its status and no message.
 - A hook of a `.ws()` route that fails has a line only with [`wrapWs`](/docs/features/websocket), and a message that does not match the schema has none.
 - On Elysia 1.x, [Formatting](/docs/features/formatting) names the files and generators whose failure the line does not show, and [Request ID](/docs/features/request-id#responses-you-build-yourself) the answers that do not get their own id.
 

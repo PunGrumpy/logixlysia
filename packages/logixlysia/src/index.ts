@@ -107,6 +107,58 @@ const SERVER_ERROR_STATUS = 500
 const reportWaitUntilError = createErrorReporter('shutdown', 'waitUntil failed')
 
 /**
+ * An `Error` that a hook of the app returned and did not throw, `status()`
+ * around it or not. Elysia 1.x answers it as a failure, and 2.x throws it.
+ */
+const returnedError = (returned: unknown): Error | undefined => {
+  try {
+    const body = unwrapStatus(returned)
+    return body instanceof Error ? body : undefined
+  } catch {
+    // A revoked Proxy is not one.
+  }
+}
+
+/** The status each returned error with a `toResponse()` answered with last. */
+const ownAnswers = new WeakMap<Error, number | undefined>()
+
+const keepOwnAnswer = async (error: Error, answer: unknown): Promise<void> => {
+  const given = types.isPromise(answer) ? await answer : answer
+  ownAnswers.set(
+    error,
+    isResponse(given) ? given.status : asStatusResponse(given)?.code
+  )
+}
+
+/**
+ * Follows the `toResponse()` of a returned error. Elysia calls it after the last
+ * hook that could see the answer, and it must not run twice.
+ */
+const followOwnAnswer = (error: Error): void => {
+  const toResponse: unknown = Reflect.get(error, 'toResponse')
+  if (typeof toResponse !== 'function' || ownAnswers.has(error)) {
+    return
+  }
+  ownAnswers.set(error, undefined)
+  Reflect.defineProperty(error, 'toResponse', {
+    configurable: true,
+    value: (...args: unknown[]): unknown => {
+      const answer: unknown = Reflect.apply(toResponse, error, args)
+      settle(keepOwnAnswer(error, answer))
+      return answer
+    },
+    writable: true
+  })
+}
+
+const returnedErrorStatus = (error: Error, status: number): number => {
+  if (typeof Reflect.get(error, 'toResponse') === 'function') {
+    return ownAnswers.get(error) ?? status
+  }
+  return status === DEFAULT_STATUS ? SERVER_ERROR_STATUS : status
+}
+
+/**
  * The status the client actually sees. A `status()` result carries its own
  * code. A returned `Response` keeps its own status unless that is 200, in
  * which case `set.status` applies, as in Elysia's `mergeStatus`. Otherwise
@@ -117,7 +169,8 @@ const resolveHandledStatus = (
   response?: unknown
 ): number => {
   const statusResponse = asStatusResponse(response)
-  if (statusResponse) {
+  const error = returnedError(response)
+  if (statusResponse && !error) {
     return statusResponse.code
   }
 
@@ -125,7 +178,11 @@ const resolveHandledStatus = (
     return response.status
   }
 
-  return setStatus === undefined ? DEFAULT_STATUS : getStatusCode(setStatus)
+  const status = getStatusCode(
+    statusResponse?.code ??
+      (setStatus === undefined ? DEFAULT_STATUS : setStatus)
+  )
+  return error ? returnedErrorStatus(error, status) : status
 }
 
 /**
@@ -139,7 +196,7 @@ const statusAfterError = (
   set: ResponseSet
 ): number => {
   const status = resolveHandledStatus(set.status)
-  if (!shared.isDynamic || status >= REDIRECT_STATUS) {
+  if (error === undefined || !shared.isDynamic || status >= REDIRECT_STATUS) {
     return status
   }
   return asStatusResponse(error) ? SERVER_ERROR_STATUS : errorStatus(error)
@@ -157,7 +214,7 @@ const answerSeen = (
   if (error !== undefined && answered === undefined) {
     return { status: statusAfterError(record, set) }
   }
-  const status = resolveHandledStatus(set.status)
+  const status = resolveHandledStatus(set.status, returnedError(answered))
   // After an error, `responseValue` can be a Response the client never got.
   // With `aot: false` there is only `response`, the one the client got.
   const isSent = error === undefined || responseValue === undefined
@@ -587,6 +644,8 @@ interface RequestRecord extends InstanceRecord {
   pendingHandler?: Promise<unknown>
   phase: 'open' | 'streaming' | 'closed'
   requestId?: ChosenRequestId
+  /** What a hook of the app returned and did not throw. */
+  returnedError?: Error
   scopeOpen: boolean
   seenByWrap: boolean
   /** The `set.headers` the scope opened with, the request id in it. */
@@ -667,6 +726,29 @@ const keepError = ({ shared }: RequestRecord, error: unknown): void => {
       record.error = error
     }
   }
+}
+
+/** For the line, in case the client gets a failure. A later hook can prevent it. */
+const keepReturnedError = (
+  { shared }: RequestRecord,
+  returned: unknown
+): void => {
+  const error = returnedError(returned)
+  if (error) {
+    for (const record of recordsOf(shared)) {
+      if (record.phase !== 'closed') {
+        record.returnedError = error
+      }
+    }
+  }
+}
+
+/** It is on the line when the client got a failure. The record lets go of it. */
+const settleReturnedError = (record: RequestRecord, status: number): void => {
+  if (status >= CLIENT_ERROR_STATUS) {
+    record.error ??= record.returnedError
+  }
+  record.returnedError = undefined
 }
 
 /**
@@ -1230,6 +1312,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       log: undefined,
       phase: 'open',
       requestId: undefined,
+      returnedError: undefined,
       scopeOpen: false,
       seenByWrap: false,
       setHeaders: undefined,
@@ -1680,6 +1763,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     claimLine(record)
     const status = shared.isUpgraded ? SWITCHING_PROTOCOLS_STATUS : givenStatus
     record.phase = 'closed'
+    settleReturnedError(record, status)
     shared.isOver = true
     if (shared.owner === instance) {
       if (shared.set) {
@@ -1879,6 +1963,12 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     try {
       const handled = await pending
       scopeBody(request, record, handled)
+      keepReturnedError(record, handled)
+      if (record.returnedError) {
+        followOwnAnswer(record.returnedError)
+        // Elysia makes the answer of it once this has let go.
+        await hooksRan
+      }
       status = resolveHandledStatus(set.status, handled)
       headers = keptHeaders(headersToMap(handled, set.headers))
     } catch (error) {
@@ -1916,6 +2006,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       if (types.isPromise(body)) {
         readyLater(record, set, body)
       }
+      keepReturnedError(record, handled)
       if (!record.seenByWrap) {
         finishReturned(request, record, set, handled)
         return
@@ -1948,6 +2039,14 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     scopeBody(request, record, returned)
     if (types.isPromise(returned)) {
       handOffEarly(record, finishWhenSettled(request, record, set, returned))
+      return
+    }
+    if (record.returnedError) {
+      // A later hook can still answer in its place, so the last hook has the line.
+      followOwnAnswer(record.returnedError)
+      claimLine(record)
+      exitRequestScope(record)
+      closeUnwrappedLater(request, record, set)
       return
     }
     finishUnwrapped(
@@ -2161,6 +2260,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
           throw error
         }
         keepFailure(request, record)
+        keepReturnedError(record, answered)
         record.shared.context = undefined
         // The runtime neither reads nor cancels the body of a HEAD response, so
         // waiting for its end would leave the request without a line. Bun 1.3
