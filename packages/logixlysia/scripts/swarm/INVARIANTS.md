@@ -8,7 +8,7 @@ What the logger must keep true, the code that enforces it, and how far that is k
 
 `run.ts` replays a seed with `bun run swarm --seed <n>`, `stop.ts` with `bun run swarm:stop --seed <n>`, `hostile.ts` with `bun run swarm:hostile --seed <n>` and `scripts/gauntlet` with `bun run gauntlet --seed <n>`. A test named below failed before its fix and passes now.
 
-"Enforced at" names functions and constants, not lines, so that `grep` still finds them after an edit. The counts were taken at `5ccd7d6e` on Bun 1.4.5 with Elysia 1.4.32, unless a row says otherwise. The runs behind the first table were `swarm` with 10,000 seeds, `swarm:hostile` with 1,000, `swarm:stop` with 100 and `gauntlet` with 2,000, and none failed. A count that names no harness comes from a script that is not in the repo, and the row says what the script did.
+"Enforced at" names functions and constants, not lines, so that `grep` still finds them after an edit. The counts were taken on 2026-12-28 on Bun 1.4.5 with Elysia 1.4.32, before the last fixes of the pull request that rewrote this file, unless a row says otherwise. The runs behind the first table were `swarm` with 10,000 seeds, `swarm:hostile` with 1,000, `swarm:stop` with 100 and `gauntlet` with 2,000, and none failed. A count that names no harness comes from a script that is not in the repo, and the row says what the script did.
 
 A **layout** is one of the eight ways to mount the plugin in `__tests__/_helpers/layouts.ts`. On the **hook path**, which is `aot: false`, `group()`, `guard()` and modules that each mount their own plugin, Elysia skips the plugin's wrap for some or all requests, and the hooks write the line.
 
