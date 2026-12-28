@@ -1532,20 +1532,24 @@ const unboxString = (value: object): string | undefined => {
 type Place = 'context' | 'error' | 'line'
 
 const CONTEXT_ERROR_KEYS: ReadonlySet<string> = new Set(['err', 'error'])
+const ERROR_ADVICE_KEYS: ReadonlySet<string> = new Set(['fix'])
 /**
  * `errors` is what an AggregateError holds, and `value` a thrown value that is
  * not an error, written out.
  */
-const ERROR_TEXT_KEYS: ReadonlySet<string> = new Set([
-  'cause',
-  'detail',
-  'errors',
-  'internal',
-  'message',
-  'stack',
-  'value',
-  'why'
-])
+const ERROR_TEXT_KEYS: ReadonlySet<string> = new Set(
+  [
+    'cause',
+    'detail',
+    'errors',
+    'fix',
+    'internal',
+    'message',
+    'stack',
+    'value',
+    'why'
+  ].filter(key => !ERROR_ADVICE_KEYS.has(key))
+)
 
 /** What a sink reads of an error besides its name, message, stack and own fields. */
 const SINK_ERROR_KEYS = [
@@ -1638,7 +1642,7 @@ const redactFrames = (frames: string, rules?: RedactRules): string => {
 const isWrittenAsText = (value: object): boolean =>
   value instanceof URL || unboxPrimitive(value) !== undefined
 
-const MAX_UNCHECKED_OBJECTS = 2
+const FLAT_LINE_OBJECTS = ['data', 'context'].length
 
 /** One `redact` call: what is open on the way down, and the error messages read so far. */
 class Walk {
@@ -1740,9 +1744,9 @@ class Walk {
       return DEPTH_TEXT
     }
     this.#objects += 1
-    if (this.#objects > MAX_UNCHECKED_OBJECTS) {
+    if (this.#objects > FLAT_LINE_OBJECTS) {
       this.#budget ??= new LineBudget(
-        FREE_LENGTH - MAX_UNCHECKED_OBJECTS - this.#uncounted
+        FREE_LENGTH - FLAT_LINE_OBJECTS - this.#uncounted
       )
     }
     if (this.#budget?.claim(value) === false && !isWrittenAsText(value)) {

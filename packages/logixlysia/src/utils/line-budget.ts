@@ -1,6 +1,9 @@
 /** Docker cuts a line at this length. */
 export const FREE_LENGTH = 16_384
 
+const NAME_PUNCTUATION = '"":,'.length
+const ITEM_PUNCTUATION = ','.length
+
 /**
  * JSON writes a graph whose objects refer to each other once for each path
  * through it, so past `free` characters no object is written a second time.
@@ -22,7 +25,8 @@ export class LineBudget {
     if (this.isSpent) {
       return
     }
-    let length = name === undefined ? 1 : name.length + 4
+    let length =
+      name === undefined ? ITEM_PUNCTUATION : name.length + NAME_PUNCTUATION
     if (typeof value === 'string') {
       length += value.length + 2
     } else if (

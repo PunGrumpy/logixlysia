@@ -97,11 +97,11 @@ const toJsonShape = (value: object, budget: ItemBudget): object => {
  * `toJSON` is not called again.
  */
 class ReadToJson {
-  readonly source: object
+  readonly beforeToJson: object
   readonly #result: unknown
 
-  constructor(source: object, result: unknown) {
-    this.source = source
+  constructor(beforeToJson: object, result: unknown) {
+    this.beforeToJson = beforeToJson
     this.#result = result
   }
 
@@ -110,9 +110,9 @@ class ReadToJson {
   }
 }
 
-const sourceOf = (held: unknown, current: object): object => {
+const objectBeforeToJson = (held: unknown, current: object): object => {
   if (held instanceof ReadToJson) {
-    return held.source
+    return held.beforeToJson
   }
   return typeof held === 'object' && held !== null ? held : current
 }
@@ -244,6 +244,12 @@ export const unboxPrimitive = (value: object): unknown => {
   return typeof primitive === 'number' ? Number(value) : primitive
 }
 
+interface OpenObject {
+  afterToJson: object
+  beforeToJson: object
+  written: object
+}
+
 /**
  * Throws when a getter or `toJSON` throws, unless `isolate` is set: then each
  * child is read into a copy on its own and only the one that failed is
@@ -255,9 +261,9 @@ const stringifyWithReplacer = (
   isolate: boolean,
   budget: LineBudget
 ): string => {
-  const levels: { current: object; plain: object; source: object }[] = []
+  const openObjects: OpenObject[] = []
   const errors = errorBudget()
-  let isCopying = isolate
+  let copiesChildren = isolate
   const toWritten = (
     holder: object,
     key: string,
@@ -269,20 +275,22 @@ const stringifyWithReplacer = (
     if (typeof current !== 'object' || current === null) {
       return current
     }
-    while (levels.length > 0 && levels.at(-1)?.plain !== holder) {
-      levels.pop()
+    while (openObjects.length > 0 && openObjects.at(-1)?.written !== holder) {
+      openObjects.pop()
     }
     const field = Object.getOwnPropertyDescriptor(holder, key)
     if (field?.get !== undefined) {
-      isCopying = true
+      copiesChildren = true
     }
-    const source = sourceOf(field?.value, current)
+    const source = objectBeforeToJson(field?.value, current)
     if (
-      levels.some(level => level.source === source || level.current === current)
+      openObjects.some(
+        open => open.beforeToJson === source || open.afterToJson === current
+      )
     ) {
       return CIRCULAR_TEXT
     }
-    if (levels.length >= MAX_DEPTH) {
+    if (openObjects.length >= MAX_DEPTH) {
       return DEPTH_TEXT
     }
     let plain: object
@@ -298,11 +306,15 @@ const stringifyWithReplacer = (
         return REPEATED_TEXT
       }
       const shape = toJsonShape(current, errors)
-      plain = isCopying ? readChildren(shape) : shape
+      plain = copiesChildren ? readChildren(shape) : shape
     } catch {
       return UNSERIALIZABLE_TEXT
     }
-    levels.push({ current, plain, source })
+    openObjects.push({
+      afterToJson: current,
+      beforeToJson: source,
+      written: plain
+    })
     return plain
   }
   return (

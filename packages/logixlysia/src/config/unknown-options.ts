@@ -103,11 +103,13 @@ const editDistance = (a: string, b: string): number => {
   return row[b.length] as number
 }
 
+const LETTERS_PER_TYPO = 3
+
 const closestOption = (key: string, parent: string): string | undefined => {
   const paths = pathsIn(OPTIONS)
   const beside = paths.filter(path => path === `${parent}${nameOf(path)}`)
   let closest: string | undefined
-  let limit = key.length / 3
+  let limit = key.length / LETTERS_PER_TYPO
   for (const path of [...beside, ...paths]) {
     const distance = editDistance(key.toLowerCase(), nameOf(path).toLowerCase())
     if (distance < limit) {

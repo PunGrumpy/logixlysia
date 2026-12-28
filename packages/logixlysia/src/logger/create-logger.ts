@@ -403,7 +403,7 @@ type TreeRow = [key: string, text: string, separator?: string]
 
 class TreeBudget extends LineBudget {
   #counted = 0
-  readonly #read = new LineBudget(0)
+  readonly #writtenOnce = new LineBudget(0)
   readonly #rows: readonly TreeRow[]
 
   constructor(rows: readonly TreeRow[]) {
@@ -411,23 +411,30 @@ class TreeBudget extends LineBudget {
     this.#rows = rows
   }
 
-  countRows(): void {
+  #countNewRows(): void {
     for (; this.#counted < this.#rows.length; this.#counted += 1) {
       const [key, text] = this.#rows[this.#counted] as TreeRow
       this.spend(text, key)
     }
   }
 
+  override claim(value: object): boolean {
+    this.#countNewRows()
+    return super.claim(value)
+  }
+
   text(value: object): string {
+    this.#countNewRows()
     if (!this.isSpent || value instanceof Error) {
       return treeText(value)
     }
     if (!this.claim(value)) {
       return REPEATED_TEXT
     }
-    this.#read.forget(value)
-    const text = stringifyRest(value, this.#read)
-    if (!text.startsWith('{') && !text.startsWith('[')) {
+    this.#writtenOnce.forget(value)
+    const text = stringifyRest(value, this.#writtenOnce)
+    const showsObject = text.startsWith('{') || text.startsWith('[')
+    if (!showsObject) {
       this.forget(value)
     }
     return sanitizeLogText(text)
@@ -461,7 +468,6 @@ const addContextRows = (
         continue
       }
       budget ??= new TreeBudget(rows)
-      budget.countRows()
       if (depthLeft <= 1 || !isExpandableObject(value)) {
         rows.push([key, budget.text(value)])
       } else if (ancestors.has(value)) {
