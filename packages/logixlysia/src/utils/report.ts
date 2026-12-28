@@ -245,7 +245,7 @@ export const runBehind = <A extends unknown[], T>(
 export const runFailureHook = <T>(
   hook: (failure: T) => void,
   failure: T,
-  hooks = hooksBehindLine()
+  hooks: HooksBehind = hooksBehindLine()
 ): void => {
   hookHasRun = true
   const running = hooks.includes(hook) ? hooks : [...hooks, hook]
