@@ -99,12 +99,20 @@ const isGlobList = (value: unknown): value is string[] =>
   Array.isArray(value) &&
   value.every(entry => typeof entry === 'string' && entry.length > 0)
 
+/** How a glob starts that can match a path. */
+const PATH_START_REGEX = /^[/*?]/u
+
 const checkGlobs = (name: string, globs: readonly string[]): void => {
   for (const glob of globs) {
     try {
       compileGlob(glob)
     } catch (error) {
       throw invalid(`${name}: '${glob}' — ${(error as Error).message}`)
+    }
+    if (!PATH_START_REGEX.test(glob)) {
+      console.warn(
+        `logixlysia: ${name}: '${glob}' matches nothing, because a path starts with '/'; use '/${glob}'`
+      )
     }
   }
 }

@@ -93,6 +93,10 @@ Like every other tail rule, `keep` does nothing without head rates. It runs afte
 
 Everything else is literal, and patterns are anchored, so `/v1/users` matches only `/v1/users`.
 
+Write a path the way the route is written: `/café` and `/my files` match the requests to those routes, whose URLs hold `/caf%C3%A9` and `/my%20files`. The encoded form matches too. In a request's path, `?` stands for one character of the encoded form, so use `*` for a character that a URL encodes.
+
+A path starts with `/`. A pattern that starts with neither `/` nor a wildcard, such as `health`, matches nothing, and a warning at startup names it.
+
 A pattern that ends in `/**` also matches the path before it, so `/api/**` matches `/api` and everything under it, and does not match `/apix`.
 
 ### Buffer cap
