@@ -61,8 +61,11 @@ const vendor = Bun.serve({
     run.mostEntries = Math.max(run.mostEntries, entries.length)
     const reply = replies[run.calls % replies.length]
     run.calls += 1
+    // A date a few milliseconds away. A zero waits for the backoff, and a flush
+    // of many batches would outlast the two seconds it gets here.
+    const soon = new Date(Date.now() + 10).toISOString()
     if (reply === 'retry' || reply === 'hold') {
-      const headers = { 'retry-after': reply === 'hold' ? '1' : '0' }
+      const headers = { 'retry-after': reply === 'hold' ? '1' : soon }
       const status = run.calls % 2 === 0 ? 429 : 503
       return new Response('', { headers, status })
     }
@@ -72,7 +75,7 @@ const vendor = Bun.serve({
     if (reply === 'bad' || reply === 'err') {
       const final = reply === 'bad' || adapter === 'otlp'
       run.refused += final ? entries.length : 0
-      const headers = { location: '/moved', 'retry-after': '0' }
+      const headers = { location: '/moved', 'retry-after': soon }
       // A redirect is refused like a 400, and never followed.
       const refusal = run.calls % 2 === 0 ? 307 : 400
       return new Response('', {

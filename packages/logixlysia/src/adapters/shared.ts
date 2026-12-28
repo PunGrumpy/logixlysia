@@ -312,13 +312,13 @@ const retryAfterOf = (response: Response | undefined): number | undefined => {
   if (!value) {
     return
   }
-  if (/^\d+$/u.test(value)) {
-    return Number(value) * 1000
-  }
-  // `Date.parse` is lenient enough to read `"+5"` and `"5.5"` as dates in
-  // 2001, so a date already in the past is no hint at all rather than a delay
-  // of zero, which would retry with no backoff.
-  const delta = Date.parse(value) - Date.now()
+  // `Date.parse` is lenient enough to read `"+5"` and `"5.5"` as dates in 2001.
+  const delta = /^\d+$/u.test(value)
+    ? Number(value) * 1000
+    : Date.parse(value) - Date.now()
+  // A date already in the past is no hint at all, and neither is a zero, which
+  // is what a wait under a second rounds down to: either would retry with no
+  // backoff.
   return delta > 0 ? delta : undefined
 }
 
