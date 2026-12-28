@@ -12,6 +12,7 @@ import { compileGlob } from '../sampling/glob'
 import { describeType } from '../utils/describe'
 import { isObject } from '../utils/is-record'
 import { parseInterval, parseRetention, parseSize } from '../utils/rotation'
+import { warnUnknownOptions } from './unknown-options'
 
 const invalid = (problem: string, ErrorType: ErrorConstructor = Error): Error =>
   new ErrorType(`logixlysia: invalid ${problem}`)
@@ -591,6 +592,16 @@ const dropNullOptions = (config: Options['config']): Options['config'] =>
 
 /** Applies preset defaults; explicit `config` keys override preset values. */
 export const resolveOptions = (options: Options = {}): Options => {
+  // `isProd && { … }` gives `false`, which counts as unset.
+  check(
+    'options —',
+    options === null || options ? options : undefined,
+    OBJECT,
+    TypeError
+  )
+  const own = options.config || undefined
+  check('options — config', own, OBJECT, TypeError)
+  warnUnknownOptions(options)
   const { preset } = options
   if (preset && !VALID_PRESETS.has(preset)) {
     throw new Error(
@@ -598,7 +609,7 @@ export const resolveOptions = (options: Options = {}): Options => {
     )
   }
 
-  const given = dropNullOptions(options.config)
+  const given = dropNullOptions(own)
   const resolved: Options = {
     ...options,
     config: preset ? mergeConfig(PRESET_DEFAULTS[preset], given ?? {}) : given
