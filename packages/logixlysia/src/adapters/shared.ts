@@ -588,7 +588,7 @@ interface Batch {
   count: number
   /** Set once: an answer that lands after a close gave it up is not counted. */
   ended: boolean
-  fromOthers: number
+  notByOnDropped: number
   /** `holdsBegun` when its latest request started. */
   holdsSeen: number
   /** How many entries had left the buffer before it. */
@@ -824,8 +824,8 @@ export const createBatchQueue = (input: {
   let holdsBegun = 0
   /** Whether the last batch to end was lost. */
   let failing = false
-  let losing = false
-  const hookLines = new WeakSet<LogEntry>()
+  let onDroppedMayLog = false
+  const loggedByOnDropped = new WeakSet<LogEntry>()
 
   const onHold = (): boolean => performance.now() < heldUntil
   const hasSlot = (): boolean => inFlight.size < maxConcurrentRequests
@@ -847,7 +847,7 @@ export const createBatchQueue = (input: {
     count: number,
     reason: 'closed' | 'queue-full' | 'rejected' | 'send-failed'
   ): void => {
-    losing = true
+    onDroppedMayLog = true
     if (count > 0 && onDropped) {
       runFailureHook(onDropped, { count, reason })
     }
@@ -870,7 +870,7 @@ export const createBatchQueue = (input: {
 
   const reportRejected = (batch: Batch, rejected: RejectedEntries): void => {
     const count = Math.min(rejected.count, batch.count)
-    notifyDropped(Math.min(count, batch.fromOthers), 'rejected')
+    notifyDropped(Math.min(count, batch.notByOnDropped), 'rejected')
     report(
       transportError(
         input.name,
@@ -967,7 +967,7 @@ export const createBatchQueue = (input: {
       }
       batch.ended = true
       failing = false
-      losing &&= batch.fromOthers === 0
+      onDroppedMayLog &&= batch.notByOnDropped === 0
       // A request already on the wire when the hold began says nothing
       // about the backend's answer to a request sent after it.
       if (batch.holdsSeen === holdsBegun && onHold()) {
@@ -993,7 +993,7 @@ export const createBatchQueue = (input: {
       }
       batch.ended = true
       failing = true
-      notifyDropped(batch.fromOthers, 'send-failed')
+      notifyDropped(batch.notByOnDropped, 'send-failed')
       if (cause && waiters.has(cause)) {
         cause.failure ??= { error }
       } else {
@@ -1028,7 +1028,8 @@ export const createBatchQueue = (input: {
       controller: new AbortController(),
       count: entries.length,
       ended: false,
-      fromOthers: entries.filter(entry => !hookLines.has(entry)).length,
+      notByOnDropped: entries.filter(entry => !loggedByOnDropped.has(entry))
+        .length,
       holdsSeen: holdsBegun,
       start: taken
     }
@@ -1262,11 +1263,11 @@ export const createBatchQueue = (input: {
     quietest = Math.min(quietest, levelRank(entry.level))
     const waiting = new HeldEntry(entry, text)
     buffer.push(waiting)
-    if (losing && isLoggedBy(onDropped)) {
-      hookLines.add(waiting)
+    if (onDroppedMayLog && isLoggedBy(onDropped)) {
+      loggedByOnDropped.add(waiting)
     }
     if (evicted) {
-      countDropped(hookLines.has(evicted))
+      countDropped(loggedByOnDropped.has(evicted))
     }
     holdBeforeExit(held)
     if (buffer.length >= maxBatchSize && sendsOnItsOwn()) {

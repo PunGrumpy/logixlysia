@@ -229,7 +229,7 @@ const writeRecord = (input: EmitInput): void => {
   }
 }
 
-const withoutHook = (input: EmitInput): EmitInput => {
+const withFailuresOnStderr = (input: EmitInput): EmitInput => {
   const config = { ...input.options.config, onError: undefined }
   const file = input.sinks.file && fileOptions(config)
   return {
@@ -241,7 +241,8 @@ const withoutHook = (input: EmitInput): EmitInput => {
 
 export const emit = (given: EmitInput): EmitOutcome => {
   const onError = given.options.config?.onError
-  const input = onError && isLoggedBy(onError) ? withoutHook(given) : given
+  const input =
+    onError && isLoggedBy(onError) ? withFailuresOnStderr(given) : given
   const { contextStore, level, request, sampling, sinks, store } = input
   const { config } = input.options
 

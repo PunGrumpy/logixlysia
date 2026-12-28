@@ -113,7 +113,7 @@ export class FileSink {
   private handle: FileHandle | null = null
   private bytesWritten = 0
   private openedAt = 0
-  private rotationFailed = false
+  private delaysNextRotation = false
   /** The file stops inside a line, so the next write starts a new one. */
   private midLine = false
   latestOptions: FileSinkOptions = {}
@@ -289,9 +289,9 @@ export class FileSink {
     const handle = await fs.open(this.filePath, 'a', logFileMode)
     try {
       const { birthtimeMs, size } = await handle.stat()
-      this.bytesWritten = this.rotationFailed ? 0 : size
+      this.bytesWritten = this.delaysNextRotation ? 0 : size
       this.openedAt = resolveOpenedAt(
-        this.rotationFailed ? undefined : birthtimeMs,
+        this.delaysNextRotation ? undefined : birthtimeMs,
         Date.now()
       )
       // A file it may not read is continued the way this sink left it.
@@ -300,7 +300,7 @@ export class FileSink {
       await settle(handle.close())
       throw error
     }
-    this.rotationFailed = false
+    this.delaysNextRotation = false
     this.handle = handle
   }
 
@@ -355,7 +355,7 @@ export class FileSink {
         )
       }
     } catch (error) {
-      this.rotationFailed = true
+      this.delaysNextRotation = true
       options.onRotationError?.(error)
     }
   }
