@@ -44,7 +44,7 @@ const watch = async (
   try {
     await pending
   } catch (error) {
-    reportTransportError(error, onError)
+    reportTransportError(error, onError, transport)
   } finally {
     pendingWork.delete(pending)
   }
@@ -143,7 +143,7 @@ export const logToTransports = (input: LogToTransportsInput): void => {
         watch(transport, result, onError)
       }
     } catch (error) {
-      reportTransportError(error, onError)
+      reportTransportError(error, onError, transport)
     }
   }
   if (shares) {
@@ -163,7 +163,7 @@ const runLifecycleCall = async (
     try {
       await (signal ? transport[method]?.({ signal }) : transport[method]?.())
     } catch (error) {
-      reportTransportError(error, onError)
+      reportTransportError(error, onError, transport)
     }
   })()
   // Stops waiting at the deadline whether or not the transport reads the

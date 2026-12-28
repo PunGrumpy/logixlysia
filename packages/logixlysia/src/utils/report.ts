@@ -127,21 +127,30 @@ const runningHooks = new AsyncLocalStorage<readonly ErrorHook[]>()
 export const isLoggedBy = (onError: ErrorHook): boolean =>
   runningHooks.getStore()?.includes(onError) === true
 
-export type ErrorReporter = (error: unknown, onError?: ErrorHook) => void
+/** `source` is what failed, such as one transport of several. */
+export type ErrorReporter = (
+  error: unknown,
+  onError?: ErrorHook,
+  source?: object
+) => void
 
 export const createErrorReporter = (
   sink: SinkErrorContext['sink'],
   label: string
 ): ErrorReporter => {
-  const print = createPrinter(label)
-  return (error, onError) => {
+  // One for each source: the first to fail on every request would otherwise
+  // take each turn to print, and nobody would hear of the others.
+  const printers = new WeakMap<object, (error: unknown) => boolean>()
+  return (error, onError, source = printers) => {
     if (onError) {
       const hooks = runningHooks.getStore() ?? []
       const running = hooks.includes(onError) ? hooks : [...hooks, onError]
       runHook(() => runningHooks.run(running, onError, { error, sink }))
-    } else {
-      print(error)
+      return
     }
+    const print = printers.get(source) ?? createPrinter(label)
+    printers.set(source, print)
+    print(error)
   }
 }
 

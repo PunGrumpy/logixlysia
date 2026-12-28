@@ -54,14 +54,14 @@ const formatLine = ({
 export const fileOptions = (config: Options['config']): FileSinkOptions => {
   const onError = config?.onError
   const reportFailure = (error: unknown): void =>
-    reportFileError(error, onError)
+    reportFileError(error, onError, config)
   return {
     logDirMode: config?.logDirMode,
     logFileMode: config?.logFileMode,
     logRotation: config?.logRotation,
     onCloseError: reportFailure,
     onLostLine: reportFailure,
-    onRotationError: error => reportRotationError(error, onError)
+    onRotationError: error => reportRotationError(error, onError, config)
   }
 }
 

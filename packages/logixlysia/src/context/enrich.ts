@@ -68,7 +68,7 @@ const runPhase = <TInput>(
       // store would merge a placeholder for it.
       contextStore.mergeContext(key, copyFields(fields))
     } catch (error) {
-      reportEnricherError(error, onError)
+      reportEnricherError(error, onError, hook)
     }
   }
 }
