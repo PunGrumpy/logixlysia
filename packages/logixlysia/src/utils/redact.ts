@@ -1589,8 +1589,8 @@ const FRAMES_START = '\n    at '
 const NAME_END = ': '
 /** A message such as `=abc` can be the value of the name before it. */
 const PAIR_VALUE_REGEX = /^\s*=/u
-/** Frames with nothing to mask, by length: comparing two texts is far cheaper than hashing one. */
-const cleanFrames = new Map<number, string>()
+/** Frames with nothing to mask. */
+const cleanFrames = new Set<string>()
 const MAX_CLEAN_FRAMES = 256
 const MAX_CLEAN_LENGTH = 8192
 const PAIR_MARK_REGEX = /[="]/u
@@ -1605,7 +1605,7 @@ const redactFrames = (frames: string, rules?: RedactRules): string => {
   if (rules?.patterns !== undefined) {
     return redactErrorText(frames, rules)
   }
-  if (cleanFrames.get(frames.length) === frames) {
+  if (cleanFrames.has(frames)) {
     return frames
   }
   const redacted = redactErrorText(frames, rules)
@@ -1617,7 +1617,7 @@ const redactFrames = (frames: string, rules?: RedactRules): string => {
     if (cleanFrames.size >= MAX_CLEAN_FRAMES) {
       cleanFrames.clear()
     }
-    cleanFrames.set(frames.length, copyText(frames))
+    cleanFrames.add(copyText(frames))
   }
   return redacted
 }
