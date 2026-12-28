@@ -44,7 +44,7 @@ logRotation: {
 
 Supported formats: a number plus a unit — `'1h'` (hours), `'1d'` (days), `'1w'` (weeks). Minutes and bare numbers are not accepted.
 
-> [!NOTE] Interval rotation is evaluated when a log line is written, not on a wall-clock timer. If the process writes nothing for longer than `interval`, the file rotates on the next write — an idle process's file can exceed `interval` in age until traffic resumes. The file's age is read from its creation time where the filesystem records one, so it survives restarts; on a filesystem that does not, the clock starts when the process opens the file.
+> [!NOTE] Interval rotation is evaluated when a log line is written, not on a wall-clock timer. If the process writes nothing for longer than `interval`, the file rotates on the next write — an idle process's file can exceed `interval` in age until traffic resumes. The file's age is read from its creation time where the filesystem records one, so it survives restarts; on a filesystem that does not, the clock starts when the process opens the file. If the machine's clock is set back to before that time, the age counts from the next write.
 
 ### Retention Policy
 

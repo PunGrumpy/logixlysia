@@ -315,6 +315,8 @@ export class FileSink {
     }
 
     try {
+      // A clock set back would make the file wait until it had caught up.
+      this.openedAt = Math.min(this.openedAt, Date.now())
       const isDue =
         trigger === 'size'
           ? rotation.maxSize !== undefined &&
