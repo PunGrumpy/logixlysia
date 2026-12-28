@@ -445,7 +445,8 @@ const frameLocation = (line: string): string | undefined => {
   if (end === null || !frame.startsWith(FRAME_START)) {
     return
   }
-  const afterParen = frame.indexOf('(') + 1
+  // Without a function name, a paren belongs to the path.
+  const afterParen = frame.endsWith(')') ? frame.indexOf('(') + 1 : 0
   const start =
     afterParen > 0 && afterParen < end.index ? afterParen : FRAME_START.length
   return start < end.index
