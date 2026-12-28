@@ -5,7 +5,7 @@ import type {
   TailSamplingConfig
 } from '../interfaces'
 import type { RequestOutcome } from '../types/config'
-import { catchRejection } from '../utils/hook'
+import { catchRejection, isThenable } from '../utils/hook'
 import { createErrorReporter } from '../utils/report'
 import { compileGlob, isMatchablePath, matchesAnyGlob } from './glob'
 import type { PathGlob } from './glob'
@@ -88,6 +88,9 @@ const reportKeepError = createErrorReporter(
   'tail keep predicate failed'
 )
 
+const ASYNC_KEEP_MESSAGE =
+  'sampling.tail.keep must be synchronous; this one returned a promise, so the request was not kept by it'
+
 // A thrown error the client got below 400 for (a stream that failed after its
 // first chunk, an error answered with a redirect) is still logged at ERROR, so
 // the status rule weighs it as the 500 it is logged as.
@@ -111,13 +114,15 @@ const matchesTail = (
   if (keep === undefined) {
     return false
   }
-  const report = (error: unknown): void => reportKeepError(error, onError)
   try {
     const kept: unknown = keep(outcome)
-    catchRejection(kept, report)
+    if (isThenable(kept)) {
+      catchRejection(kept)
+      throw new TypeError(ASYNC_KEEP_MESSAGE)
+    }
     return kept === true
   } catch (error) {
-    report(error)
+    reportKeepError(error, onError)
     return false
   }
 }
