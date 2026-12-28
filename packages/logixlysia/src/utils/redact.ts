@@ -1010,11 +1010,13 @@ const QUERY_NAME_START_REGEX = /[;&?]/u
 /** `==`, `===` and `=>` make no pair. */
 const OPERATOR_END_REGEX = /[=>]/u
 /**
- * `"name":"` in JSON that error text quotes. In JSON inside a JSON string each
- * quote has backslashes in front, as many before the value as after the name.
+ * `"name":"` in JSON that error text quotes, or `"name":` before a number. In
+ * JSON inside a JSON string each quote has backslashes in front, as many before
+ * the value as after the name.
  */
 const ERROR_JSON_REGEX =
-  /"(?=(?<name>[^"\\]+))\k<name>(?<slashes>\\*)"\s*:\s*\k<slashes>"/gu
+  /"(?=(?<name>[^"\\]+))\k<name>(?<slashes>\\*)"\s*:\s*(?:\k<slashes>"|(?=-?\d))/gu
+const JSON_NUMBER_REGEX = /[-+.\dEe]+/uy
 const OPENING_QUOTE_REGEX = /(?<slashes>\\*)(?<quote>["'])/uy
 const BARE_VALUE_REGEX = /[^\s,;&"')}]*/uy
 const BACKSLASH_REGEX = /\\/u
@@ -1069,7 +1071,13 @@ const jsonValueSpans = (
       return
     }
     const start = match.index + match[0].length
-    maskedTo = quotedValueEnd(text, start, '"', slashes.length)
+    if (match[0].endsWith('"')) {
+      maskedTo = quotedValueEnd(text, start, '"', slashes.length)
+    } else {
+      JSON_NUMBER_REGEX.lastIndex = start
+      JSON_NUMBER_REGEX.test(text)
+      maskedTo = JSON_NUMBER_REGEX.lastIndex
+    }
     return maskedTo > start ? [start, maskedTo] : undefined
   })
 }
@@ -1524,13 +1532,20 @@ const unboxString = (value: object): string | undefined => {
 type Place = 'context' | 'error' | 'line'
 
 const CONTEXT_ERROR_KEYS: ReadonlySet<string> = new Set(['err', 'error'])
-/** `errors` is what an AggregateError holds, and `value` a thrown value that is not an error, written out. */
+/**
+ * `errors` is what an AggregateError holds, and `value` a thrown value that is
+ * not an error, written out. `fix` is left out: it is advice, and can show how
+ * to write a pair.
+ */
 const ERROR_TEXT_KEYS: ReadonlySet<string> = new Set([
   'cause',
+  'detail',
   'errors',
+  'internal',
   'message',
   'stack',
-  'value'
+  'value',
+  'why'
 ])
 
 /** What a sink reads of an error besides its name, message, stack and own fields. */
