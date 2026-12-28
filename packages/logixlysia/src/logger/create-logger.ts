@@ -29,7 +29,8 @@ type Chalk = typeof chalkModule
 // time, so it loads when a text logger is created on a terminal and any other
 // logger never pays for it. Node before 22.12 cannot require an ES module, and
 // a CommonJS bundle leaves import.meta.url undefined so createRequire throws;
-// either way the lines stay plain.
+// either way the lines stay plain. chalk colors nothing at level 0, for example
+// with TERM=dumb, and a background it does not print would name no level.
 const resolveColors = ({ config }: Options): Chalk | null => {
   const wantsColor =
     (config?.useColors ?? true) &&
@@ -40,7 +41,8 @@ const resolveColors = ({ config }: Options): Chalk | null => {
   }
   try {
     const requireChalk = createRequire(import.meta.url)
-    return (requireChalk('chalk') as { default: Chalk }).default
+    const { default: chalk } = requireChalk('chalk') as { default: Chalk }
+    return chalk.level === 0 ? null : chalk
   } catch {
     return null
   }
