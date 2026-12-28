@@ -43,9 +43,10 @@ export interface SamplingRuntime {
    * fixes its head-sampling roll, so every record it emits is kept or dropped
    * together.
    */
-  begin: (key: object, mayOpen?: boolean) => void
+  begin: (key: object) => void
   /** Holds a head-dropped record, up to `maxBufferedPerRequest`. */
   buffer: (key: object, record: BufferedRecord) => void
+  bufferBeforeBegin: (key: object) => void
   decide: (level: LogLevel, key: object) => SamplingDecision
   /**
    * Resolves the tail verdict for a finished request. Returns the records to
@@ -174,11 +175,9 @@ export const resolveSampling = (
   }
 
   return {
-    begin(key, mayOpen = false) {
-      if (!mayOpen) {
-        rolls.set(key, lastRolls.get(key) ?? random() * FULL_RATE)
-        lastRolls.delete(key)
-      }
+    begin(key) {
+      rolls.set(key, lastRolls.get(key) ?? random() * FULL_RATE)
+      lastRolls.delete(key)
       if (tail) {
         inFlight.add(key)
       }
@@ -191,6 +190,12 @@ export const resolveSampling = (
         return
       }
       bucket.push(record)
+    },
+
+    bufferBeforeBegin(key) {
+      if (tail) {
+        inFlight.add(key)
+      }
     },
 
     decide(level, key) {

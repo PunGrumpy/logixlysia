@@ -117,11 +117,14 @@ const returnedError = (returned: unknown): Error | undefined => {
   }
 }
 
-const ownAnswers = new WeakMap<Error, number | undefined>()
+const toResponseStatuses = new WeakMap<Error, number | undefined>()
 
-const keepOwnAnswer = async (error: Error, answer: unknown): Promise<void> => {
+const keepToResponseStatus = async (
+  error: Error,
+  answer: unknown
+): Promise<void> => {
   const given = types.isPromise(answer) ? await answer : answer
-  ownAnswers.set(
+  toResponseStatuses.set(
     error,
     isResponse(given)
       ? sendableStatus(given.status)
@@ -133,17 +136,17 @@ const keepOwnAnswer = async (error: Error, answer: unknown): Promise<void> => {
  * Elysia calls the `toResponse()` of a returned error after the last hook that
  * could see the answer, and it must not run twice.
  */
-const followOwnAnswer = (error: Error): void => {
+const followToResponse = (error: Error): void => {
   const toResponse: unknown = Reflect.get(error, 'toResponse')
-  if (typeof toResponse !== 'function' || ownAnswers.has(error)) {
+  if (typeof toResponse !== 'function' || toResponseStatuses.has(error)) {
     return
   }
-  ownAnswers.set(error, undefined)
+  toResponseStatuses.set(error, undefined)
   Reflect.defineProperty(error, 'toResponse', {
     configurable: true,
     value: (...args: unknown[]): unknown => {
       const answer: unknown = Reflect.apply(toResponse, error, args)
-      settle(keepOwnAnswer(error, answer))
+      settle(keepToResponseStatus(error, answer))
       return answer
     },
     writable: true
@@ -152,7 +155,7 @@ const followOwnAnswer = (error: Error): void => {
 
 const returnedErrorStatus = (error: Error, status: number): number => {
   if (typeof Reflect.get(error, 'toResponse') === 'function') {
-    return ownAnswers.get(error) ?? status
+    return toResponseStatuses.get(error) ?? status
   }
   return status === DEFAULT_STATUS ? SERVER_ERROR_STATUS : status
 }
@@ -645,7 +648,7 @@ interface RequestRecord extends InstanceRecord {
   pendingHandler?: Promise<unknown>
   phase: 'open' | 'streaming' | 'closed'
   requestId?: ChosenRequestId
-  returnedError?: Error
+  provisionalError?: Error
   scopeOpen: boolean
   seenByWrap: boolean
   /** The `set.headers` the scope opened with, the request id in it. */
@@ -736,7 +739,7 @@ const keepReturnedError = (
   if (error) {
     for (const record of recordsOf(shared)) {
       if (record.phase !== 'closed') {
-        record.returnedError = error
+        record.provisionalError = error
       }
     }
   }
@@ -744,9 +747,9 @@ const keepReturnedError = (
 
 const settleReturnedError = (record: RequestRecord, status: number): void => {
   if (status >= CLIENT_ERROR_STATUS) {
-    record.error ??= record.returnedError
+    record.error ??= record.provisionalError
   }
-  record.returnedError = undefined
+  record.provisionalError = undefined
 }
 
 /**
@@ -1311,7 +1314,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       log: undefined,
       phase: 'open',
       requestId: undefined,
-      returnedError: undefined,
+      provisionalError: undefined,
       scopeOpen: false,
       seenByWrap: false,
       setHeaders: undefined,
@@ -1461,8 +1464,10 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       if (shared.set) {
         // Elysia 2 has the logger of the last instance in the store.
         openRequestScope(request, record, shared.set, true)
+      } else if (shared.wrapper === undefined) {
+        bufferBeforeRoll(request, record)
       } else {
-        rollRequest(request, record, shared.wrapper === undefined)
+        rollRequest(request, record)
       }
     }
     const timing = { beforeTime: shared.startedAt, dispatch: record }
@@ -1555,14 +1560,16 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     value: getRequestScopedLogger
   })
 
-  const rollRequest = (
-    request: Request,
-    record: RequestRecord,
-    mayOpen = false
-  ): void => {
+  const rollRequest = (request: Request, record: RequestRecord): void => {
     if (!record.isSampled) {
-      logger.beginRequest(request, record, mayOpen)
-      record.isSampled = !mayOpen
+      logger.beginRequest(request, record)
+      record.isSampled = true
+    }
+  }
+
+  const bufferBeforeRoll = (request: Request, record: RequestRecord): void => {
+    if (!record.isSampled) {
+      logger.beginRequest(request, record, 'before-begin')
     }
   }
 
@@ -1978,8 +1985,8 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       const handled = await pending
       scopeBody(request, record, handled)
       keepReturnedError(record, handled)
-      if (record.returnedError) {
-        followOwnAnswer(record.returnedError)
+      if (record.provisionalError) {
+        followToResponse(record.provisionalError)
         // Elysia makes the answer of it once this has let go.
         await hooksRan
       }
@@ -2055,9 +2062,9 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       handOffEarly(record, finishWhenSettled(request, record, set, returned))
       return
     }
-    if (record.returnedError) {
+    if (record.provisionalError) {
       // A later hook can still answer in its place, so the last hook has the line.
-      followOwnAnswer(record.returnedError)
+      followToResponse(record.provisionalError)
       claimLine(record)
       exitRequestScope(record)
       closeUnwrappedLater(request, record, set)

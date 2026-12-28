@@ -206,7 +206,7 @@ export interface PluginLogger extends Logger {
   beginRequest: (
     request: RequestInfo,
     dispatch?: InstanceRecord,
-    mayOpen?: boolean
+    stage?: 'before-begin'
   ) => void
   /** Returns the number of buffered records the tail verdict replayed. */
   finalizeRequest: (
@@ -317,9 +317,14 @@ const buildLogger = (
   }
 
   return {
-    beginRequest: (request, dispatch, mayOpen) => {
+    beginRequest: (request, dispatch, stage) => {
       if (sampling && !isExcludedRequest(sinks, request)) {
-        sampling.begin(recordKey(contextStore, request, dispatch), mayOpen)
+        const key = recordKey(contextStore, request, dispatch)
+        if (stage === 'before-begin') {
+          sampling.bufferBeforeBegin(key)
+        } else {
+          sampling.begin(key)
+        }
       }
     },
     debug: (request, message, context) => {
