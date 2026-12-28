@@ -255,11 +255,10 @@ const PLACEHOLDERS: Record<string, (line: Line) => string> = {
     if (config?.ip !== true) {
       return ''
     }
-    const forwarded = request.headers.get('x-forwarded-for')
-    const ip = forwarded
-      ? forwarded.split(',')[0]?.trim()
-      : request.headers.get('x-real-ip')
-    return sanitizeLogText(ip, 64)
+    const value =
+      request.headers.get('x-forwarded-for') || request.headers.get('x-real-ip')
+    // The client can write anything after its address, which has no space.
+    return sanitizeLogText(value?.split(/[\s,]/u)[0], 64)
   },
   '{level}': ({ format: { colors }, level }) =>
     colors ? onLevelColor(colors, level, level) : level,
