@@ -178,12 +178,14 @@ const TRACE_ID_NAME_REGEX =
   /^(?:(?:parent-)?span-id|trace-id|x-b3-(?:trace-?id|(?:parent-)?span-id|(?:parent)?spanid)|x-datadog-(?:parent|trace)-id)$|(?:^|[.:[\]])(?:span|trace|(?:span|trace|transaction)\.parent)\.id$/u
 
 const TRACEPARENT_NAME_REGEX = /^trace-?parent$/u
+const VERSION_NAME_REGEX = /(?:^|-)version$/u
 
 interface KeyName {
   forms: readonly [string, string]
   isSensitive: boolean
   isTraceId: boolean
   isTraceparent: boolean
+  isVersion: boolean
 }
 
 /**
@@ -214,7 +216,8 @@ const readKeyName = (source: string): KeyName => {
         SENSITIVE_NAME_REGEX.test(withoutNumbers(form))
       ),
       isTraceId: all.some(form => TRACE_ID_NAME_REGEX.test(form)),
-      isTraceparent: forms.some(form => TRACEPARENT_NAME_REGEX.test(form))
+      isTraceparent: forms.some(form => TRACEPARENT_NAME_REGEX.test(form)),
+      isVersion: all.some(form => VERSION_NAME_REGEX.test(form))
     }
     if (isKept) {
       if (keyNames.size >= MAX_KEY_NAMES) {
@@ -1219,16 +1222,20 @@ const redactErrorText = (text: string, rules?: RedactRules): string => {
 /** Hex ids, or decimal ids up to 64 bits. */
 const ID_REGEX = /^(?:[\da-f]{16}|[\da-f]{32}|\d{1,20})$/iu
 const TRACEPARENT_REGEX = /^[\da-f]{2}-[\da-f]{32}-[\da-f]{16}-[\da-f]{2}$/iu
+const WHOLE_IPV4_REGEX = new RegExp(`^${IPV4}$`, 'u')
 
 /**
- * A span id can be all digits that pass the card check, and a masked id no
- * longer links the line to its trace, so the built-in value patterns skip an
- * id under one of these names. The caller's own patterns still run.
+ * What the name shows to be no secret, whatever it looks like, so the built-in
+ * value patterns skip it. A span id can be all digits that pass the card check,
+ * and a masked id no longer links the line to its trace. The version Chrome
+ * sends, `120.0.0.0`, reads as an address once it stands without its
+ * `Chrome/`. The caller's own patterns still run.
  */
-const isTraceId = (name: KeyName, value: unknown): value is string =>
+const isIdOrVersion = (name: KeyName, value: unknown): value is string =>
   typeof value === 'string' &&
   ((name.isTraceId && ID_REGEX.test(value)) ||
-    (name.isTraceparent && TRACEPARENT_REGEX.test(value)))
+    (name.isTraceparent && TRACEPARENT_REGEX.test(value)) ||
+    (name.isVersion && WHOLE_IPV4_REGEX.test(value)))
 
 /**
  * The host cannot hold `[REDACTED]`: `[` opens an IPv6 literal. Userinfo would
@@ -1396,7 +1403,7 @@ const redactHeaderValue = (
   if (isSensitiveKey(name, rules?.keys)) {
     return REDACTED_TEXT
   }
-  if (isTraceId(readKeyName(name), value)) {
+  if (isIdOrVersion(readKeyName(name), value)) {
     return maskPatterns(value, [], rules?.patterns)
   }
   if (!URL_VALUED_HEADERS.has(name.toLowerCase())) {
@@ -1790,7 +1797,7 @@ class Walk {
       ) {
         return REDACTED_TEXT
       }
-      if (isTraceId(name, value)) {
+      if (isIdOrVersion(name, value)) {
         return maskPatterns(value, [], this.#rules?.patterns)
       }
     }
