@@ -154,7 +154,7 @@ const withoutNumbers = (name: string): string =>
     .filter(part => part !== '')
     .join('-')
 
-const KEY_SEGMENT_SEPARATOR_REGEX = /[.:[\]]+[$@]?|^[$@]/u
+const KEY_SEGMENT_SEPARATOR_REGEX = /(?:[.:[\]]|[?&;#](?!\s))+[$@]?|^[$@]/u
 const INDEX_SEGMENT_REGEX = /^\d*$/u
 
 /**
@@ -162,10 +162,14 @@ const INDEX_SEGMENT_REGEX = /^\d*$/u
  * only the last segment names the value: `k8s.secret.name` is a name, while
  * `user.password` and `token[0]` hold a secret. An SQL parameter starts with
  * `$`, `@` or `:`; a `@` further in is part of a name, as in `cookie@1.0.2`.
+ * A URL joined or escaped badly leaves a mark or a space in a name: the query
+ * of `/cb??a=1&amp;token=…` holds `?a` and `amp;token`. A mark before a space
+ * is prose, as in `Privacy & cookies`.
  */
 const leafOfKey = (key: string): string =>
   key
     .split(KEY_SEGMENT_SEPARATOR_REGEX)
+    .map(segment => segment.trim())
     .findLast(segment => !INDEX_SEGMENT_REGEX.test(segment)) ?? key
 
 /**
