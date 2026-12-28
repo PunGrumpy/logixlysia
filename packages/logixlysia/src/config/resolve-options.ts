@@ -162,6 +162,9 @@ const validateSampling = ({ sampling }: LogixlysiaConfig): void => {
         `sampling config — head.${level} is not a valid level (must be DEBUG, INFO, WARNING, or ERROR)`
       )
     }
+    if (rate === undefined) {
+      continue
+    }
     if (!(isNonNegativeNumber(rate) && rate <= 100)) {
       throw invalid(
         `sampling config — head.${level} must be a number between 0 and 100`
@@ -508,15 +511,23 @@ const OFF_WHEN_FALSE = new Set([
   'sampling.tail'
 ])
 
+/** Options in an object that count a `null` as unset; in any other it throws. */
+const UNSET_WHEN_NULL = new Set([
+  'logFilter.accessLine',
+  'logRotation.compress',
+  'sampling.head',
+  'sampling.tail'
+])
+
 const validateOptionTypes = (config: LogixlysiaConfig): void => {
   for (const { keys, name, path, rule } of OPTION_TYPES) {
     let value: unknown = config
     for (const key of keys) {
       value = (value as Record<string, unknown> | null | undefined)?.[key]
     }
-    // `sampling.tail: null` counts as unset. A `null` that may not fails later.
     const isUnset =
-      value === null || (value === false && OFF_WHEN_FALSE.has(path))
+      (value === null && UNSET_WHEN_NULL.has(path)) ||
+      (value === false && OFF_WHEN_FALSE.has(path))
     check(name, isUnset ? undefined : value, rule, TypeError)
   }
 }
