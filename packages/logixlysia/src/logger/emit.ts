@@ -231,7 +231,7 @@ const writeRecord = (input: EmitInput): void => {
 
 const withFailuresOnStderr = (input: EmitInput): EmitInput => {
   const config = { ...input.options.config, onError: undefined }
-  const file = input.sinks.file && fileOptions(config)
+  const file = input.sinks.file && fileOptions(config, input.options.config)
   return {
     ...input,
     options: { ...input.options, config },

@@ -49,18 +49,24 @@ const formatLine = ({
   return `${head}${message ? ` ${sanitizeLogText(message)}` : ''}${contextText(data.context)}\n`
 }
 
-/** What the file of a config needs. One for all its lines, as each holds it. */
-export const fileOptions = (config: Options['config']): FileSinkOptions => {
+/**
+ * What the file of a config needs. One for all its lines, as each holds it.
+ * `source` is what the limit on stderr is kept for.
+ */
+export const fileOptions = (
+  config: Options['config'],
+  source = config
+): FileSinkOptions => {
   const onError = config?.onError
   const reportFailure = (error: unknown): void =>
-    reportFileError(error, onError, config)
+    reportFileError(error, onError, source)
   return {
     logDirMode: config?.logDirMode,
     logFileMode: config?.logFileMode,
     logRotation: config?.logRotation,
     onCloseError: reportFailure,
     onLostLine: reportFailure,
-    onRotationError: error => reportRotationError(error, onError, config)
+    onRotationError: error => reportRotationError(error, onError, source)
   }
 }
 

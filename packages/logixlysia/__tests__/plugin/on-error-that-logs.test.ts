@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
+import { mkdirSync, utimesSync } from 'node:fs'
 import path from 'node:path'
 import { Elysia } from 'elysia'
 import { flushLogixlysia, logixlysia } from '../../src'
@@ -105,3 +106,54 @@ describe.each(Object.entries(sinks))('with %s', (_sink, configFor) => {
     }
   )
 })
+
+const broken: typeof sinks = {
+  ...sinks,
+  // Each line is rotated away. Retention then takes a folder for the oldest
+  // log, and fails to remove it as a file for every user, root included.
+  'a log file with an old log that cannot be removed': directory => {
+    const logFilePath = path.join(directory, 'app.log')
+    const undeletable = `${logFilePath}.2020-01-01-00-00-00-000`
+    mkdirSync(undeletable)
+    utimesSync(undeletable, 0, 0)
+    return { logFilePath, logRotation: { maxFiles: 1, maxSize: 1 } }
+  }
+}
+
+test.each(Object.entries(broken))(
+  'with %s, the lines of an onError that logs are named on stderr once in five seconds',
+  async (_sink, configFor) => {
+    const requests = 4
+    let calls = 0
+    const options: Options = {
+      config: {
+        ...configFor(dir),
+        disableInternalLogger: true,
+        onError: ({ sink }) => {
+          calls += 1
+          if (calls < ENOUGH) {
+            logger.error(failed, `${sink} failed`)
+          }
+        },
+        showStartupMessage: false
+      }
+    }
+    const plugin = logixlysia(options)
+    const { logger } = plugin.store
+    const app = new Elysia().use(plugin).get('/', () => 'ok')
+    const serve = async (left: number): Promise<void> => {
+      await app.handle(new Request('http://localhost/'))
+      // Once for the request, and once for the line its failure made the hook log.
+      await flushLogixlysia(options)
+      await sleep(5)
+      await flushLogixlysia(options)
+      if (left > 1) {
+        await serve(left - 1)
+      }
+    }
+    await serve(requests)
+
+    expect(calls).toBe(requests)
+    expect(console.spies.error).toHaveBeenCalledTimes(1)
+  }
+)
