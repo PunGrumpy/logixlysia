@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { inspect } from 'node:util'
 import type { SinkErrorContext } from '../interfaces'
 import { runHook } from './hook'
+import { isObject } from './is-record'
 import { aggregatedErrors, stringifyForLog } from './json'
 import { sanitizeLogText } from './sanitize'
 import { canReadStack } from './stack'
@@ -117,25 +118,77 @@ export const createPrinter = (label: string): ((error: unknown) => boolean) => {
 
 type ErrorHook = (context: SinkErrorContext) => void
 
-const runningHooks = new AsyncLocalStorage<readonly object[]>()
+/**
+ * The failure hooks behind a line: the one that logged it, and each one whose
+ * own line that hook was called for.
+ */
+export type HooksBehind = readonly object[]
+
+export const NO_HOOKS: HooksBehind = []
+const runningHooks = new AsyncLocalStorage<HooksBehind>()
 /** Until a failure hook runs, no line has to ask which one logged it. */
 let hookHasRun = false
+
+/** The hooks behind a line that is logged now. */
+export const hooksBehindLine = (): HooksBehind =>
+  (hookHasRun && runningHooks.getStore()) || NO_HOOKS
 
 /**
  * A caller's hook can log. When that line is lost too, a call of the hook would
  * make it log again, and so on without end.
  */
 export const isLoggedBy = (hook: object | undefined): boolean =>
-  hook !== undefined &&
-  hookHasRun &&
-  runningHooks.getStore()?.includes(hook) === true
+  hook !== undefined && hooksBehindLine().includes(hook)
+
+/** `hook`, unless the line that is logged now is its own. */
+export const unlessOwn = <T extends object>(
+  hook: T | undefined
+): T | undefined => (isLoggedBy(hook) ? undefined : hook)
+
+/**
+ * The hooks behind one failure of several lines. A line of the app is reason
+ * enough for a failure, so with one there are none. Without one a line of any
+ * of the hooks may have caused it.
+ */
+export const hooksBehindLines = (lines: readonly HooksBehind[]): HooksBehind =>
+  lines.some(({ length }) => length === 0)
+    ? NO_HOOKS
+    : [...new Set(lines.flat())]
+
+/** Set for an error that lost more than the line whose caller gets it. */
+const linesLost = new WeakMap<object, readonly HooksBehind[]>()
+
+export const keepLinesLost = (
+  error: unknown,
+  lines: readonly HooksBehind[]
+): void => {
+  if (isObject(error)) {
+    linesLost.set(error, lines)
+  }
+}
+
+export const linesLostWith = (error: unknown): readonly HooksBehind[] =>
+  (isObject(error) && linesLost.get(error)) || [hooksBehindLine()]
+
+export const runBehind = <A extends unknown[]>(
+  hooks: HooksBehind,
+  call: (...args: A) => void,
+  ...args: A
+): void => {
+  // Most often both are none.
+  if (hooks === hooksBehindLine()) {
+    call(...args)
+  } else {
+    runningHooks.run(hooks, call, ...args)
+  }
+}
 
 export const runFailureHook = <T>(
   hook: (failure: T) => void,
-  failure: T
+  failure: T,
+  hooks = hooksBehindLine()
 ): void => {
   hookHasRun = true
-  const hooks = runningHooks.getStore() ?? []
   const running = hooks.includes(hook) ? hooks : [...hooks, hook]
   runHook(() => runningHooks.run(running, hook, failure))
 }
@@ -154,7 +207,8 @@ export const runOutsideHook = <T>(
 export type ErrorReporter = (
   error: unknown,
   onError?: ErrorHook,
-  source?: object
+  source?: object,
+  hooks?: HooksBehind
 ) => void
 
 export const createErrorReporter = (
@@ -162,13 +216,14 @@ export const createErrorReporter = (
   label: string
 ): ErrorReporter => {
   const printers = new WeakMap<object, (error: unknown) => boolean>()
-  return (error, onError, source = printers) => {
+  return (error, onError, source, hooks) => {
     if (onError) {
-      runFailureHook(onError, { error, sink })
+      runFailureHook(onError, { error, sink }, hooks)
       return
     }
-    const print = printers.get(source) ?? createPrinter(label)
-    printers.set(source, print)
+    const key = source ?? printers
+    const print = printers.get(key) ?? createPrinter(label)
+    printers.set(key, print)
     print(error)
   }
 }

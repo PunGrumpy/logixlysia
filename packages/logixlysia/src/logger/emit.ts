@@ -18,7 +18,7 @@ import { streamOf } from '../utils/color'
 import { elapsedMs } from '../utils/duration'
 import { redact, redactRequest, redactString } from '../utils/redact'
 import type { LoggedRequest, RedactRules } from '../utils/redact'
-import { isLoggedBy, reportFormatError } from '../utils/report'
+import { hooksBehindLine, reportFormatError, unlessOwn } from '../utils/report'
 import { parseRequestUrlOnce } from '../utils/request-url'
 import { formatLogOutput } from './create-logger'
 import type { FormatContexts } from './create-logger'
@@ -207,9 +207,10 @@ const writeRecord = (input: EmitInput): void => {
     : undefined
   const filePath = options.config?.logFilePath
   if (sinks.file && filePath) {
+    const hooks = hooksBehindLine()
     addToFile(
       { data, filePath, jsonLine, level, options, precomputed, request, store },
-      sinks.file
+      hooks.length > 0 ? fileOptions(options.config, hooks) : sinks.file
     )
   }
   if (sinks.hasInternalLogger) {
@@ -229,20 +230,7 @@ const writeRecord = (input: EmitInput): void => {
   }
 }
 
-const withFailuresOnStderr = (input: EmitInput): EmitInput => {
-  const config = { ...input.options.config, onError: undefined }
-  const file = input.sinks.file && fileOptions(config, input.options.config)
-  return {
-    ...input,
-    options: { ...input.options, config },
-    sinks: { ...input.sinks, file }
-  }
-}
-
-export const emit = (given: EmitInput): EmitOutcome => {
-  const onError = given.options.config?.onError
-  const input =
-    onError && isLoggedBy(onError) ? withFailuresOnStderr(given) : given
+export const emit = (input: EmitInput): EmitOutcome => {
   const { contextStore, level, request, sampling, sinks, store } = input
   const { config } = input.options
 
@@ -261,7 +249,7 @@ export const emit = (given: EmitInput): EmitOutcome => {
       try {
         captured = captureLogData(input.data, contextStore.peekContext(key))
       } catch (error) {
-        reportFormatError(error, config?.onError)
+        reportFormatError(error, unlessOwn(config?.onError))
         return 'dropped'
       }
       sampling.buffer(key, {
@@ -277,7 +265,7 @@ export const emit = (given: EmitInput): EmitOutcome => {
   try {
     writeRecord(input)
   } catch (error) {
-    reportFormatError(error, config?.onError)
+    reportFormatError(error, unlessOwn(config?.onError))
   }
   return 'written'
 }

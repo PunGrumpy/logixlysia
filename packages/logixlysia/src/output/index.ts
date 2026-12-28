@@ -8,7 +8,11 @@ import type {
 } from '../interfaces'
 import type { PrecomputedLogParts } from '../logger/create-logger'
 import type { LoggedRequest } from '../utils/redact'
-import { createErrorReporter } from '../utils/report'
+import {
+  createErrorReporter,
+  hooksBehindLines,
+  linesLostWith
+} from '../utils/report'
 import { settlesBefore } from '../utils/settles-before'
 import { shareText, stopSharing } from '../utils/shared-text'
 import { jobPath, jobUrl } from '../utils/synthetic-request'
@@ -17,6 +21,23 @@ const reportTransportError = createErrorReporter(
   'transport',
   'transport failed'
 )
+
+/** Reports a line that `transport` lost, and the lines of others lost with it. */
+const reportLostLines = (
+  error: unknown,
+  onError: ((context: SinkErrorContext) => void) | undefined,
+  transport: Transport
+): void => {
+  const lines = linesLostWith(error).filter(
+    hooks => !(onError && hooks.includes(onError))
+  )
+  reportTransportError(
+    error,
+    lines.length > 0 ? onError : undefined,
+    transport,
+    hooksBehindLines(lines)
+  )
+}
 
 const MAX_TRACKED_PENDING = 1024
 /** Every tracked promise, oldest first, with the transports that returned it. */
@@ -44,7 +65,7 @@ const watch = async (
   try {
     await pending
   } catch (error) {
-    reportTransportError(error, onError, transport)
+    reportLostLines(error, onError, transport)
   } finally {
     pendingWork.delete(pending)
   }
@@ -143,7 +164,7 @@ export const logToTransports = (input: LogToTransportsInput): void => {
         watch(transport, result, onError)
       }
     } catch (error) {
-      reportTransportError(error, onError, transport)
+      reportLostLines(error, onError, transport)
     }
   }
   if (shares) {

@@ -1,7 +1,13 @@
 import { getStatusCode } from '../helpers/status'
 import type { Options } from '../interfaces'
 import { isRecord } from '../utils/is-record'
-import { createErrorReporter, reportFormatError } from '../utils/report'
+import {
+  createErrorReporter,
+  NO_HOOKS,
+  reportFormatError,
+  unlessOwn
+} from '../utils/report'
+import type { HooksBehind } from '../utils/report'
 import { sanitizeLogText } from '../utils/sanitize'
 import { getFileSink } from './file-sink'
 import type { FileSinkOptions } from './file-sink'
@@ -50,23 +56,24 @@ const formatLine = ({
 }
 
 /**
- * What the file of a config needs. One for all its lines, as each holds it.
- * `source` is what the limit on stderr is kept for.
+ * What the file of a config needs. One for all lines of the app, as each holds
+ * it. A line that `hooks` are behind needs its own.
  */
 export const fileOptions = (
   config: Options['config'],
-  source = config
+  hooks: HooksBehind = NO_HOOKS
 ): FileSinkOptions => {
-  const onError = config?.onError
+  const { onError: hook } = config ?? {}
+  const onError = hook && hooks.includes(hook) ? undefined : hook
   const reportFailure = (error: unknown): void =>
-    reportFileError(error, onError, source)
+    reportFileError(error, onError, config, hooks)
   return {
     logDirMode: config?.logDirMode,
     logFileMode: config?.logFileMode,
     logRotation: config?.logRotation,
     onCloseError: reportFailure,
     onLostLine: reportFailure,
-    onRotationError: error => reportRotationError(error, onError, source)
+    onRotationError: error => reportRotationError(error, onError, config, hooks)
   }
 }
 
@@ -78,7 +85,7 @@ export const addToFile = (
   try {
     getFileSink(input.filePath).add(formatLine(input), options)
   } catch (error) {
-    reportFormatError(error, input.options.config?.onError)
+    reportFormatError(error, unlessOwn(input.options.config?.onError))
   }
 }
 

@@ -10,10 +10,16 @@ import { REDACTED_TEXT } from '../utils/redact'
 import {
   createPrinter,
   createThrottle,
+  hooksBehindLine,
+  hooksBehindLines,
   isLoggedBy,
+  keepLinesLost,
+  NO_HOOKS,
+  runBehind,
   runFailureHook,
   runOutsideHook
 } from '../utils/report'
+import type { HooksBehind } from '../utils/report'
 import { sanitizeLogText } from '../utils/sanitize'
 import { settle } from '../utils/settle'
 import { onlyReads, writeOnce } from '../utils/shared-text'
@@ -588,9 +594,10 @@ interface Batch {
   count: number
   /** Set once: an answer that lands after a close gave it up is not counted. */
   ended: boolean
-  notByOnDropped: number
   /** `holdsBegun` when its latest request started. */
   holdsSeen: number
+  /** For each of its entries. */
+  hooksBehind: HooksBehind[]
   /** How many entries had left the buffer before it. */
   start: number
 }
@@ -824,7 +831,8 @@ export const createBatchQueue = (input: {
   let holdsBegun = 0
   /** Whether the last batch to end was lost. */
   let failing = false
-  const loggedByOnDropped = new WeakSet<LogEntry>()
+  /** Only for the entries that a hook logged. */
+  const hooksBehind = new WeakMap<LogEntry, HooksBehind>()
 
   const onHold = (): boolean => performance.now() < heldUntil
   const hasSlot = (): boolean => inFlight.size < maxConcurrentRequests
@@ -844,11 +852,25 @@ export const createBatchQueue = (input: {
 
   const notifyDropped = (
     count: number,
-    reason: 'closed' | 'queue-full' | 'rejected' | 'send-failed'
+    reason: 'closed' | 'queue-full' | 'rejected' | 'send-failed',
+    hooks?: HooksBehind
   ): void => {
     if (count > 0 && onDropped) {
-      runFailureHook(onDropped, { count, reason })
+      runFailureHook(onDropped, { count, reason }, hooks)
     }
+  }
+
+  const isOwn = (hooks: HooksBehind | undefined): boolean =>
+    onDropped !== undefined && hooks?.includes(onDropped) === true
+
+  /** Counts at most `most` entries of a batch, and none that `onDropped` logged. */
+  const notifyLost = (
+    batch: Batch,
+    reason: 'rejected' | 'send-failed',
+    most = batch.count
+  ): void => {
+    const lines = batch.hooksBehind.filter(hooks => !isOwn(hooks))
+    notifyDropped(Math.min(most, lines.length), reason, hooksBehindLines(lines))
   }
 
   const reportDropped = (): void => {
@@ -868,7 +890,7 @@ export const createBatchQueue = (input: {
 
   const reportRejected = (batch: Batch, rejected: RejectedEntries): void => {
     const count = Math.min(rejected.count, batch.count)
-    notifyDropped(Math.min(count, batch.notByOnDropped), 'rejected')
+    notifyLost(batch, 'rejected', count)
     report(
       transportError(
         input.name,
@@ -994,8 +1016,9 @@ export const createBatchQueue = (input: {
       const waiting = cause && waiters.has(cause) ? cause : undefined
       if (waiting) {
         waiting.failure ??= { error }
+        keepLinesLost(error, batch.hooksBehind)
       }
-      notifyDropped(batch.notByOnDropped, 'send-failed')
+      notifyLost(batch, 'send-failed')
       if (!waiting) {
         report(error)
       }
@@ -1028,14 +1051,20 @@ export const createBatchQueue = (input: {
       controller: new AbortController(),
       count: entries.length,
       ended: false,
-      notByOnDropped: entries.filter(entry => !loggedByOnDropped.has(entry))
-        .length,
       holdsSeen: holdsBegun,
+      hooksBehind: entries.map(entry => hooksBehind.get(entry) ?? NO_HOOKS),
       start: taken
     }
     taken += entries.length
     inFlight.add(batch)
-    runSend(batch, entries, cause)
+    // Not in the scope of the line that started it, which can be another's.
+    runBehind(
+      hooksBehindLines(batch.hooksBehind),
+      runSend,
+      batch,
+      entries,
+      cause
+    )
   }
 
   const nextWaiter = (): Waiter | undefined =>
@@ -1263,11 +1292,12 @@ export const createBatchQueue = (input: {
     quietest = Math.min(quietest, levelRank(entry.level))
     const waiting = new HeldEntry(entry, text)
     buffer.push(waiting)
-    if (isLoggedBy(onDropped)) {
-      loggedByOnDropped.add(waiting)
+    const hooks = hooksBehindLine()
+    if (hooks.length > 0) {
+      hooksBehind.set(waiting, hooks)
     }
     if (evicted) {
-      countDropped(loggedByOnDropped.has(evicted))
+      countDropped(isOwn(hooksBehind.get(evicted)))
     }
     holdBeforeExit(held)
     if (buffer.length >= maxBatchSize && sendsOnItsOwn()) {

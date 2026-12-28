@@ -4,10 +4,13 @@ import { catchRejection } from './utils/hook'
 import { unboxPrimitive } from './utils/json'
 import {
   createThrottle,
-  isLoggedBy,
+  hooksBehindLine,
+  hooksBehindLines,
+  linesLostWith,
   printFailure,
   runFailureHook
 } from './utils/report'
+import type { HooksBehind } from './utils/report'
 import { settlesBefore } from './utils/settles-before'
 import { canReadStack } from './utils/stack'
 import {
@@ -413,16 +416,18 @@ export const withRedaction = (
   let tail: Promise<void> = Promise.resolve()
   const deliveries = new Set<Promise<void>>()
 
-  const isHookLine = (): boolean => isLoggedBy(onDropped) || isLoggedBy(onError)
+  const isOwn = (hooks: HooksBehind): boolean =>
+    [onDropped, onError].some(hook => hook && hooks.includes(hook))
+  const isHookLine = (): boolean => isOwn(hooksBehindLine())
 
   /** Each kind of failure is printed at most once every five seconds. */
   const createReport = (
     describe: (error: unknown) => string
-  ): ((error: unknown) => void) => {
+  ): ((error: unknown, hooks?: HooksBehind) => void) => {
     const isDue = createThrottle()
-    return error => {
+    return (error, hooks) => {
       if (onError) {
-        runFailureHook(onError, error)
+        runFailureHook(onError, error, hooks)
       } else if (isDue()) {
         printFailure(describe(error))
       }
@@ -466,8 +471,10 @@ export const withRedaction = (
         await sent
       }
     } catch (error) {
-      if (!isHookLine()) {
-        reportDelivery(error)
+      // A batching transport can lose the lines of others with this one.
+      const lines = linesLostWith(error).filter(hooks => !isOwn(hooks))
+      if (lines.length > 0) {
+        reportDelivery(error, hooksBehindLines(lines))
       }
     }
     deliveries.delete(delivery)
