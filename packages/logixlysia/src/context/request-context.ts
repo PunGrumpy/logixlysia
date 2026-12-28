@@ -44,18 +44,36 @@ const keysIf = (
   }
 }
 
+interface Entry {
+  bag: Record<string, unknown>
+  /** The nested objects made here, which nobody has read since. */
+  own?: WeakSet<object>
+  pins?: Set<string>
+}
+
 /**
  * Plain objects on both sides merge into a fresh object, up to {@link MAX_MERGE_DEPTH}
- * levels deep; anything else replaces. Neither input is mutated, so the live bag is never
- * edited in place.
+ * levels deep; anything else replaces. Neither input is mutated, but a `previous` that
+ * the entry owns takes the fields of `next` itself. A loop that adds to one object
+ * would otherwise copy all of it each time.
  */
 const mergeValue = (
   previous: unknown,
   next: unknown,
-  depth: number
+  depth: number,
+  entry?: Entry
 ): unknown => {
   if (depth >= MAX_MERGE_DEPTH) {
     return next
+  }
+  if (entry?.own?.has(previous as object)) {
+    const fields = keysIf(isPlainObject, next)
+    if (!fields) {
+      return next
+    }
+    const own = previous as Record<string, unknown>
+    mergeFields(own, next, fields, depth + 1, entry)
+    return own
   }
   const previousFields = keysIf(isPlainObject, previous)
   // Most fields are new, so `next` is listed only when there is a merge.
@@ -64,8 +82,12 @@ const mergeValue = (
     return next
   }
   const merged: Record<string, unknown> = {}
-  mergeFields(merged, previous, previousFields, depth + 1)
-  mergeFields(merged, next, nextFields, depth + 1)
+  mergeFields(merged, previous, previousFields, depth + 1, entry)
+  mergeFields(merged, next, nextFields, depth + 1, entry)
+  if (entry) {
+    entry.own ??= new WeakSet()
+    entry.own.add(merged)
+  }
   return merged
 }
 
@@ -74,6 +96,7 @@ const mergeFields = (
   source: unknown,
   fields: string[],
   depth: number,
+  entry?: Entry,
   pins?: Set<string>
 ): void => {
   for (const field of fields) {
@@ -82,7 +105,7 @@ const mergeFields = (
     }
     const previous = Object.hasOwn(target, field) ? target[field] : undefined
     const next = readKey(source as object, field)
-    defineField(target, field, mergeValue(previous, next, depth))
+    defineField(target, field, mergeValue(previous, next, depth, entry))
   }
 }
 
@@ -96,11 +119,6 @@ const EMPTY_CONTEXT: Readonly<Record<string, unknown>> = Object.freeze({})
 export const keyOf = (key: ContextKey): ContextKey => {
   const raw = 'raw' in key ? key.raw : undefined
   return isObject(raw) ? raw : key
-}
-
-interface Entry {
-  bag: Record<string, unknown>
-  pins?: Set<string>
 }
 
 export const createRequestContextStore = (
@@ -118,13 +136,22 @@ export const createRequestContextStore = (
     return entry
   }
 
+  /** For a reader, who may keep what is in it. */
+  const readBag = (key: ContextKey): Entry['bag'] | undefined => {
+    const entry = entries.get(dispatchKey(key))
+    if (entry) {
+      entry.own = undefined
+    }
+    return entry?.bag
+  }
+
   return {
     clearContext(key) {
       entries.delete(dispatchKey(key))
     },
     dispatchKey,
     getContext(key) {
-      return { ...entries.get(dispatchKey(key))?.bag }
+      return { ...readBag(key) }
     },
     mergeContext(key, partial) {
       // Typed as a record, but callers pass runtime data such as a parsed body.
@@ -132,11 +159,11 @@ export const createRequestContextStore = (
       if (!fields?.length) {
         return
       }
-      const { bag, pins } = entryOf(key)
-      mergeFields(bag, partial, fields, 0, pins)
+      const entry = entryOf(key)
+      mergeFields(entry.bag, partial, fields, 0, entry, entry.pins)
     },
     peekContext(key) {
-      return entries.get(dispatchKey(key))?.bag ?? EMPTY_CONTEXT
+      return readBag(key) ?? EMPTY_CONTEXT
     },
     pinContext(key, fields) {
       const entry = entryOf(key)
