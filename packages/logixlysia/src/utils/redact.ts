@@ -190,6 +190,8 @@ interface KeyName {
   isTraceId: boolean
   isTraceparent: boolean
   isVersion: boolean
+  /** Of the last part of a joined key, and else the same as `forms`. */
+  leafForms: readonly [string, string]
 }
 
 /**
@@ -211,9 +213,8 @@ const readKeyName = (source: string): KeyName => {
     const key = isKept ? copyText(source) : source
     const forms = normalizeKeyName(key)
     const leaf = leafOfKey(key)
-    const all = [
-      ...new Set(leaf === key ? forms : [...forms, ...normalizeKeyName(leaf)])
-    ]
+    const leafForms = leaf === key ? forms : normalizeKeyName(leaf)
+    const all = [...new Set([...forms, ...leafForms])]
     name = {
       forms,
       isSensitive: all.some(form =>
@@ -221,7 +222,8 @@ const readKeyName = (source: string): KeyName => {
       ),
       isTraceId: all.some(form => TRACE_ID_NAME_REGEX.test(form)),
       isTraceparent: forms.some(form => TRACEPARENT_NAME_REGEX.test(form)),
-      isVersion: all.some(form => VERSION_NAME_REGEX.test(form))
+      isVersion: all.some(form => VERSION_NAME_REGEX.test(form)),
+      leafForms
     }
     if (isKept) {
       if (keyNames.size >= MAX_KEY_NAMES) {
@@ -266,13 +268,15 @@ const readListedKeys = (keys: readonly string[]): ListedKeys => {
   return listed
 }
 
-/** Whether the caller's `redactKeys` hold a name, built in or not. */
+/** Whether the caller's `redactKeys` hold a name or its last part, built in or not. */
 const isListed = (name: KeyName, extraKeys?: readonly string[]): boolean => {
   if (extraKeys === undefined || extraKeys.length === 0) {
     return false
   }
   const { forms } = readListedKeys(extraKeys)
-  return forms[0].has(name.forms[0]) || forms[1].has(name.forms[1])
+  const holds = ([split, joined]: readonly [string, string]): boolean =>
+    forms[0].has(split) || forms[1].has(joined)
+  return holds(name.forms) || holds(name.leafForms)
 }
 
 export const isSensitiveKey = (
