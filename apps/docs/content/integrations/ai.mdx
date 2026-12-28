@@ -62,7 +62,7 @@ The fields land in the line's `context.ai`.
 | `tools` | With `aiTelemetry`: each tool that ran, with its `name`, `durationMs`, `ok` and, when it threw, `error`; see [Tool runs and embeddings](#tool-runs-and-embeddings) |
 | `embeddingTokens` | With `aiTelemetry`: the tokens of the request's embedding calls |
 
-Several calls in one request are summed: `calls`, `errors`, the token counts, `costUsd` and `msToFinish` add up, `toolCalls` and `tools` collect every entry, and the other fields keep the last call's values. A field the provider did not report is left out. An SDK retry is its own call, so a request that retried and succeeded still carries `errors`.
+Several calls in one request are summed: `calls`, `errors`, the token counts, `costUsd` and `msToFinish` add up, `toolCalls` and `tools` collect every entry, and the other fields keep the last call's values. A field the provider did not report is left out. So is a count that is not a finite number, such as the `NaN` of a sum with a missing part, and the total so far stays. An SDK retry is its own call, so a request that retried and succeeded still carries `errors`.
 
 ## Tools
 
