@@ -1640,7 +1640,9 @@ const redactFrames = (frames: string, rules?: RedactRules): string => {
 }
 
 const isWrittenAsText = (value: object): boolean =>
-  value instanceof URL || unboxPrimitive(value) !== undefined
+  value instanceof Date ||
+  value instanceof URL ||
+  unboxPrimitive(value) !== undefined
 
 const FLAT_LINE_OBJECTS = ['data', 'context'].length
 
@@ -1813,8 +1815,13 @@ class Walk {
     if (typeof toJSON === 'function') {
       const plain = callToJson(value)
       if (plain !== value) {
-        if (typeof plain !== 'object' || plain === null) {
-          this.#budget?.forget(value)
+        if (
+          this.#budget &&
+          (typeof plain !== 'object' ||
+            plain === null ||
+            isWrittenAsText(plain))
+        ) {
+          this.#budget.forget(value)
         }
         return this.value(plain, place)
       }

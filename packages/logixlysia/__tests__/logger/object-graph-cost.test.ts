@@ -386,6 +386,24 @@ describe('a value whose objects refer to each other', () => {
     }
   )
 
+  test.each([
+    ['a URL', new URL('http://localhost/a'), 'http://localhost/a'],
+    ['a date', new Date(0), '1970-01-01T00:00:00.000Z'],
+    ['a boxed string', new Object('id-1'), 'id-1'],
+    ['a boxed number', new Object(7), 7]
+  ])(
+    'still has the text of a shared object whose toJSON returns %s',
+    async (_, inner, text) => {
+      const shared = { toJSON: () => inner }
+      const [line = ''] = await logLines(
+        [{ text: 'x'.repeat(FREE_LENGTH), was: [shared, shared, shared] }],
+        { autoRedact: true, consoleFormat: 'json' }
+      )
+      const { context } = JSON.parse(line) as { context: { was: unknown } }
+      expect(context.was).toEqual([text, text, text])
+    }
+  )
+
   test('shows a toJSON that throws as in a short text tree', async () => {
     const broken = {
       toJSON: () => {
