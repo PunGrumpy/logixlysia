@@ -735,6 +735,9 @@ const streamFailure = (thrown: unknown): unknown =>
     ? new Error('The response stream failed with undefined')
     : thrown
 
+const isSocketRequest = ({ headers }: Request): boolean =>
+  headers.get('upgrade')?.toLowerCase() === 'websocket'
+
 /** `missing` is the status the server sends when it gets no `Response`. */
 const responseStatus = (response: unknown, missing: number): number =>
   isResponse(response) ? response.status : missing
@@ -1969,6 +1972,33 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
     handOffLines(owner, holdFlushes(closeIfStillOpen()))
   }
 
+  /**
+   * For a socket hook that failed, or a message that does not match its schema,
+   * long after the upgrade had its line. The client was sent no status.
+   */
+  const logSocketFailure = (
+    request: Request,
+    record: RequestRecord,
+    thrown: unknown
+  ): void => {
+    const store = { beforeTime: record.shared.startedAt, dispatch: record }
+    try {
+      const { error, message } = normalizeLoggedError(
+        thrown,
+        options.config?.logErrorPayload === true,
+        options.config?.autoRedact === true
+      )
+      logger.log(
+        levelForStatus(errorStatus(thrown)),
+        syntheticRequest('WS', parseRequestUrlOnce(request).pathname),
+        { error, message },
+        store
+      )
+    } catch (failure) {
+      reportFormatError(failure, onSinkError)
+    }
+  }
+
   const openJob = (name: string) => {
     const request = syntheticRequest('JOB', name)
     const record = currentRecord(request)
@@ -2281,7 +2311,7 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
         ? undefined
         : keepAnswered(request, record, set, handled, { context })
     })
-    .onError(({ request, error, route, set, store }) => {
+    .onError(({ code, error, request, route, set, store }) => {
       // The socket's hook wrote a line for it. The upgrade did not fail, and
       // can still be open here.
       if (isLoggedFailure(request, error)) {
@@ -2299,17 +2329,27 @@ const createLogixlysiaPlugin = <TFields extends object = LogFields>(
       keepError(record, error)
       keepRequestIdHeader(record, set)
       const owner = ownerOf(record)
-      if (owner.seenByWrap) {
-        claimLine(owner)
-      } else if (owner.phase === 'closed') {
-        // Thrown after the line was written (a route afterHandle, a response
-        // schema): a second, error line.
-        if (!isKnown) {
-          openRequestScope(request, record, set, true)
+      if (owner.phase === 'closed') {
+        openRequestScope(request, record, set, true)
+        if (
+          shared.isUpgraded ||
+          (isSocketRequest(request) && code === undefined)
+        ) {
+          // Each message is on its own, so one that fails with the error of the
+          // last gets a line too. Inside `group()` and `guard()` no hook of ours
+          // sees the upgrade, and Elysia 1.x sets a `code` for that alone.
+          logSocketFailure(request, record, error)
+        } else if (!isKnown) {
+          // Thrown after the line was written (a route afterHandle, a response
+          // schema): a second, error line.
           const line = { beforeTime: shared.startedAt, dispatch: record }
           logger.handleHttpError(request, error, line)
         }
-        exitRequestScope(record)
+        if (!owner.seenByWrap) {
+          exitRequestScope(record)
+        }
+      } else if (owner.seenByWrap) {
+        claimLine(owner)
       } else {
         // An instance whose wrap saw the request finishes it before the close
         // below runs, and must find the line taken. The line is taken here
