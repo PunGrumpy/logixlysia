@@ -841,6 +841,8 @@ export const createBatchQueue = (input: {
   let failing = false
   /** Only for the entries that a hook logged. */
   const hooksBehind = new WeakMap<LogEntry, HooksBehind>()
+  const hooksOf = (entry: LogEntry): HooksBehind =>
+    hooksBehind.get(entry) ?? NO_HOOKS
 
   const onHold = (): boolean => performance.now() < heldUntil
   const hasSlot = (): boolean => inFlight.size < maxConcurrentRequests
@@ -1063,7 +1065,7 @@ export const createBatchQueue = (input: {
       count: entries.length,
       ended: false,
       holdsSeen: holdsBegun,
-      hooksBehind: entries.map(entry => hooksBehind.get(entry) ?? NO_HOOKS),
+      hooksBehind: entries.map(hooksOf),
       start: taken
     }
     taken += entries.length
@@ -1151,22 +1153,25 @@ export const createBatchQueue = (input: {
 
   /**
    * Ends the batches in flight and aborts their requests and sleeps, and with
-   * `all` drops what is buffered too. Returns how many entries that lost.
+   * `all` drops what is buffered too. Returns the hooks behind each entry it
+   * lost.
    */
-  const release = (all: boolean): number => {
-    let count = 0
+  const release = (all: boolean): HooksBehind[] => {
+    const lost: HooksBehind[][] = []
     if (all) {
-      count = buffer.length
-      taken += count
+      lost.push(buffer.map(hooksOf))
+      taken += buffer.length
       buffer = []
       heldQueues.delete(held)
     }
     for (const batch of inFlight) {
-      count += batch.ended ? 0 : batch.count
+      if (!batch.ended) {
+        lost.push(batch.hooksBehind)
+      }
       batch.ended = true
       batch.controller.abort()
     }
-    return count
+    return lost.flat()
   }
 
   /** Settles all that is held now for a caller, who gets the failure. */
@@ -1183,18 +1188,22 @@ export const createBatchQueue = (input: {
 
   const close = async (options?: { signal?: AbortSignal }): Promise<void> => {
     closed = true
-    let lost = 0
+    let lost: HooksBehind[] = []
     const giveUp = (): void => {
-      const count = release(true)
-      lost += count
-      notifyDropped(count, 'closed')
+      lost = release(true)
+      notifyDropped(lost.length, 'closed')
     }
     const failure = await settleHeld(true, options?.signal, giveUp)
-    if (lost > 0) {
-      throw transportError(
+    if (failure) {
+      tellLosses(failure.error, failure.lines)
+    }
+    if (lost.length > 0) {
+      const error = transportError(
         input.name,
-        `close gave up on ${lost} entries at its deadline`
+        `close gave up on ${lost.length} entries at its deadline`
       )
+      tellLosses(error, lost)
+      throw error
     }
     if (failure) {
       throw failure.error
@@ -1202,7 +1211,7 @@ export const createBatchQueue = (input: {
   }
 
   const held: HeldQueue = {
-    giveUp: () => held.lose(release(true)),
+    giveUp: () => held.lose(release(true).length),
     lose: count => {
       if (count > 0) {
         notifyDropped(count, 'send-failed')
@@ -1219,7 +1228,7 @@ export const createBatchQueue = (input: {
     send: async signal => {
       let lost = 0
       const failure = await settleHeld(true, signal, () => {
-        lost = release(false)
+        lost = release(false).length
         notifyDropped(lost, 'send-failed')
       })
       if (lost > 0) {
@@ -1314,7 +1323,7 @@ export const createBatchQueue = (input: {
       hooksBehind.set(waiting, hooks)
     }
     if (evicted) {
-      countDropped(hooksBehind.get(evicted) ?? NO_HOOKS)
+      countDropped(hooksOf(evicted))
     }
     holdBeforeExit(held)
     if (buffer.length >= maxBatchSize && sendsOnItsOwn()) {

@@ -213,8 +213,9 @@ export const tellLosses = (
 /**
  * Reports the failed call of a transport with the hooks behind the lines it
  * lost, or with `undefined` when each is a line of the hook that would hear of
- * it. Then what the call loses later is reported as well: a transport can fail
- * before an adapter inside it does.
+ * it. When no adapter told what was lost, the hooks behind the call count.
+ * A transport can fail before an adapter inside it does, so after `undefined`
+ * what the call loses later is reported too.
  */
 export const reportLosses = (
   error: unknown,
@@ -222,9 +223,8 @@ export const reportLosses = (
   isOwn: (hooks: HooksBehind) => boolean,
   report: (error: unknown, hooks: HooksBehind | undefined) => void
 ): void => {
-  const lines = [...(losses?.lines ?? [NO_HOOKS])].filter(
-    hooks => !isOwn(hooks)
-  )
+  const told = losses?.lines.size ? [...losses.lines] : [hooksBehindLine()]
+  const lines = told.filter(hooks => !isOwn(hooks))
   if (lines.length > 0) {
     report(error, hooksBehindLines(lines))
   } else {

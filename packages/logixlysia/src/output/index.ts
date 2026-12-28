@@ -9,6 +9,7 @@ import type {
 import type { PrecomputedLogParts } from '../logger/create-logger'
 import type { LoggedRequest } from '../utils/redact'
 import {
+  callWithLosses,
   createErrorReporter,
   logWithLosses,
   lossesOfLine,
@@ -24,7 +25,7 @@ const reportTransportError = createErrorReporter(
   'transport failed'
 )
 
-/** Reports a line that `transport` lost, and the lines of others lost with it. */
+/** Reports a failed call of `transport`, by the lines that it lost. */
 const reportLostLines = (
   error: unknown,
   onError: ((context: SinkErrorContext) => void) | undefined,
@@ -183,11 +184,14 @@ const runLifecycleCall = async (
 ): Promise<void> => {
   // Yield first so the method is called from a microtask, never inline.
   await Promise.resolve()
+  const losses: CallLosses = { lines: new Set() }
   const call = (async () => {
     try {
-      await (signal ? transport[method]?.({ signal }) : transport[method]?.())
+      await callWithLosses(losses, () =>
+        signal ? transport[method]?.({ signal }) : transport[method]?.()
+      )
     } catch (error) {
-      reportTransportError(error, onError, transport)
+      reportLostLines(error, onError, transport, losses)
     }
   })()
   // Stops waiting at the deadline whether or not the transport reads the
