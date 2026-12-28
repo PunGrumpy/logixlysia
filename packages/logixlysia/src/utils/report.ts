@@ -1,8 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { inspect } from 'node:util'
-import type { SinkErrorContext } from '../interfaces'
+import type { SinkErrorContext, Transport } from '../interfaces'
 import { runHook } from './hook'
-import { isObject } from './is-record'
 import { aggregatedErrors, stringifyForLog } from './json'
 import { sanitizeLogText } from './sanitize'
 import { canReadStack } from './stack'
@@ -125,13 +124,28 @@ type ErrorHook = (context: SinkErrorContext) => void
 export type HooksBehind = readonly object[]
 
 export const NO_HOOKS: HooksBehind = []
-const runningHooks = new AsyncLocalStorage<HooksBehind>()
+
+/** What one call of a transport lost, as the adapters it reached tell. */
+export interface CallLosses {
+  /** The hooks behind each line. */
+  lines: Set<HooksBehind>
+  /** Hears of the next loss, when the call has already failed. */
+  onLater?: (error: unknown) => void
+}
+
+interface Scope {
+  hooks: HooksBehind
+  /** Of the call of a transport that this scope is for. */
+  losses?: CallLosses
+}
+
+const scopes = new AsyncLocalStorage<Scope>()
 /** Until a failure hook runs, no line has to ask which one logged it. */
 let hookHasRun = false
 
 /** The hooks behind a line that is logged now. */
 export const hooksBehindLine = (): HooksBehind =>
-  (hookHasRun && runningHooks.getStore()) || NO_HOOKS
+  (hookHasRun && scopes.getStore()?.hooks) || NO_HOOKS
 
 /**
  * A caller's hook can log. When that line is lost too, a call of the hook would
@@ -155,31 +169,82 @@ export const hooksBehindLines = (lines: readonly HooksBehind[]): HooksBehind =>
     ? NO_HOOKS
     : [...new Set(lines.flat())]
 
-/** Set for an error that lost more than the line whose caller gets it. */
-const linesLost = new WeakMap<object, readonly HooksBehind[]>()
+/**
+ * The losses to call a transport with for the line that is logged now. A line
+ * of the app needs none: its failure is reported whatever was lost with it.
+ */
+export const lossesOfLine = (): CallLosses | undefined => {
+  const hooks = hooksBehindLine()
+  return hooks.length > 0 ? { lines: new Set([hooks]) } : undefined
+}
 
-export const keepLinesLost = (
+/**
+ * Calls a transport so that the adapters it reaches tell `losses` what they
+ * lost. The error cannot: a transport between them can wrap it, or throw it
+ * again for another line.
+ */
+export const callWithLosses = <T>(losses: CallLosses, call: () => T): T =>
+  scopes.run({ hooks: hooksBehindLine(), losses }, call)
+
+/** For a `log()`. A function of its own, so that a line of the app makes no closure. */
+export const logWithLosses = (
+  losses: CallLosses,
+  transport: Transport,
+  ...line: Parameters<Transport['log']>
+): ReturnType<Transport['log']> =>
+  callWithLosses(losses, () => transport.log(...line))
+
+/** Tells the call of a transport that runs now which lines a failed send lost. */
+export const tellLosses = (
   error: unknown,
   lines: readonly HooksBehind[]
 ): void => {
-  if (isObject(error)) {
-    linesLost.set(error, lines)
+  const losses = scopes.getStore()?.losses
+  if (losses) {
+    for (const hooks of lines) {
+      losses.lines.add(hooks)
+    }
+    const { onLater } = losses
+    losses.onLater = undefined
+    onLater?.(error)
   }
 }
 
-export const linesLostWith = (error: unknown): readonly HooksBehind[] =>
-  (isObject(error) && linesLost.get(error)) || [hooksBehindLine()]
+/**
+ * Reports the failed call of a transport with the hooks behind the lines it
+ * lost, or with `undefined` when each is a line of the hook that would hear of
+ * it. Then what the call loses later is reported as well: a transport can fail
+ * before an adapter inside it does.
+ */
+export const reportLosses = (
+  error: unknown,
+  losses: CallLosses | undefined,
+  isOwn: (hooks: HooksBehind) => boolean,
+  report: (error: unknown, hooks: HooksBehind | undefined) => void
+): void => {
+  const lines = [...(losses?.lines ?? [NO_HOOKS])].filter(
+    hooks => !isOwn(hooks)
+  )
+  if (lines.length > 0) {
+    report(error, hooksBehindLines(lines))
+  } else {
+    if (losses) {
+      losses.onLater = later => reportLosses(later, losses, isOwn, report)
+    }
+    report(error, undefined)
+  }
+}
 
+/** Runs `call` as what `hooks` led to, and not the line that is logged now. */
 export const runBehind = <A extends unknown[]>(
   hooks: HooksBehind,
   call: (...args: A) => void,
   ...args: A
 ): void => {
-  // Most often both are none.
-  if (hooks === hooksBehindLine()) {
-    call(...args)
+  if (hookHasRun) {
+    scopes.run({ hooks }, call, ...args)
   } else {
-    runningHooks.run(hooks, call, ...args)
+    call(...args)
   }
 }
 
@@ -190,18 +255,15 @@ export const runFailureHook = <T>(
 ): void => {
   hookHasRun = true
   const running = hooks.includes(hook) ? hooks : [...hooks, hook]
-  runHook(() => runningHooks.run(running, hook, failure))
+  runHook(() => scopes.run({ hooks: running }, hook, failure))
 }
 
 export const runOutsideHook = <T>(
   hook: object | undefined,
   call: () => T
 ): T => {
-  const hooks = runningHooks.getStore() ?? []
-  return runningHooks.run(
-    hooks.filter(running => running !== hook),
-    call
-  )
+  const hooks = hooksBehindLine().filter(running => running !== hook)
+  return scopes.run({ hooks }, call)
 }
 
 export type ErrorReporter = (

@@ -13,11 +13,11 @@ import {
   hooksBehindLine,
   hooksBehindLines,
   isLoggedBy,
-  keepLinesLost,
   NO_HOOKS,
   runBehind,
   runFailureHook,
-  runOutsideHook
+  runOutsideHook,
+  tellLosses
 } from '../utils/report'
 import type { HooksBehind } from '../utils/report'
 import { sanitizeLogText } from '../utils/sanitize'
@@ -602,6 +602,12 @@ interface Batch {
   start: number
 }
 
+interface WaitFailure {
+  error: unknown
+  /** The hooks behind each line it lost. */
+  lines: readonly HooksBehind[]
+}
+
 /** A `flush()`, `close()` or `log()` that waits for all the queue held when it was called. */
 interface Waiter {
   /**
@@ -610,7 +616,7 @@ interface Waiter {
    */
   explicit: boolean
   /** The first failure of a send it caused. */
-  failure?: { error: unknown }
+  failure?: WaitFailure
   resolve: () => void
   /** It is done once this many entries have left the buffer and ended. */
   target: number
@@ -1015,8 +1021,7 @@ export const createBatchQueue = (input: {
       // Before the hook: a line it logs here can end the wait of the cause.
       const waiting = cause && waiters.has(cause) ? cause : undefined
       if (waiting) {
-        waiting.failure ??= { error }
-        keepLinesLost(error, batch.hooksBehind)
+        waiting.failure ??= { error, lines: batch.hooksBehind }
       }
       notifyLost(batch, 'send-failed')
       if (!waiting) {
@@ -1165,6 +1170,7 @@ export const createBatchQueue = (input: {
   ): Promise<void> => {
     const failure = await settleHeld(explicit, signal)
     if (failure) {
+      tellLosses(failure.error, failure.lines)
       throw failure.error
     }
   }

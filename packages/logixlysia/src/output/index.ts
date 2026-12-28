@@ -10,9 +10,11 @@ import type { PrecomputedLogParts } from '../logger/create-logger'
 import type { LoggedRequest } from '../utils/redact'
 import {
   createErrorReporter,
-  hooksBehindLines,
-  linesLostWith
+  logWithLosses,
+  lossesOfLine,
+  reportLosses
 } from '../utils/report'
+import type { CallLosses } from '../utils/report'
 import { settlesBefore } from '../utils/settles-before'
 import { shareText, stopSharing } from '../utils/shared-text'
 import { jobPath, jobUrl } from '../utils/synthetic-request'
@@ -26,18 +28,16 @@ const reportTransportError = createErrorReporter(
 const reportLostLines = (
   error: unknown,
   onError: ((context: SinkErrorContext) => void) | undefined,
-  transport: Transport
-): void => {
-  const lines = linesLostWith(error).filter(
-    hooks => !(onError && hooks.includes(onError))
-  )
-  reportTransportError(
+  transport: Transport,
+  losses: CallLosses | undefined
+): void =>
+  reportLosses(
     error,
-    lines.length > 0 ? onError : undefined,
-    transport,
-    hooksBehindLines(lines)
+    losses,
+    hooks => onError !== undefined && hooks.includes(onError),
+    (failure, hooks) =>
+      reportTransportError(failure, hooks && onError, transport, hooks)
   )
-}
 
 const MAX_TRACKED_PENDING = 1024
 /** Every tracked promise, oldest first, with the transports that returned it. */
@@ -52,7 +52,8 @@ const pendingWork = new Map<Promise<unknown>, Transport[]>()
 const watch = async (
   transport: Transport,
   pending: Promise<void>,
-  onError: ((context: SinkErrorContext) => void) | undefined
+  onError: ((context: SinkErrorContext) => void) | undefined,
+  losses: CallLosses | undefined
 ): Promise<void> => {
   if (pendingWork.size >= MAX_TRACKED_PENDING) {
     const [oldest] = pendingWork.keys()
@@ -65,7 +66,7 @@ const watch = async (
   try {
     await pending
   } catch (error) {
-    reportLostLines(error, onError, transport)
+    reportLostLines(error, onError, transport, losses)
   } finally {
     pendingWork.delete(pending)
   }
@@ -142,6 +143,7 @@ export const logToTransports = (input: LogToTransportsInput): void => {
 
   const shares = transports.length > 1
   for (const transport of transports) {
+    const losses = lossesOfLine()
     try {
       const { minLevel } = transport
       if (minLevel !== undefined && levelRank(level) < levelRank(minLevel)) {
@@ -152,19 +154,20 @@ export const logToTransports = (input: LogToTransportsInput): void => {
       }
       // Each transport gets its own Date: one that mutates it must not move
       // the time the other sinks write.
-      const result = transport.log(level, message, meta, {
-        time: new Date(loggedAt)
-      })
+      const details = { time: new Date(loggedAt) }
+      const result = losses
+        ? logWithLosses(losses, transport, level, message, meta, details)
+        : transport.log(level, message, meta, details)
       // A JavaScript transport may return anything, such as what `push()` does.
       // Only an object or a function can be a promise.
       if (
         (typeof result === 'object' && result !== null) ||
         typeof result === 'function'
       ) {
-        watch(transport, result, onError)
+        watch(transport, result, onError, losses)
       }
     } catch (error) {
-      reportLostLines(error, onError, transport)
+      reportLostLines(error, onError, transport, losses)
     }
   }
   if (shares) {

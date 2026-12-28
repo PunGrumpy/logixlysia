@@ -5,9 +5,10 @@ import { unboxPrimitive } from './utils/json'
 import {
   createThrottle,
   hooksBehindLine,
-  hooksBehindLines,
-  linesLostWith,
+  logWithLosses,
+  lossesOfLine,
   printFailure,
+  reportLosses,
   runFailureHook
 } from './utils/report'
 import type { HooksBehind } from './utils/report'
@@ -463,8 +464,11 @@ export const withRedaction = (
     const { level, message, meta, time } = record
     const { promise: delivery, resolve }: PromiseWithResolvers<void> =
       Promise.withResolvers()
+    const losses = lossesOfLine()
     try {
-      const sent = transport.log(level, message, meta, { time })
+      const sent = losses
+        ? logWithLosses(losses, transport, level, message, meta, { time })
+        : transport.log(level, message, meta, { time })
       if (sent) {
         // Not `sent`: a lazy thenable sends again when it is awaited again.
         deliveries.add(delivery)
@@ -472,10 +476,11 @@ export const withRedaction = (
       }
     } catch (error) {
       // A batching transport can lose the lines of others with this one.
-      const lines = linesLostWith(error).filter(hooks => !isOwn(hooks))
-      if (lines.length > 0) {
-        reportDelivery(error, hooksBehindLines(lines))
-      }
+      reportLosses(error, losses, isOwn, (failure, hooks) => {
+        if (hooks) {
+          reportDelivery(failure, hooks)
+        }
+      })
     }
     deliveries.delete(delivery)
     resolve()
