@@ -1,0 +1,30 @@
+{
+  "id": "pr-818",
+  "kind": "positive",
+  "split": "holdout",
+  "occurred_at": "2026-12-11",
+  "provenance": {
+    "pr": 818,
+    "sources": ["pr_review_thread", "reproduced"]
+  },
+  "input": {
+    "type": "git_diff",
+    "ref": {
+      "base": "1f3f0d306fbb40f9b410daca5719a7f3d1fb869e",
+      "head": "41531cca4eab5554ad5914e68a4e0b2e905b2194"
+    },
+    "pr_title": "perf(redaction): normalise each redactKeys list once instead of on every key check"
+  },
+  "expected": {
+    "findings": [
+      {
+        "id": "stale-extra-keys",
+        "min_severity": "important",
+        "location_hint": "packages/logixlysia/src/utils/redact.ts",
+        "description": "The normalised `redactKeys` are cached in a WeakMap by array identity. A key pushed to the same array after the first lookup is never seen, so its values are logged unmasked, where the base commit read the current array."
+      }
+    ]
+  },
+  "status": "active",
+  "created_at": "2026-12-29T10:13:06Z"
+}

@@ -1,0 +1,22 @@
+{
+  "name": "pr-review",
+  "archetype": "detection",
+  "created_at": "2026-12-29T10:13:06Z",
+  "repo_root": ".",
+  "github_repo": "PunGrumpy/logixlysia",
+  "sut": {
+    "description": "Code review of this repository's pull requests",
+    "rules_file": ".github/CONTRIBUTING.md",
+    "instructions": ""
+  },
+  "eval": {
+    "model": "session-default",
+    "reps": 3,
+    "holdout_ratio": 0.5
+  },
+  "watermark": {
+    "last_synced_at": "2026-12-29T10:13:06Z",
+    "last_synced_commit": "c5dfd62c336421858c4c3aa981f859528e087225",
+    "note": "First 13 pull requests"
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "id": "pr-703",
+  "kind": "control",
+  "split": "dev",
+  "occurred_at": "2026-11-29",
+  "provenance": {
+    "pr": 703,
+    "sources": ["merged_unchanged"]
+  },
+  "input": {
+    "type": "git_diff",
+    "ref": {
+      "base": "c689d4e695b1f1f31623c62765466840b1d1948e",
+      "head": "4b6b7f56374f6fef4546c8e5b7167807925f8625"
+    },
+    "pr_title": "feat(sampling): hand the request method to the tail keep predicate"
+  },
+  "expected": {
+    "findings": []
+  },
+  "status": "active",
+  "created_at": "2026-12-29T10:25:19Z"
+}

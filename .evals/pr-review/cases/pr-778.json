@@ -1,0 +1,30 @@
+{
+  "id": "pr-778",
+  "kind": "positive",
+  "split": "dev",
+  "occurred_at": "2026-12-06",
+  "provenance": {
+    "pr": 778,
+    "sources": ["pr_review_thread", "reproduced"]
+  },
+  "input": {
+    "type": "git_diff",
+    "ref": {
+      "base": "3af2648eab0bb44d30100c77977d51d2df6fd16c",
+      "head": "27b3b1622fff0eafe61477205ffaf5cfb6e717b2"
+    },
+    "pr_title": "feat(redact): mask well-known API key formats and private key blocks"
+  },
+  "expected": {
+    "findings": [
+      {
+        "id": "short-token-before-scheme",
+        "min_severity": "important",
+        "location_hint": "packages/logixlysia/src/utils/redact.ts",
+        "description": "The credential match is cut at a trailing scheme before its length is checked. In `Bearer abc123/Basic <token>` the shortened first token falls under the minimum length and stays readable, where the base commit masked it."
+      }
+    ]
+  },
+  "status": "active",
+  "created_at": "2026-12-29T10:13:06Z"
+}

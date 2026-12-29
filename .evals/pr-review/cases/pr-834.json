@@ -1,0 +1,36 @@
+{
+  "id": "pr-834",
+  "kind": "positive",
+  "split": "holdout",
+  "occurred_at": "2026-12-11",
+  "provenance": {
+    "pr": 834,
+    "sources": ["pr_review_thread", "reproduced"]
+  },
+  "input": {
+    "type": "git_diff",
+    "ref": {
+      "base": "cc0eca53aaee33c177d9609484fa8a16853e4b21",
+      "head": "97c8ad5b2eeaabc26d07abb706c5df8b31184ecc"
+    },
+    "pr_title": "fix(adapters): stay away from a backend for as long as its Retry-After asks"
+  },
+  "expected": {
+    "findings": [
+      {
+        "id": "shorter-hold-wins",
+        "min_severity": "important",
+        "location_hint": "packages/logixlysia/src/adapters/shared.ts",
+        "description": "With two requests in flight, a later failure with a short `Retry-After` overwrites `heldUntil` and shortens a longer hold another response already set, so the queue sends again too early."
+      },
+      {
+        "id": "log-drain-ignores-hold",
+        "min_severity": "important",
+        "location_hint": "packages/logixlysia/src/adapters/shared.ts",
+        "description": "Only a drain the interval timer started checks the `Retry-After` hold. A drain that a `log()` call started keeps sending the rest of its entries after one of its own requests set a hold."
+      }
+    ]
+  },
+  "status": "active",
+  "created_at": "2026-12-29T10:13:06Z"
+}

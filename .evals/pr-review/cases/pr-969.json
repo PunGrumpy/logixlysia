@@ -1,0 +1,48 @@
+{
+  "id": "pr-969",
+  "kind": "positive",
+  "split": "holdout",
+  "occurred_at": "2026-12-22",
+  "provenance": {
+    "pr": 969,
+    "sources": ["pr_review_thread", "reproduced"]
+  },
+  "input": {
+    "type": "git_diff",
+    "ref": {
+      "base": "1833b50416b4b064b4c4bdffaa41b21d9d2ac763",
+      "head": "60ec9e9f78faf911342653de6d7cb9232c85aeea"
+    },
+    "pr_title": "fix(error): log the errors an AggregateError holds"
+  },
+  "expected": {
+    "findings": [
+      {
+        "id": "throwing-index-loses-error",
+        "min_severity": "important",
+        "location_hint": "packages/logixlysia/src/utils/json.ts",
+        "description": "`firstErrors` slices or returns the `errors` array without guarding reads of its entries. When an index getter throws, the whole error is replaced by '[Unserializable]', losing the name and message the base commit kept."
+      },
+      {
+        "id": "budget-per-root",
+        "min_severity": "important",
+        "location_hint": "packages/logixlysia/src/utils/json.ts",
+        "description": "Each AggregateError without an enclosing error gets a fresh `errorBudget()`. Sibling AggregateErrors in one logged value each list 10 errors, so the limit does not hold for the whole line."
+      },
+      {
+        "id": "plain-record-unlimited",
+        "min_severity": "important",
+        "location_hint": "packages/logixlysia/src/logger/create-logger.ts",
+        "description": "A plain record shaped like an AggregateError reaches the console with its `errors` array uncut, so all of its reasons are printed. The 10-error limit applies only to native errors."
+      },
+      {
+        "id": "plain-payload-escapes-budget",
+        "min_severity": "important",
+        "location_hint": "packages/logixlysia/src/utils/error.ts",
+        "description": "`normalizeNested` copies the properties of a plain object as they are, so an AggregateError inside such a property does not draw on the shared budget and lists its errors again, 10 for each one."
+      }
+    ]
+  },
+  "status": "active",
+  "created_at": "2026-12-29T10:13:06Z"
+}
