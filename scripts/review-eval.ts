@@ -60,10 +60,11 @@ const isGrade = (value: unknown): value is Grade =>
 
 /**
  * A review's findings, or undefined for any other output. The runner reads
- * an error object or an unknown severity as a review that found nothing.
+ * an error reply or an unknown severity as a review that found nothing.
  */
 export const parseReview = (output: unknown): Finding[] | undefined =>
   isRecord(output) &&
+  !(output.is_error || output.error) &&
   Array.isArray(output.findings) &&
   output.findings.every(isFinding)
     ? output.findings

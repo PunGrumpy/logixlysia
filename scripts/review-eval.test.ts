@@ -55,10 +55,13 @@ describe('parseGrades', () => {
 describe('parseReview', () => {
   test('accepts a review with no findings', () => {
     expect(parseReview({ findings: [] })).toEqual([])
+    expect(parseReview({ findings: [], is_error: false })).toEqual([])
   })
 
   test.each([
     { is_error: true, result: 'usage limit' },
+    { findings: [], is_error: true, result: 'usage limit' },
+    { error: 'usage limit', findings: [] },
     { findings: [{ severity: 'high', summary: 'x' }] }
   ])('rejects %j, which would score as a clean review', output => {
     expect(parseReview(output)).toBeUndefined()
