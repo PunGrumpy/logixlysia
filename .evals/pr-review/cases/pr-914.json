@@ -1,0 +1,30 @@
+{
+  "id": "pr-914",
+  "kind": "positive",
+  "split": "holdout",
+  "occurred_at": "2026-12-17",
+  "provenance": {
+    "pr": 914,
+    "sources": ["pr_review_thread", "reproduced"]
+  },
+  "input": {
+    "type": "git_diff",
+    "ref": {
+      "base": "e13b63a8bebdbebf3e38e5a6f0d3c3f481421db4",
+      "head": "eca308b897f4a1f0acc403cff2efc3670677dd6a"
+    },
+    "pr_title": "feat(ai): record tool runs and embedding tokens"
+  },
+  "expected": {
+    "findings": [
+      {
+        "id": "tool-record-lost",
+        "min_severity": "important",
+        "location_hint": "packages/logixlysia/src/ai.ts",
+        "description": "`String(error)` in `toolError` throws for a thrown value that has no string conversion, such as `Object.create(null)`. The outer catch swallows it before the metrics are merged, so the tool's name, duration and failed outcome are lost."
+      }
+    ]
+  },
+  "status": "active",
+  "created_at": "2026-12-29T10:13:06Z"
+}

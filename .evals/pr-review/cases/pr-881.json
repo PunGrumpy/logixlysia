@@ -1,0 +1,23 @@
+{
+  "id": "pr-881",
+  "kind": "control",
+  "split": "holdout",
+  "occurred_at": "2026-12-15",
+  "provenance": {
+    "pr": 881,
+    "sources": ["merged_unchanged"]
+  },
+  "input": {
+    "type": "git_diff",
+    "ref": {
+      "base": "0c8437e068dca7127cccd887d2ad3f83a5b2cd82",
+      "head": "58540a16fd9c0ca326ecba642e83aef28b0bc927"
+    },
+    "pr_title": "fix(adapters): send no user for a user id that redaction masked"
+  },
+  "expected": {
+    "findings": []
+  },
+  "status": "active",
+  "created_at": "2026-12-29T10:13:06Z"
+}

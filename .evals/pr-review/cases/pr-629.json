@@ -1,0 +1,36 @@
+{
+  "id": "pr-629",
+  "kind": "positive",
+  "split": "dev",
+  "occurred_at": "2026-11-14",
+  "provenance": {
+    "pr": 629,
+    "sources": ["pr_review_thread", "reproduced"]
+  },
+  "input": {
+    "type": "git_diff",
+    "ref": {
+      "base": "25f3c9d88609956cbeed7bd75bc9610ed4afa69e",
+      "head": "149d3f4ee84c7b00682ffb17a25e9f7392f448a5"
+    },
+    "pr_title": "feat(logger): choose which routes are logged with logFilter paths"
+  },
+  "expected": {
+    "findings": [
+      {
+        "id": "job-method-bypass",
+        "min_severity": "important",
+        "location_hint": "packages/logixlysia/src/logger/path-filter.ts",
+        "description": "Any request whose HTTP method is `JOB` skips the include and exclude globs, not only the requests `runJob` creates. A client can send that method, so an excluded route is still logged."
+      },
+      {
+        "id": "stale-filter-cache",
+        "min_severity": "important",
+        "location_hint": "packages/logixlysia/src/logger/path-filter.ts",
+        "description": "The compiled filter is cached by the identity of the options object. When the caller changes its `include` or `exclude` and builds another logger from the same object, the old globs are still used."
+      }
+    ]
+  },
+  "status": "active",
+  "created_at": "2026-12-29T10:13:06Z"
+}
