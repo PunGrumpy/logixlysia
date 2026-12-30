@@ -234,11 +234,15 @@ const main = async (
 
 if (import.meta.main) {
   const [runId, ...prepFlags] = process.argv.slice(2)
-  const { REVIEW_CMD, JUDGE_CMD = REVIEW_CMD } = process.env
-  if (!(runId && REVIEW_CMD && JUDGE_CMD) || runId.startsWith('-')) {
+  if (!runId || runId.startsWith('-')) {
     throw new Error(
-      "usage: REVIEW_CMD='<command>' bun scripts/review-eval.ts <run-id> [--baseline] [--split dev] [--reps 1]"
+      'usage: bun scripts/review-eval.ts <run-id> [--baseline] [--split dev] [--reps 1]'
     )
   }
+  // The text of each script, not its path, so an edit changes the fingerprint.
+  const {
+    REVIEW_CMD = readFileSync('.evals/reviewer.sh', 'utf-8'),
+    JUDGE_CMD = readFileSync('.evals/judge.sh', 'utf-8')
+  } = process.env
   await main(runId, REVIEW_CMD, JUDGE_CMD, prepFlags)
 }

@@ -6,16 +6,15 @@ The runner is [codebase-eval](https://github.com/ericzakariasson/skills/tree/mai
 
 ## Run it
 
-You need Bun, Python 3.9 and a command that reads a prompt on stdin and prints the answer. From the repository root:
+You need Bun, Python 3.9 and the `claude` command, signed in. From the repository root:
 
 ```bash
-REVIEW_CMD='<reviewer command>' JUDGE_CMD='<judge command>' \
-  bun scripts/review-eval.ts <run-id>
+bun scripts/review-eval.ts <run-id>
 ```
 
-`JUDGE_CMD` decides whether a reported finding is the known bug. It defaults to `REVIEW_CMD`. Flags after the run id go to the runner: `--split dev --reps 1` is a quick check, and `--baseline` marks a run of unchanged rules.
+`reviewer.sh` reviews each pull request, and `judge.sh` decides whether a reported finding is the known bug. Flags after the run id go to the runner: `--split dev --reps 1` is a quick check, and `--baseline` marks a run of unchanged rules.
 
-The reviewer must have no tools, and must load no instructions except a skill you are measuring. With tools it can look up the answer in `cases/` or on GitHub.
+To use another model, set `REVIEW_CMD` and `JUDGE_CMD` to commands that read a prompt on stdin and print the answer. They run in an empty folder, so give absolute paths. The reviewer must have no tools, and must load no instructions except a skill you are measuring. With tools it can look up the answer in `cases/` or on GitHub.
 
 To compare two runs made with the same commands:
 
