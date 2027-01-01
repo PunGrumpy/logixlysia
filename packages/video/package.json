@@ -14,7 +14,7 @@
     "vo:6.20": "bun release-620/vo.ts"
   },
   "dependencies": {
-    "@remotion/cli": "4.0.548",
+    "@remotion/cli": "4.0.552",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "remotion": "4.0.548"
